@@ -66,12 +66,17 @@ static void qgdn(uint32_t l, const double *x, float *y) {
         s = 1 / sqrt(s / 128 + 1e-6); for (int i = 0; i < 128; i++) z[h*128+i] = o[h*128+i] * s * nr[i] * qsg(q[8192+h*128+i]); }
     qmul(g->ssm_out_desc, 0, z, yy); for (int i = 0; i < 2048; i++) y[i] = (float)yy[i]; }
 static void qrot(const double *x, const float *w, const float *tab, double *y) { double s = 0; for (int i = 0; i < 256; i++) s += x[i]*x[i]; s = 1 / sqrt(s / 256 + 1e-6); for (int i = 0; i < 256; i++) y[i] = x[i]*s*w[i]; for (int i = 0; i < 32; i++) { const double c = tab[i], n = tab[i+32], a = y[i], b = y[i+32]; y[i] = a*c - b*n; y[i+32] = a*n + b*c; } }
+/* MOCK_ROWS=1: cached rows live only in the state area, 288 bytes each at the engine's places (32 bytes and their scale, 8 times), and every step reads them from there, so that a saved state can be tried */
+static void qrow_put(uint8_t *r, const double *v) { for (int i = 0; i < 256; i += 32, r += 36) { float a = 0; for (int j = 0; j < 32; j++) a = fmaxf(a, fabsf((float)v[i+j])); const float d = a / 127; memcpy(r, &d, 4); for (int j = 0; j < 32; j++) ((int8_t *)r)[4 + j] = d > 0 ? (int8_t)roundf((float)v[i+j] / d) : 0; } }
+static void qrow_get(const uint8_t *r, double *v) { for (int i = 0; i < 256; i += 32, r += 36) { float d; memcpy(&d, r, 4); for (int j = 0; j < 32; j++) v[i+j] = ((const int8_t *)r)[4 + j] * (double)d; } }
 static void qfa(uint32_t l, uint32_t t, const double *x, float *y) {
     const struct sc3_fa_layer *f = (const struct sc3_fa_layer *)(B[0] + H->fa_tab_off) + l; static double K[10][1024][2][256], V[10][1024][2][256], q[8192], k[512], v[512], qn[256], g[4096], yy[2048], sc[1024]; const float *tab = (const float *)(B[f->rope_arena] + f->rope_tab_off) + 64u * t;
     double A; memcpy(&A, &(double){0}, 8); float sf; memcpy(&sf, &f->scale_bits, 4); qmul(f->wq_desc, 0, x, q); qmul(f->wk_desc, 0, x, k); qmul(f->wv_desc, 0, x, v);
-    for (int h = 0; h < 2; h++) { qrot(k + h*256, (const float *)(B[0] + f->k_norm_off), tab, K[l][t][h]); memcpy(V[l][t][h], v + h*256, 2048); kvq(K[l][t][h]); kvq(V[l][t][h]); }
+    for (int h = 0; h < 2; h++) { qrot(k + h*256, (const float *)(B[0] + f->k_norm_off), tab, K[l][t][h]); memcpy(V[l][t][h], v + h*256, 2048);
+        if (getenv("MOCK_ROWS")) { uint8_t *a = B[f->kv_arena] + (uint64_t)h * (f->kv_seq_max / 16u) * 4608u; qrow_put(a + f->k_cache_off + t * 288u, K[l][t][h]); qrow_put(a + f->v_cache_off + t * 288u, V[l][t][h]); for (uint32_t s = 0; s <= t; s++) { qrow_get(a + f->k_cache_off + s * 288u, K[l][s][h]); qrow_get(a + f->v_cache_off + s * 288u, V[l][s][h]); } }
+        kvq(K[l][t][h]); kvq(V[l][t][h]); }
     for (int h = 0; h < 16; h++) { double m = -1e30, z = 0; qrot(q + h*512, (const float *)(B[0] + f->q_norm_off), tab, qn); for (uint32_t s = 0; s <= t; s++) { double d = 0; for (int i = 0; i < 256; i++) d += qn[i]*K[l][s][h/8][i]; sc[s] = d * sf; m = fmax(m, sc[s]); } for (uint32_t s = 0; s <= t; s++) z += sc[s] = exp(sc[s] - m); for (int i = 0; i < 256; i++) { double a = 0; for (uint32_t s = 0; s <= t; s++) a += sc[s]*V[l][s][h/8][i]; g[h*256+i] = a / z * qsg(q[h*512+256+i]); } }
-    ((float *)(B[f->kv_arena] + f->k_cache_off))[t] = (float)K[l][t][0][0]; qmul(f->wo_desc, 0, g, yy); for (int i = 0; i < 2048; i++) y[i] = (float)yy[i]; }
+    if (!getenv("MOCK_ROWS")) ((float *)(B[f->kv_arena] + f->k_cache_off))[t] = (float)K[l][t][0][0]; qmul(f->wo_desc, 0, g, yy); for (int i = 0; i < 2048; i++) y[i] = (float)yy[i]; }
 #ifdef SC3_QWEN4_PLE
 /* MOCK_BUG 14: the history is read one token off; 15: a refused input still advances it; 16: a chained call skips the step
  * Two tokens (mode = 2): 49: the second result is off; 50: the second token gets the first one's table rows; 51: three tokens are accepted */
@@ -152,10 +157,10 @@ static int quasar_op(const struct sc3_req *r) {
     if (r->op == SC3_OP_QWEN4_MOE_TOKENLOOP) { qmloop(r); return 1; }
     if (r->op == SC3_OP_QWEN4_GDN_TOKENLOOP) { qloop(r); return 1; }
 #endif
-    if (r->op == SC3_OP_QWEN4_STATE_SYNC || r->op == SC3_OP_QUIT) return 1; double x[4096]; const uint32_t nx = r->op == SC3_OP_QWEN4_MOE && r->token < H->moe_n_layers ? H->desc[((const struct sc3_moe_layer *)(B[0] + H->moe_tab_off))[r->token].router_desc].K : 2048; const float *xf = (const float *)(B[SARENA] + H->raw_act_f32_off); float *y = (float *)(B[SARENA] + H->raw_out_off);
+    if (r->op == SC3_OP_QWEN4_STATE_SYNC && bug != 70) R.aux = SC3_SYNC_SETTLED; if (r->op == SC3_OP_QWEN4_STATE_SYNC || r->op == SC3_OP_QUIT) return 1; double x[4096]; const uint32_t nx = r->op == SC3_OP_QWEN4_MOE && r->token < H->moe_n_layers ? H->desc[((const struct sc3_moe_layer *)(B[0] + H->moe_tab_off))[r->token].router_desc].K : 2048; const float *xf = (const float *)(B[SARENA] + H->raw_act_f32_off); float *y = (float *)(B[SARENA] + H->raw_out_off);
     for (uint32_t i = 0; i < nx; i++) if (!isfinite(x[i] = xf[i]) && !(bug == 9 && r->op == SC3_OP_QWEN4_MOE)) { R.status = SC3_ST_GEMV_BAD; R.aux = 55; return 1; }
     if (r->op == SC3_OP_QWEN4_MOE && r->token < H->moe_n_layers) { if (bug == 9) for (uint32_t i = 0; i < nx; i++) if (!isfinite(x[i])) x[i] = 0; qmoe(r->token, x, y); }
     else if (r->op == SC3_OP_QWEN4_GDN_DECODE && r->token < H->gdn_n_layers) qgdn(r->token, x, y);
     else if (r->op == SC3_OP_QWEN4_FA_DECODE && r->token < H->fa_n_layers) qfa(r->token, r->pos, x, y);
-    else if (r->op == SC3_OP_QWEN4_QSA_DECODE && r->token < H->fa_n_layers) { const struct sc3_qsa_layer *q = (const struct sc3_qsa_layer *)(B[0] + H->qsa_tab_off) + r->token; double k[128]; qmul(q->ik_desc, 0, x, k); for (int i = 0; i < 64; i++) ((float *)(B[q->cache_arena] + q->raw_off))[r->pos * 64u + (uint32_t)i] = (float)k[i]; memset(y, 0, 2048); for (int i = 0; i < 128; i++) y[i] = (float)k[i]; ((struct sc3_qsa_state *)(B[q->cache_arena] + q->state_off))->valid = r->pos + 1u; }
+    else if (r->op == SC3_OP_QWEN4_QSA_DECODE && r->token < H->fa_n_layers) { const struct sc3_qsa_layer *q = (const struct sc3_qsa_layer *)(B[0] + H->qsa_tab_off) + r->token; double k[128]; qmul(q->ik_desc, 0, x, k); for (int i = 0; i < 64; i++) ((float *)(B[q->cache_arena] + q->raw_off))[r->pos * 64u + (uint32_t)i] = (float)k[i]; memset(y, 0, 2048); for (int i = 0; i < 128; i++) y[i] = (float)k[i]; struct sc3_qsa_state *t = (struct sc3_qsa_state *)(B[q->cache_arena] + q->state_off); t->valid = r->pos + 1u; t->pools = t->valid / 4u; }
     else { R.status = SC3_ST_BAD_ARG; } return 1; }

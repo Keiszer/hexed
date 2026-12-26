@@ -55,7 +55,8 @@ int sc3_hc_early_down(struct sc3_hc_job *j, dma_ring *r, uint8_t *down, uint8_t 
     /* gamma first, behind this thread's up strips: read through the cache it stalls, because these transfers keep the memory busy */
 #ifdef SC3_QWEN4_AHEAD
     _Static_assert(CHUNK == SC3_HC_CHUNK, "early chunks");
-    const uint8_t *pre = j->pre ? j->pre + tid * SC3_HC_PRE_T : NULL; const uint8_t *more = pre && j->more ? j->more + tid * SC3_HC_MORE_T : NULL; const uint32_t nm = more ? SC3_HC_MORE : 0u, there = more ? j->there[tid] : 0u, np = pre ? nm + SC3_HC_PRE : 0u;
+    const uint8_t *const pre = j->pre ? j->pre + tid * SC3_HC_PRE_T : NULL, *const rest = pre && j->rest ? j->rest + tid * SC3_HC_REST_T : NULL, *const more = pre && j->more ? j->more + tid * SC3_HC_MORE_T : NULL;
+    const uint32_t nr = SC3_HC_PRE + (rest ? SC3_HC_REST : 0u), np = !pre ? 0u : more ? nr + SC3_HC_MORE : nr, there = rest ? SC3_HC_PRE + j->there[tid] : 0u; uint32_t over = j->then ? j->over : 0u; /* chunks: in pre and rest; queued before; seen before */
     const uint8_t *gv = pre ? pre : up + UP_STRIPS * UP8_STRIP;
     if (!pre)
 #else
@@ -68,12 +69,12 @@ int sc3_hc_early_down(struct sc3_hc_job *j, dma_ring *r, uint8_t *down, uint8_t 
             if (!gg_push(r, (dma_addr_t)(uintptr_t)(dst[m] + i * n[m]), (dma_addr_t)(uintptr_t)(src[m] + i * n[m]), n[m])) return -41;
 
 #ifdef SC3_QWEN4_AHEAD
-    if (j->then) { const int rc = j->then(j->then_arg, r, tid); if (rc) return rc; }
+    if (j->then && !over) { const int rc = j->then(j->then_arg, r, tid); if (rc) return rc; }
 #endif
     AT(0);
     HVX_Vector *res = (HVX_Vector *)(j->res + tid * 1024u), *u = (HVX_Vector *)(j->u + tid * 1024u), sq = Q6_V_vzero();
     const HVX_Vector *gam = (const HVX_Vector *)gv;
-    if (gg_pop_timeout(r, 2000000ull) < 0) return -41;
+    if (!rest && gg_pop_timeout(r, 2000000ull) < 0) return -41; /* with rest gamma has been seen, too */
     if (j->y) { /* sc3_hc_combine for this half stream, with its instructions */
         const HVX_Vector *b = (const HVX_Vector *)(j->y + (tid & 1u) * 1024u), k = elem_splatf(j->inj[tid / 2u]);
         for (uint32_t i = 0; i < COLS; i++) {
@@ -89,15 +90,17 @@ int sc3_hc_early_down(struct sc3_hc_job *j, dma_ring *r, uint8_t *down, uint8_t 
     HVX_Vector acc[SC3_HC_MAXG], sum[SC3_HC_MAXG];
     for (uint32_t g = 0; g < G; g++) acc[g] = Q6_V_vzero();
     const HVX_Vector *w = (const HVX_Vector *)down;
-#ifdef SC3_QWEN4_AHEAD
-    if (pre) w = (const HVX_Vector *)(more ? more : pre + 4096u);
-#endif
     for (uint32_t kt = 0; kt < COLS; kt++, w += 9u * G) {
+        if (kt % CHUNK == 0u) { const uint32_t k = kt / CHUNK;
 #ifdef SC3_QWEN4_AHEAD
-        if (nm && kt == nm * CHUNK) w = (const HVX_Vector *)(pre + 4096u);
+            if (over && k >= over) {
+                if (k == over) (void)atomic_fetch_add_explicit(&j->read, 1u, memory_order_acq_rel);
+                if (atomic_load_explicit(&j->read, memory_order_acquire) == SC3_HC_NT) { const int rc = j->then(j->then_arg, r, tid); if (rc) return rc; over = 0u; }
+            }
+            if (pre) w = (const HVX_Vector *)(k < SC3_HC_PRE ? pre + 4096u + k * n[0] : k < nr ? rest + (k - SC3_HC_PRE) * n[0] : k < np ? more + (k - nr) * n[0] : down + k * n[0]); /* from np on this mix's own transfers */
 #endif
-        if (np && kt == np * CHUNK) w = (const HVX_Vector *)(down + np * n[0]); /* from here on this mix's own transfers */
-        if (kt % CHUNK == 0u && kt >= there * CHUNK && gg_pop_timeout(r, 2000000ull) < 0) return -41;
+            if (k >= there && gg_pop_timeout(r, 2000000ull) < 0) return -41;
+        }
         const int64_t *h8 = (const int64_t *)(q.hi + 32u * kt), *l8 = (const int64_t *)(q.lo + 32u * kt);
         HVX_Vector he[4], ho[4], le[4], lo[4];
         #pragma unroll
@@ -168,6 +171,9 @@ INL int up8_fast(const struct sc3_hc_job *j, dma_ring *r, uint8_t *vtcm, uint32_
     return 0;
 }
 int sc3_hc_early_up(struct sc3_hc_job *j, dma_ring *r, uint8_t *up, uint32_t tid) {
+#ifdef SC3_QWEN4_AHEAD
+    if (j->then && j->over) { const int e = j->then(j->then_arg, r, tid); if (e) return e; } /* nothing if it has been called */
+#endif
     float lo[256] __attribute__((aligned(128))), inj[4];
     struct sc3_hc_job own = *j; /* own scales, and own lo except on the last thread, which leaves the shared results */
     const int last = tid == SC3_HC_NT - 1u;

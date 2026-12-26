@@ -114,7 +114,7 @@ static inline uint32_t share_depth(const struct sc3_moep_job *j) { const uint32_
 static inline int stream(const struct sc3_moep_job *j) { return share_depth(j) >= 3u && share_b(j, SC3_MOEQ_SH_DOWN) <= 4u * SC3_MOEO_SH_SLOT; }
 #ifdef SC3_QWEN4_AHEAD
 int sc3_moeo_stream_ok(const struct sc3_moep_job *j, uint32_t vtcm_size) { return sc3_moeo_ok(j, vtcm_size) && stream(j); }
-static inline const uint8_t *router_strip(const struct sc3_moep_job *j, uint32_t tid) { return j->router_at ? j->router_at + tid * 131072u : slot(j, tid, 0); }
+static inline const uint8_t *router_strip(const struct sc3_moep_job *j, uint32_t tid) { return j->router_at ? j->router_at + tid * j->router_t : slot(j, tid, 0); }
 #else
 static inline const uint8_t *router_strip(const struct sc3_moep_job *j, uint32_t tid) { return slot(j, tid, 0); }
 #endif
@@ -427,7 +427,12 @@ static int down(struct sc3_moep_job *j, dma_ring *r, uint32_t tid) {
 int sc3_moeo_step(struct sc3_moeo *o, dma_ring *r, uint32_t tid, uint32_t step) {
     struct sc3_moep_job *j = o->j;
     switch (step) {
-    case SC3_MOEO_STAGE:  return stage(j, r, tid);
+    case SC3_MOEO_STAGE:
+#ifdef SC3_QWEN4_AHEAD
+    {   const int rc = stage(j, r, tid), n = rc == 0 && o->first && stream(j) ? o->first(o->then_arg, r, tid) : 0; if (n > 0) o->extra[tid][0] = (uint8_t)(o->extra[tid][0] + n); return rc ? rc : n < 0 ? n : 0; }
+#else
+        return stage(j, r, tid);
+#endif
     case SC3_MOEO_ROUTER:
         if (gg_pop_timeout(r, DMA_US) <= 0) return -41;
         KERN(tid, SC3_MOEO_ROUTER, *(HVX_Vector *)(j->logits + tid * 32u) = ROUTER_STRIP(ROUTER_AT(j, tid), j->vtcm + SC3_MOEO_ACT_R));

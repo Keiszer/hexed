@@ -2,9 +2,8 @@
 
 hexed is experimental, and one person works on it in spare time.
 
-**Today** it has no server and opens no network port. What is here: the engine's programs, which you run yourself, and
-an optional helper in `cli/ssd-awake` that is installed with root rights. The server (`hexed here`,
-`hexed everywhere`) is planned. How to run it safely: [docs/security.md](docs/security.md).
+`hexed everywhere` opens a server to your network, and `hexed here` lets a coding agent work in a folder of yours, inside a sandbox. How
+to use both safely: [docs/security.md](docs/security.md).
 
 ## Supported versions
 

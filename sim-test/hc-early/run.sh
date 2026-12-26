@@ -1,6 +1,6 @@
 #!/bin/bash
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/hexed-env.sh"; need HEXAGON_SDK_ROOT
-# AHEAD=1: with SC3_QWEN4_AHEAD, every other mix finds its first chunks queued (faults 11 to 13 belong to it).
+# AHEAD=1: with SC3_QWEN4_AHEAD, every other mix finds its first chunks queued (faults 11 to 16 belong to it).
 # run.sh [BUILD]: the one-hand-off mix against the ordinary one in the simulator; CASES of PART:FAULT. With BUILD the good cases use that library's own sc3_qwen4_hc_opt.c object. Uses SIMDIR, no DSP.
 W=$(cd "$(dirname "$0")/../.." && pwd); cd $W; export N=${1:+$(realpath $1)/dsp/CMakeFiles/sc3session-v81.dir} S=${SIMDIR:?} W QEMU_LD_PREFIX=$FEX_MNT; mkdir -p $S
 one() { IFS=: read -r p k <<< "$1"; O=$S/p$p-f$k; mkdir -p $O; T=sim-test/hc-early; D=$W/candidate/engine; X=$D/sc2/sc3_session_dsp; SDK=$HEXAGON_SDK_ROOT; B=$SDK/tools/HEXAGON_Tools/21.0.04/Tools/bin; Q=$(ls -d $SDK/rtos/qurt/computev81*/include/qurt | head -1); I="-I$O -I$T -I$D/sc2 -I$X -I$D/dsp -I$Q -I$Q/.. -I$SDK/incs -I$SDK/incs/stddef"

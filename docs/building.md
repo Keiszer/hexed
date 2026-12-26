@@ -1,18 +1,16 @@
-# Building the engine and trying it
+# Building hexed
 
-For developers. The `hexed` command does not exist yet; until then the engine is started by two internal programs, which
-will not be installed for users later:
+Only for those who want to make hexed from this source. If you have a finished hexed folder, go to [setup.md](setup.md).
 
-| Program | Use |
-|---|---|
-| `quasar_gen` | runs Quasar: a prompt in, text out |
-| `hexrun` | says what a GGUF holds and whether the engine can run it |
+Build it **on the Snapdragon X laptop itself**, under ARM64 Linux: that is the only way that has been tried. The scripts do not work
+on an x86-64 PC yet.
 
 ## What you need
 
 - Hexagon SDK 6.7.0.0 with Hexagon Tools 21.0.04, from Qualcomm, under Qualcomm's terms. It is not included. See [sdk.md](sdk.md).
 - On an ARM64 host: FEX (the SDK tools are x86-64) and its root file system mounted at `$XDG_RUNTIME_DIR/llama-x86root`.
-- llama.cpp build b12977: ggml headers and `libggml-cpu`, `libggml-base`.
+- llama.cpp b12977 three times: its source, an installed build with shared libraries (`include/`, `lib/`), and a static build folder
+  (`-DBUILD_SHARED_LIBS=OFF`), which `hexed quantize` is made from.
 - `libcdsprpc` from fastrpc 1.0.10 (the build checks its hash).
 - gcc, g++, CMake, Python 3, bash.
 
@@ -21,46 +19,34 @@ will not be installed for users later:
 Machine paths come from the environment or from `local.env`:
 
 ```sh
-cp local.env.example local.env    # then fill in HEXAGON_SDK_ROOT, CDSPRPC_DIR, LLAMA_BUILD, GGML_SRC
-# 1. DSP library for Quasar, with prompt batches (see the note below)
-KEEP_MNT=1 SC3_QWEN4_QUASAR=1 SC3_TWO_TOK=1 SC3_PP_BATCH=1 \
-  SC3_SESSION_BUILD_DIR="$PWD/candidate/engine/sc2/build-sc3-session-quasar" \
+cp local.env.example local.env    # then fill in HEXAGON_SDK_ROOT, CDSPRPC_DIR, FASTRPC_LICENSE,
+                                  # LLAMA_BUILD, LLAMA_SRC, LLAMA_STATIC, GGML_SRC
+
+# 1. the NPU library for all models, about a minute
+KEEP_MNT=1 SC3_UNIVERSAL=1 SC3_SESSION_BUILD_DIR="$PWD/candidate/engine/sc2/build-sc3-session-hexed" \
   bash candidate/engine/sc2/build_sc3_session.sh
-# 2. host program
-TWO_TOK=1 PP_BATCH=1 bash cli/quasar/build-quasar.sh out candidate/engine/sc2/build-sc3-session-quasar
+
+# 2. the programs and everything they need, in one folder
+WORK="$PWD/out/work" bash cli/hexed/dist.sh "$PWD/out/hexed" candidate/engine/sc2/build-sc3-session-hexed
 ```
 
-For the speeds in [benchmarks.md](benchmarks.md), add these to step 1; they are not the default yet:
+`out/hexed` can then be used as described in [setup.md](setup.md#4-start). Building does not need the NPU.
+
+Both commands were run from a fresh clone on the development laptop, with the outside parts already there; installing those from scratch
+has not been tried. **Do not pass the folder on**: it holds paths of your machine, and what
+Qualcomm's terms say about built files is not clear to us ([sdk.md](sdk.md)).
+
+## For work on the engine
+
+`HEXED=1 bash cli/quasar/build-quasar.sh OUT BUILD` also makes `quasar_gen`, a test program that answers one prompt and ends:
 
 ```sh
-SC3_QWEN4_QSA_BLOCKS=1 SC3_QWEN4_QSA_Q8=1 SC3_QWEN4_FA_ROWS=1 SC3_QWEN4_MOE_LEAN=1 SC3_QWEN4_GDN_LAZY=1 \
-  SC3_QWEN4_MOE_STREAM=1 SC3_QWEN4_AHEAD=1 SC3_PP_INT=1
+OUT/quasar_gen --help
+OUT/quasar_gen --model MODEL.gguf --tokenize --prompt "Hello"   # does not use the NPU, needs no table
+OUT/quasar_gen --model MODEL.gguf --table TABLE.gguf --chat --prompt "What is a DSP?"
 ```
 
-The commands above have not been run from a fresh clone yet.
-
-## Run
-
-Building does not need the DSP; running does.
-
-```sh
-out/quasar_gen --help
-out/quasar_gen --model MODEL.gguf --tokenize --prompt "Hello"   # does not use the DSP, needs no table
-out/quasar_gen --model MODEL.gguf --table TABLE.gguf --chat --prompt "What is a DSP?"
-```
-
-`--table` is the engram table of models that have one, a second GGUF. It stays on the disk; only the rows a token needs
-are read. The weights and the context live in ordinary memory; the development laptop has about 30 GB.
-
-Looking at a GGUF needs neither the SDK nor a DSP:
-
-```sh
-gcc -O2 -Wall -Wno-misleading-indentation -o hexrun cli/hexrun.c cli/model_info.c
-./hexrun --model MODEL.gguf --describe
-```
-
-Running a model through `hexrun` needs the folder that `cli/build-universal.sh` makes, and that needs Qwen3 setup data
-that is not published.
+Before a change to NPU code is used, read "Loops the DSP does not always end correctly" in [development.md](development.md).
 
 ## Good to know
 

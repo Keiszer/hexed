@@ -16,6 +16,7 @@
  *
  * sc3_qwen4_hc.c is built with -fno-lto, like sc3_gdn_opt.c. */
 #include <stdint.h>
+#include <stdatomic.h>
 #include "gemv_kernels.h"
 #include "sc3_hc_pack.h"
 
@@ -47,9 +48,12 @@ struct sc3_hc_job {
     float *inj;            /* [4] its weights; then this mix's own */
 #ifdef SC3_QWEN4_AHEAD
     const uint8_t *pre;    /* gamma and the first SC3_HC_PRE chunks are already queued, SC3_HC_PRE_T bytes apart by thread; or NULL */
-    const uint8_t *more;   /* chunks 0 to SC3_HC_MORE - 1 are queued too, SC3_HC_MORE_T bytes apart by thread, and those in pre are the ones after them; or NULL */
-    const uint8_t *there;  /* [8] with more: how many of them each thread has already seen arrive */
+    const uint8_t *rest;   /* the next SC3_HC_REST too, SC3_HC_REST_T bytes apart; or NULL. Then each thread has seen gamma, pre and there[tid] more arrive before the mix */
+    const uint8_t *more;   /* and the SC3_HC_MORE after these, SC3_HC_MORE_T bytes apart; or NULL */
+    const uint8_t *there;  /* [8] */
     int (*then)(void *arg, dma_ring *r, uint32_t tid); /* called by every thread when its own transfers are queued, or NULL. 0 or an error */
+    uint32_t over;         /* then writes over chunks before this one: called when all threads have read them (read), at the latest after the first meeting point. 0: nothing */
+    atomic_uint read;
     void *then_arg;
 #endif
 #ifdef SC3_QK_PROF
@@ -76,9 +80,11 @@ int  sc3_hc_opt_down_finish(struct sc3_hc_job *j, float *inj_w);
 #define SC3_HC_CHUNK 2u       /* tile columns a transfer */
 #define SC3_HC_PRE   4u       /* chunks of the down matrix that the block before the mix queues, behind gamma */
 #define SC3_HC_PRE_T 0x15800u /* a thread's memory for them */
-#define SC3_HC_MORE   8u      /* chunks before those that the experts queue whenever their own transfers have run dry */
+#define SC3_HC_REST   4u      /* and the last twelve, which the experts queue whenever their own transfers have run dry; after GDN only the first eight of them, all in more */
+#define SC3_HC_REST_T 0x14400u
+#define SC3_HC_MORE   8u
 #define SC3_HC_MORE_T 0x28800u
-_Static_assert(4096u + SC3_HC_PRE * SC3_HC_CHUNK * SC3_HC_MAXG * SC3_HC_TILE <= SC3_HC_PRE_T && SC3_HC_MORE * SC3_HC_CHUNK * SC3_HC_MAXG * SC3_HC_TILE <= SC3_HC_MORE_T && SC3_HC_MORE + SC3_HC_PRE < 32u / SC3_HC_CHUNK, "early part of a mix");
+_Static_assert(4096u + SC3_HC_PRE * SC3_HC_CHUNK * SC3_HC_MAXG * SC3_HC_TILE <= SC3_HC_PRE_T && SC3_HC_MORE * SC3_HC_CHUNK * SC3_HC_MAXG * SC3_HC_TILE <= SC3_HC_MORE_T && SC3_HC_REST * SC3_HC_CHUNK * SC3_HC_MAXG * SC3_HC_TILE <= SC3_HC_REST_T && SC3_HC_PRE + SC3_HC_REST + SC3_HC_MORE == 32u / SC3_HC_CHUNK, "early part of a mix");
 #endif
 int  sc3_hc_early_down(struct sc3_hc_job *j, dma_ring *r, uint8_t *down, uint8_t *up, uint32_t tid); /* 0 or -41 */
 int  sc3_hc_early_up(struct sc3_hc_job *j, dma_ring *r, uint8_t *up, uint32_t tid); /* 0, -41, or -55 on every thread */

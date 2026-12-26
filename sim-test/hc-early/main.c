@@ -27,7 +27,10 @@ struct sc3_p3_job { uint32_t job_kind; };
 #define SC3_GDN_EARLY_VTCM 0x800000u
 #define SC3_GDN_LATE_IN 0x300000u
 #define SC3_MOEO_SH 0x513000u
-void sc3_qk_run_init(struct sc3_qk_run *q, const struct sc3_qk_job *j, uint32_t t, uint8_t *a, uint32_t an, uint8_t *b, uint32_t bn, const uint8_t *act) {} int sc3_qk_run_push(struct sc3_qk_run *q, struct sc3_qk_fifo *f) { return -41; } /* GDN's part: ../gdn-early */
+/* GDN's strips (../gdn-early tests them): one transfer a thread that fills their whole place */
+static uint8_t *gdn_to[8]; static uint32_t gdn_n; static const uint8_t *gdn_from;
+void sc3_qk_run_init(struct sc3_qk_run *q, const struct sc3_qk_job *j, uint32_t t, uint8_t *a, uint32_t an, uint8_t *b, uint32_t bn, const uint8_t *act) { gdn_to[t] = a; gdn_n = an; q->done = t; q->n = q->na = 1u; }
+int sc3_qk_run_push(struct sc3_qk_run *q, struct sc3_qk_fifo *f) { return gg_push(f->r, (dma_addr_t)(uintptr_t)gdn_to[q->done], (dma_addr_t)(uintptr_t)(gdn_from + q->done * 4096u), gdn_n) ? 0 : -41; }
 #endif
 struct sc3_ctx { struct sc3_hc_job hc_job; const float *hc_y; struct sc3_header *hdr; struct sc3_p3_job p3_job; atomic_uint qk_ready; atomic_int qk_err, pool_done, pool_bad, pool_gen; dma_ring *ring; uint32_t last_act_mode, vtcm_size; uint8_t *vtcm_base, *s_base, *arena_base[2];
 #ifdef SC3_QWEN4_AHEAD
@@ -60,8 +63,10 @@ static uint32_t s = 2654435769u; static uint32_t rn(void){ s^=s<<13; s^=s>>17; s
 static uint8_t vt[VTB] A, rm[8][16384] A, w[32768 + DOWN_BYTES + SC3_HC_UP8_BYTES] A, sb[1 << 19] A, q80[260 * 256 * 34];
 static float res0[8192] A, res[8192] A, x[2048] A, y[4][2048] A;
 static struct sc3_header hd A; static struct sc3_ctx ctx;
-static int fails, early_used;
+static int fails, early_used, routers;
 #define CK(c, ...) do { if (!(c)) { fails++; printf("FAIL " __VA_ARGS__); printf("\n"); } } while (0)
+#define SEEN(t) (((t) * 5 + part) % 13) /* of the twelve chunks after the first */
+#define GDNS (way == 1 && n == 3)
 #define RINGS(n) for (int q = 0; q < 8; q++) CK(R[q]->push_idx == R[q]->pop_idx, "%s left ring %d busy", n, q)
 static uint16_t half(void) { return (uint16_t)(((rn() & 0x8000u)) | (0x1800u + (rn() & 0x3ffu))); } /* about +-0.002 to 0.004 */
 int main(int argc, char **argv) {
@@ -88,13 +93,17 @@ int main(int argc, char **argv) {
 
 #ifdef SC3_QWEN4_AHEAD /* mixes 0 and 2 queue for 1 and 3, as a block before a mix does */
       const int q = way && way != 3 && !(n & 1); if (q) { c->ahead.want = SC3_AHEAD_MIX; c->ahead.down = w + 32768; c->ahead.gamma = (const float *)w; c->ahead.groups = G; memset(c->ahead.got, 0, 8); memset(vt + SC3_AHEAD_MORE_AT, 0xC3, VTB - SC3_AHEAD_MORE_AT);
-        /* mix 2 as the experts do it: some of eight more chunks are queued and seen to arrive before, a different number by every thread */
-        c->ahead.more = n == 2; memset(c->ahead.in, 0, 8); if (n == 2) for (int t = 0; t < 8; t++) for (int k = 0; k < (t * 3 + part) % 9; k++) { CK(sc3_ahead_more(c, R[t], t) == 1, "more"); while (gg_pop_timeout(R[t], 1) <= 0) { } } }
+        /* mix 0 as GDN does it (way 1: eight more chunks) or the attention (way 2); mix 2 as the experts do it: gamma and the first chunks, then some of the others are queued and seen to
+         * arrive before, a different number by every thread */
+        c->ahead.more = n == 2 || way == 1; c->ahead.first = n == 2; memset(c->ahead.in, 0, 8);
+        if (n == 2) for (int t = 0; t < 8; t++) { CK(sc3_ahead_first(c, R[t], t) == 5, "first"); for (int k = 0; k < 5; k++) while (gg_pop_timeout(R[t], 1) <= 0) { } for (int k = 0; k < SEEN(t); k++) { CK(sc3_ahead_more(c, R[t], t) == 1, "more"); while (gg_pop_timeout(R[t], 1) <= 0) { } } } }
+      const int e = way && way != 3 && (n & 1); if (e) { c->ahead.want = GDNS ? SC3_AHEAD_GDN : SC3_AHEAD_EXPERTS; gdn_from = w + 65536; c->ahead.router = (uint64_t)(uintptr_t)(w + 65536); memset(c->ahead.got, 0, 8); } /* mixes 1 and 3 queue the router's strips or, mix 3 in way 1, GDN's, where chunks of their own were */
 #endif
       uint64_t t0 = hexagon_sim_read_pcycles(); int rc = sc3_hc_mix(c, &hs, res, x); cyc[way] += hexagon_sim_read_pcycles() - t0;
       CK(rc == 0, "way %d mix %d rc %d", way, n, rc);
 #ifdef SC3_QWEN4_AHEAD
-      c->ahead.have = SC3_AHEAD_NONE; if (q) { for (int t = 0; t < 8; t++) CK(((R[t]->push_idx - R[t]->pop_idx) & R[t]->idx_mask) == 1u + SC3_HC_PRE + (n == 2 ? SC3_HC_MORE - (t * 3 + part) % 9 : 0) && c->ahead.got[t], "way %d mix %d: ring %d holds %u", way, n, t, (unsigned)((R[t]->push_idx - R[t]->pop_idx) & R[t]->idx_mask)); c->ahead.want = SC3_AHEAD_NONE; c->ahead.have = SC3_AHEAD_MIX; c->ahead.had = c->ahead.more; c->ahead.more = 0u; early_used++; } else
+      c->ahead.have = SC3_AHEAD_NONE; if (q) { for (int t = 0; t < 8; t++) CK(((R[t]->push_idx - R[t]->pop_idx) & R[t]->idx_mask) == (n == 2 ? SC3_HC_REST + SC3_HC_MORE - SEEN(t) : 1u + SC3_HC_PRE + (way == 1 ? SC3_HC_MORE : 0u)) && c->ahead.got[t], "way %d mix %d: ring %d holds %u", way, n, t, (unsigned)((R[t]->push_idx - R[t]->pop_idx) & R[t]->idx_mask)); c->ahead.want = SC3_AHEAD_NONE; c->ahead.have = SC3_AHEAD_MIX; c->ahead.had = c->ahead.more; c->ahead.had_first = c->ahead.first; c->ahead.more = c->ahead.first = 0u; early_used++; } else if (e) { c->ahead.want = SC3_AHEAD_NONE; c->ahead.had = c->ahead.had_first = 0u;
+        for (int t = 0; t < 8; t++) { CK(((R[t]->push_idx - R[t]->pop_idx) & R[t]->idx_mask) == 1u && c->ahead.got[t], "way %d mix %d: ring %d without one router strip", way, n, t); while (R[t]->push_idx != R[t]->pop_idx) gg_pop_timeout(R[t], 1); CK(GDNS ? !memcmp(vt + SC3_AHEAD_GDN_AT + t * SC3_AHEAD_GDN_T, w + 65536 + t * 4096, SC3_AHEAD_GDN_T) : !memcmp(vt + SC3_AHEAD_RT_AT + t * SC3_AHEAD_RT_T, w + 65536 + t * 131072, 131072), "way %d mix %d: router strip %d", way, n, t); } routers++; } else
 #endif
       RINGS("mix");
       if (way == 0) { memcpy(kx[n], x, 8192); memcpy(kr[n], res, 32768); memcpy(kw[n], ws, SC3_HC_WS_BYTES); memcpy(ki[n], inj, 16);
@@ -104,6 +113,6 @@ int main(int argc, char **argv) {
       CK(!memcmp(c->hc_job.u, kw[n] + 10240, 32768) && !memcmp(c->hc_job.gated, kw[n] + 43008, 32768) && (way == 3) == ((uint8_t *)c->hc_job.u == ws + 10240), "way %d mix %d: u or gated differs", way, n); } }
   printf("packets per mix: ordinary %llu, early with combine %llu, early %llu (all threads in turn)\n", (unsigned long long)cyc[0] / 12, (unsigned long long)cyc[1] / 12, (unsigned long long)cyc[2] / 12);
 #ifdef SC3_QWEN4_AHEAD
-  CK(early_used == 4, "early chunks used %d times", early_used); printf("early chunks used %d times\n", early_used);
+  CK(early_used == 4 && routers == 4, "early chunks used %d times, router strips queued %d times", early_used, routers); printf("early chunks used %d times, router strips queued %d times\n", early_used, routers);
 #endif
   dstop = 1; printf("%s part=%d fails=%d\n", fails ? "FAIL" : "PASS", part, fails); return fails != 0; }

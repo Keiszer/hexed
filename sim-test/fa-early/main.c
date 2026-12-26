@@ -43,6 +43,30 @@
 #else
 #define ROWS 0
 #endif
+#ifdef SC3_QWEN4_FA_TILES
+#define TILES 1
+#include "sc3_qwen4_fa_tiles.h"
+#include <hexagon_protos.h>
+static void at_step(int t); /* the stand-ins take far longer than the matrix unit: no transfer gains from that */
+static int hmx_held; static int HAP_compute_res_hmx_lock(uint32_t x) { return hmx_held++ ? -1 : 0; } static int HAP_compute_res_hmx_unlock(uint32_t x) { return --hmx_held; }
+/* the matrix unit in single precision, a result rounded to a half; w: a tile's inputs in pairs of rows */
+static float half(uint16_t h) { __fp16 f; memcpy(&f, &h, 2); return (float)f; }
+static float vsum_(HVX_Vector a) { float f[32] __attribute__((aligned(128))), s = 0; *(HVX_Vector *)f = a; for (int i = 0; i < 32; i++) s += f[i]; return s; }
+static HVX_Vector splat(float f) { int32_t i; memcpy(&i, &f, 4); return Q6_V_vsplat_R(i); }
+static HVX_Vector mla(HVX_Vector s, HVX_Vector a, HVX_Vector b) { return Q6_Vsf_vadd_VsfVsf(s, Q6_Vsf_vmpy_VsfVsf(a, b)); }
+void hmx_mul(uint8_t *out, const uint8_t *act, const uint8_t *w, const uint8_t *scl, uint32_t mt, uint32_t nt, uint32_t kt) { static float q[8][256] __attribute__((aligned(128))); const float e = half(*(const uint16_t *)scl); if (!hmx_held) *(volatile int *)0 = 0; at_step(-1);
+  for (int c = 0; c < 8; c++) for (int k = 0; k < 256; k++) q[c][k] = half(((const uint16_t *)(w + k / 32 * 2048 + k % 32 / 2 * 128))[2 * c + (k & 1)]);
+  for (uint32_t m = 0; m < mt; m++) for (int r = 0; r < 16; r++) { HVX_VectorPair p[8]; for (int k = 0; k < 8; k++) p[k] = Q6_Wsf_vcvt_Vhf(((const HVX_Vector *)(act + (m * 8 + k) * 2048))[r]);
+    for (int c = 0; c < 8; c++) { HVX_Vector a = Q6_V_vzero(), b = a; for (int k = 0; k < 8; k++) { const HVX_Vector v = ((const HVX_Vector *)q[c])[k]; a = mla(a, Q6_V_lo_W(p[k]), v); b = mla(b, Q6_V_hi_W(p[k]), v); }
+      __fp16 *o = (__fp16 *)(out + m * 2048 + r * 128) + 2 * c; o[0] = (__fp16)(vsum_(a) * e); o[1] = (__fp16)(vsum_(b) * e); } }  at_step(7); }
+void sc3_fat_soft_sums(uint8_t *o, const uint8_t *const *w, const uint8_t *const *v, const uint8_t *scl, uint32_t nb) { const float e = half(*(const uint16_t *)scl); if (!hmx_held) *(volatile int *)0 = 0; at_step(-1);
+  for (int d = 0; d < 8; d++) for (int q = 0; q < 8; q++) { HVX_Vector s = Q6_V_vzero(); for (uint32_t b = 0; b < nb; b++) { const uint16_t *a = (const uint16_t *)(w[b] + q / 2 * 128) + (q & 1); for (int k = 0; k < 16; k++) { const HVX_VectorPair p = Q6_Wsf_vcvt_Vhf(((const HVX_Vector *)(v[b] + d * 2048))[k]); s = mla(mla(s, Q6_V_lo_W(p), splat(half(a[4 * k]))), Q6_V_hi_W(p), splat(half(a[4 * k + 2]))); } }
+    float f[32] __attribute__((aligned(128))); *(HVX_Vector *)f = s; for (int c = 0; c < 32; c++) ((__fp16 *)(o + d * 2048 + q / 2 * 128))[2 * c + (q & 1)] = (__fp16)(f[c] * e); }  at_step(7); }
+#define SIDE (4u * SC3_FAT_TAB)
+#else
+#define TILES 0
+#define SIDE 2359296u
+#endif
 #ifndef DBG
 #define DBG 0
 #endif
@@ -51,7 +75,7 @@ unsigned long long qurt_timer_get_ticks(void){ return 0; }
 int qurt_hvx_lock(qurt_hvx_mode_t m){return 0;} int qurt_hvx_unlock(void){return 0;}
 static int flushed(uintptr_t a, uint32_t n);
 /* the rows side by side (SC3_FAK_BYTES), and what of them is in memory */
-static uint8_t side[2359296] __attribute__((aligned(4096))), side_mem[2359296] __attribute__((aligned(4096))), small[2][32768] __attribute__((aligned(128))); static int nsmall, cleaned, fromside, toside, swapped;
+static uint8_t side[SIDE] __attribute__((aligned(4096))), side_mem[SIDE] __attribute__((aligned(4096))), small[2][32768] __attribute__((aligned(128))); static int nsmall, cleaned, fromside, toside, swapped;
 static void *test_alloc(size_t a, size_t n) { return n == sizeof side ? (void *)side : nsmall < 2 && n <= sizeof small[0] ? (void *)small[nsmall++] : NULL; }
 static void side_clean(const uint8_t *p) { const size_t at = (size_t)(p - side) & ~(size_t)63; if (at < sizeof side) { for (int i = 0; i < 16; i++) ((uint32_t *)(side_mem + at))[i] = ((uint32_t *)(side + at))[i]; cleaned++; } }
 #define memalign(a, n) test_alloc(a, n)
@@ -74,6 +98,10 @@ struct sc3_ctx { struct sc3_header *hdr; struct sc3_p3_job p3_job; dma_ring *rin
 #define SC3_FAE_LOADS 9u
   struct sc3_fa_loads { const uint32_t *sel; size_t head; uint32_t kv, b0, n, pushed, done, slots, copied, seq[SC3_FAE_LOADS]; const uint8_t *at[SC3_FAE_LOADS][2][8]; }; uint32_t fa_mem, fak_none, qsa_plain[16];
   struct sc3_fa_keep { uint32_t group[512] __attribute__((aligned(128))), sel[2048 + 32]; uint8_t fresh[512]; uint32_t *place, pools, next, news; uint8_t *rows; } *fa_keep[16], *fa_kept;
+#ifdef SC3_QWEN4_FA_TILES
+  uint32_t vtcm_rctx;
+#include "fat_struct.h"
+#endif
   struct sc3_fa_early { struct sc3_qk_fifo f; struct sc3_qk_run m[4], p[2]; struct sc3_fa_loads rows; uint8_t apart[128]; } fa_early[8];
 #ifdef SC3_QWEN4_AHEAD
   struct sc3_ahead ahead; struct sc3_qk_job qk_job; struct sc3_gdn_late { struct sc3_qk_fifo f; struct sc3_qk_run p; } gdn_late[8];
@@ -111,9 +139,31 @@ static int sc3_gdn_opt_phase(struct sc3_ctx *c, uint32_t kind);
 #include "sc3_ahead.inc"
 #endif
 #include "engine_fa.h"
+#ifdef SC3_QWEN4_FA_TILES
+/* With the rows as tiles: which thread is in a step, since when. A transfer is carried out only when its thread has been in a step for 60,000 cycles, that is when it waits (but on
+ * every third token at once); then all that this queue holds are, on odd tokens the last one first. In part 3 the threads take their steps in a random order. */
+static volatile int lazy, cur_t; static volatile unsigned long long cur_from; static uint32_t mix = 0x1234567u;
+static void at_step(int t) { cur_t = -1; cur_from = hexagon_sim_read_pcycles(); asm volatile("" ::: "memory"); cur_t = t; }
+static int held(int i) { return lazy && !(cur_t == i && hexagon_sim_read_pcycles() - cur_from > 60000ull); }
+static void vset(void *p, uint32_t b, uint32_t n);
+static int tiles_phase(struct sc3_ctx *c) { int rc = 0, e; lazy = tok % 3 != 2;
+  for (uint32_t p = 0; p < SC3_FAE_PARTS; p++) {
+    if (p == 5u) vset(vt + SC3_AHEAD_MIX_AT, 0x35, 0x800000u - SC3_AHEAD_MIX_AT); /* the next mix's first chunks */
+    if (p != 3u) { for (int i = 0; i < 8 && rc != -99; i++) { const int t = p & 1u ? i : 7 - i; at_step(t); if ((e = sc3_fa_early_part(c, p, R[t], t))) rc = e; } }
+    else { int left = 8, idle = 0; uint8_t end[8] = { 0 }; for (int t = 0; t < 8; t++) { at_step(t); if ((e = sc3_fat_begin(c, t))) rc = e; }
+      while (left && !rc) { mix ^= mix << 13; mix ^= mix >> 17; mix ^= mix << 5; const int t = mix >> 8 & 7; if (end[t]) continue; at_step(t); e = sc3_fat_step(c, t); if (e == 1) { end[t] = 1; left--; } else if (e < 0) rc = e; idle = e ? 0 : idle + 1; if (idle > 1000) { printf("FAIL the threads wait for each other\n"); fails++; rc = -38; } }
+      for (int t = 0; t < 8; t++) sc3_fat_end(c, t); }
+    if (rc) { printf("part %u: rc %d\n", (unsigned)p, rc); break; } }
+  cur_t = -1; lazy = 0; return rc; }
+#else
+#define held(i) 0
+#endif
 /* Part after part, the threads one after another, forwards and backwards in turn. */
 static int sc3_gdn_opt_phase(struct sc3_ctx *c, uint32_t kind) { int rc = 0, e; nearly++;
   if (kind == 45u || kind == 43u) { for (int t = 0; t < 8; t++) while (R[t]->push_idx != R[t]->pop_idx) if (gg_pop_timeout(R[t], 1) <= 0) return -41; return 0; }
+#ifdef SC3_QWEN4_FA_TILES
+  if (c->fat) return tiles_phase(c);
+#endif
   for (uint32_t p = 0; p < SC3_FAE_PARTS; p++) { if (DBG) for (int t = 0; t < 8; t++) printf("part %u ring %d holds %u (%u %u mask %u)\n", (unsigned)p, t, (unsigned)((R[t]->push_idx - R[t]->pop_idx) & R[t]->idx_mask), (unsigned)R[t]->push_idx, (unsigned)R[t]->pop_idx, (unsigned)R[t]->idx_mask); for (int i = 0; i < 8; i++) { const int t = p & 1u ? i : 7 - i; if ((e = sc3_fa_early_part(c, p, R[t], t))) { if (!rc) { const struct sc3_qk_run *m = c->fa_early[t].m; printf("part %u thread %d: rc %d; runs (n pushed done):", (unsigned)p, t, e); for (int k = 0; k < 6; k++) printf(" %u %u %u,", (unsigned)m[k].n, (unsigned)m[k].pushed, (unsigned)m[k].done); printf(" queue in %u out %u, held %u\n", (unsigned)c->fa_early[t].f.in, (unsigned)c->fa_early[t].f.out, (unsigned)((R[t]->push_idx - R[t]->pop_idx) & R[t]->idx_mask)); } rc = e; } } if (rc) return rc; }
   return rc; }
 static uint64_t dstk[1024] __attribute__((aligned(128))); static volatile int dstop;
@@ -125,12 +175,22 @@ static void transfer(volatile dma_descriptor_2d *d) { unsigned rows=d->nrows_lo|
    for(unsigned k=0;k<rows;k++,sp+=d->src_stride,dp+=d->dst_stride){ HVX_UVector*q=(HVX_UVector*)dp; const HVX_UVector*z=(const HVX_UVector*)sp; for(unsigned e=0;e<n/128;e++) q[e]=z[e]; }
    asm volatile("":::"memory"); d->done=1; }
 /* Transfers of one queue have no order (order=0): of two that wait the second goes first, except on even tokens. */
-static void dma_thread(void*u){ uint32_t at[8]={0}; SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; while(!dstop) for(int i=0;i<8;i++){ dma_ring*r=R[i]; uint32_t p; while((p=*(volatile uint32_t*)&r->push_idx)!=at[i]){ asm volatile("":::"memory");
+static void dma_thread(void*u){ uint32_t at[8]={0}; SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; while(!dstop) for(int i=0;i<8;i++){ dma_ring*r=R[i]; uint32_t p; while((p=*(volatile uint32_t*)&r->push_idx)!=at[i]){ asm volatile("":::"memory"); if(held(i)) break;
+#ifdef SC3_QWEN4_FA_TILES
+   if(lazy&&(tok&1)){ for(uint32_t q=p;q!=at[i];){ q=(q-1)&r->idx_mask; transfer(&r->desc[q]); swapped++; } at[i]=p; continue; }
+#endif
    if((tok&1)&&((p-at[i])&r->idx_mask)>=2u){ transfer(&r->desc[(at[i]+1)&r->idx_mask]); swapped++; transfer(&r->desc[at[i]]); at[i]=(at[i]+2)&r->idx_mask; } else { transfer(&r->desc[at[i]]); at[i]=(at[i]+1)&r->idx_mask; } } } thread_stop(); }
 static int veq(const void *a, const void *b, uint32_t n) { const HVX_Vector *p = a, *q = b; HVX_Vector d = Q6_V_vzero(); for (uint32_t i = 0; i < n / 128u; i++) d = Q6_V_vor_VV(d, Q6_V_vxor_VV(p[i], q[i]));
   uint32_t w[32] __attribute__((aligned(128))), o = 0; *(HVX_Vector *)w = d; for (int i = 0; i < 32; i++) o |= w[i]; return o == 0; }
 static void vcp(void *a, const void *b, uint32_t n) { HVX_Vector *p = a; const HVX_Vector *q = b; for (uint32_t i = 0; i < n / 128u; i++) p[i] = q[i]; }
 static float first[2048] A, before[4096] A; /* the ordinary way's result, and its input for the output matrix */ static int news;
+#ifdef DUMP
+/* What halves.py needs to compute a token's sums with every rounding of the tiles: queries, scale, places, the visible rows of both heads, and the sums of both ways. */
+static void dump(const struct sc3_ctx *c, const struct sc3_fa_tiles *K, uint32_t n) { char name[300]; snprintf(name, sizeof name, "%s%d.bin", DUMP, tok); FILE *f = fopen(name, "wb"); if (!f) { printf("FAIL no file %s\n", name); return; }
+  const uint32_t h[4] = { n, K->m, K->open, K->last }; fwrite(h, 4, 4, f); fwrite(&c->fa_scale, 4, 1, f); fwrite(K->group, 4, 512, f); fwrite(c->fa_q_normed, 4, 4096, f); fwrite(c->fa_pregate, 4, 4096, f); fwrite(before, 4, 4096, f); fwrite(c->fa_gated, 4, 4096, f);
+  for (int m = 0; m < 4; m++) for (uint32_t s = 0; s < K->m + (K->open != 0u); s++) fwrite((m & 2 ? st[0].v : st[0].k) + (m & 1) * (KV / 2u) + (size_t)(s < K->m ? K->group[s] : K->last) * 1152u, 1, 1152, f);
+  fclose(f); }
+#endif
 enum { GOOD, NANX, OLD, SPOILED, OUTSIDE, STALE };
 /* The indexer's list for pos: 512 whole pools of 4 rows, then the newest rows of the unfinished pool. OLD: without the newest row's pool. */
 static uint32_t pick(uint32_t pos, int kind) { const uint32_t vis = pos + 1u, tail = vis % 4u, pools = vis / 4u, skip = kind == OLD && !tail; uint32_t left = 512u, n = 0; ix.st = (struct sc3_qsa_state){ .magic = SC3_QSA_STATE_MAGIC, .version = 1, .valid = vis, .pools = pools };
@@ -139,7 +199,7 @@ static uint32_t pick(uint32_t pos, int kind) { const uint32_t vis = pos + 1u, ta
 static uint64_t fnv(const void *p, uint32_t n) { const uint64_t *q = p; uint64_t h = 14695981039346656037ull; for (uint32_t i = 0; i < n / 8; i++) h = (h ^ q[i]) * 1099511628211ull; return h; }
 #define SAY(...) do { printf(__VA_ARGS__); fflush(stdout); } while (0)
 int main(void) {
-  SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; for (int i = 0; i < 8; i++) R[i] = gg_ring_init(rm[i], 256); thread_create(dma_thread, dstk + 1020, 1, 0);
+  SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; vset(side, 0x7E, sizeof side); vset(side_mem, 0x7E, sizeof side_mem); /* as fresh memory may be: not numbers */ for (int i = 0; i < 8; i++) R[i] = gg_ring_init(rm[i], 256); thread_create(dma_thread, dstk + 1020, 1, 0);
   const uint32_t *h4 = (const uint32_t *)blob; uint8_t *big = blob + 4096; static const uint32_t rr[4] = { 8192, 512, 512, 2048 }, kk[4] = { 2048, 2048, 2048, 4096 };
   struct sc3_ctx *c = &ctx; c->hdr = &hd; c->ring = R[7]; c->nth = 8; c->pool_created = 7; c->vtcm_base = vt; c->s_base = sb; c->s_size = sizeof sb; c->w_base = w0; c->arena_base[0] = big; c->arena_base[1] = w0; c->arena_size[1] = sizeof w0;
   uint32_t off = 0; for (int i = 0; i < 4; i++) { hd.desc[i] = (struct sc3_desc){ .mode = h4[i], .R = rr[i], .K = kk[i], .blob_off = off, .arena_id = 0 }; off += h4[4 + i]; } c->arena_size[0] = off; hd.kv_k_off = 65536;
@@ -159,7 +219,7 @@ int main(void) {
 #endif
   struct sc3_qsa_layer *ql = (struct sc3_qsa_layer *)(w0 + 2048); *ql = (struct sc3_qsa_layer){ .cache_arena = 3, .state_off = 0, .sel_off = (uint32_t)((uint8_t *)ix.sel - (uint8_t *)&ix), .capacity = CAP }; hd.fa_tab_off = 1024; hd.qsa_tab_off = 2048; hd.ma_flags = SC3_MA_FLAG_FA | SC3_MA_FLAG_QSA;
 #else
-  static const int kind[5] = { GOOD, NANX, GOOD, SPOILED, GOOD };
+  static const int kind[7] = { GOOD, NANX, GOOD, SPOILED, GOOD, GOOD, GOOD };
 #endif
   static const int want[6] = { 0, -55, 0, -55, 0, -65 }; /* by kind */ uint32_t pos = FROM;
   for (tok = FIRST; tok < FIRST + TOKS; tok++) { const int kd = kind[tok]; uint64_t o[2]; int rc[2]; for (int i = 0; i < 2048; i++) x[i] = 1.5f * rf(); if (kd == NANX) x[1717] = NAN;
@@ -172,12 +232,18 @@ int main(void) {
     if (kd == SPOILED) row = ix.sel[n / 2u]; if (kd == OUTSIDE) for (uint32_t i = 0; i < n && ix.sel[i] == row; i++) row++; /* the lowest row that is not in the list */
 #endif
     float keep = 0; if (kd == SPOILED || kd == OUTSIDE) for (int i = 0; i < 2; i++) { float *q = (float *)(st[i].k + row * 288u + 256u); keep = q[2]; q[2] = INFINITY; if (i) ((float *)(mem.k + row * 288u + 256u))[2] = INFINITY; } /* of the first key head */
+#if TILES
+    if (c->fa_tiles[0] && kd == SPOILED) c->fa_tiles[0]->next = 0u;
 #ifdef KEEP
+    if (c->fa_tiles[0] && tok == FIRST + 2 && n >= 2048u) { uint32_t g = 0; int was = 0; for (int j = 200; j < 512 && !was; j++) { g = ix.sel[4 * j] >> 2; for (int i = 0; i < 512; i++) was |= c->fa_tiles[0]->group[i] == g; } if (!was) { fails++; printf("FAIL group not held\n"); }
+      for (int j = 0; j < 288; j++) { const uint32_t w = rn() & 0xFEFEFEFEu; if (j % 72 < 64) { const size_t at = (size_t)g * 1152u + 4u * j; for (int i = 0; i < 3; i++) *(uint32_t *)(st[i].v + at) = w; *(uint32_t *)(mem.v + at) = w; } } c->fa_tiles[0]->next = 0u; }
+#endif
+#elif defined(KEEP)
     if (c->fa_keep[0] && kd == SPOILED) c->fa_keep[0]->next = 0u; /* rows changed by others: sc3_chain_run says so like this */
     if (c->fa_keep[0] && tok == FIRST + 2) { uint32_t g = 0; int was = 0; for (int j = 200; j < 512 && !was; j++) { g = ix.sel[4 * j] >> 2; for (int i = 0; i < 512; i++) was |= c->fa_keep[0]->group[i] == g; } if (!was) { fails++; printf("FAIL group not held\n"); }
       for (int j = 0; j < 288; j++) { const uint32_t w = rn() & 0xFEFEFEFEu; if (j % 72 < 64) { const size_t at = (size_t)g * 1152u + 4u * j; for (int i = 0; i < 3; i++) *(uint32_t *)(st[i].v + at) = w; *(uint32_t *)(mem.v + at) = w; } } c->fa_keep[0]->next = 0u; }
 #endif
-    for (early = 0; early < 2; early++) { vset(vt, 0x5A + tok, sizeof vt); memset(sb, 0x7F, sizeof sb); memcpy(sb, x, 8192); c->arena_base[2] = (uint8_t *)&st[early]; c->vtcm_size = early || ONE_WAY ? sizeof vt : 0x700000u; nearly = 0; c->fa_mem = early ? pos & ~31u : 0u; c->last_act_mode = 7; float *y = (float *)(sb + 16384);
+    for (early = 0; early < 2; early++) { vset(vt, 0x5A + tok, sizeof vt); memset(sb, 0x7F, sizeof sb); memcpy(sb, x, 8192); c->arena_base[2] = (uint8_t *)&st[early]; c->vtcm_size = early || ONE_WAY ? sizeof vt : 0x700000u; nearly = 0; c->fa_mem = early ? (pos & ~31u) + (TILES && pos < 32u) : 0u; /* the tiles ask only whether it is 0; the engine starts them at 32 rows */ c->last_act_mode = 7; float *y = (float *)(sb + 16384);
 #ifdef SC3_QWEN4_AHEAD
       c->ahead.have = SC3_AHEAD_NONE; if (early) { memset(c->ahead.got, 0, 8); c->ahead.want = SC3_AHEAD_NONE; sc3_ahead_attention(c, fl, (float *)sb); if (c->ahead.want != SC3_AHEAD_QUERY) { fails++; printf("FAIL no early strips\n"); }
         for (int t = 0; t < 8; t++) if (sc3_ahead_queue(c, R[t], t) || sc3_ahead_queue(c, R[t], t)) { fails++; printf("FAIL early strips\n"); } /* the second call does nothing */
@@ -190,7 +256,20 @@ int main(void) {
       busy("after a token"); if (kd != STALE && !(early || ONE_WAY) != !nearly) { fails++; printf("FAIL token %d: wrong path\n", tok); }
       if (!early) { memcpy(first, y, 8192); memcpy(before, sb + 65536u + SC3_FA_WS_GATED_OFF, 16384); }
       o[early] = rc[early] ? 0 : fnv(y, 8192); if (!rc[early]) for (int i = 0; i < 2048; i++) if (y[i] - y[i] != 0) { fails++; printf("FAIL not finite\n"); break; } if (early && kd != STALE && c->last_act_mode == 7) { fails++; printf("FAIL staged input still marked\n"); } }
-#ifdef KEEP
+#if TILES
+    if (hmx_held) { fails++; printf("FAIL HMX still held\n"); hmx_held = 0; }
+    { const struct sc3_fa_tiles *K = c->fa_tiles[0]; if (!rc[1] && !(K && K->next == pos + 1u)) { fails++; printf("FAIL token %d: not as tiles\n", tok); }
+      if (!rc[1] && K) { const float *y = (float *)(sb + 16384); double num = 0, den = 0; for (int i = 0; i < 2048; i++) { num += (y[i] - first[i]) * (y[i] - first[i]); den += first[i] * first[i]; }
+        const float *g = (const float *)(sb + 65536u + SC3_FA_WS_GATED_OFF); double worst = 0, n2 = 0, d2 = 0; for (int q = 0; q < 16; q++) { double a = 0, b = 0; for (int i = 0; i < 256; i++) { const double x = before[q * 256 + i], z = g[q * 256 + i] - x; a += z * z; b += x * x; } n2 += a; d2 += b; if (a / b > worst) worst = a / b; }
+        printf("token %d: off from the vector way: sums %.2e, the worst query's %.2e, result %.2e; %u new groups\n", tok, sqrt(n2 / d2), sqrt(worst), sqrt(num / den), (unsigned)K->news); /* 4e-3 for a query, 2.5e-3 for all: half-precision rounding, recalculated independently (halves.py) to within 3.2e-4 for about 2,048 rows, 5.3e-4 for about 32. Only a guard against faults; whether the accuracy is good enough is for the comparison on texts to say */ if (!(worst <= 1.6e-5) || !(n2 <= 6.25e-6 * d2) || !(num <= 1e-4 * den)) { fails++; printf("FAIL token %d: far from the usual way\n", tok); }
+#ifdef DUMP
+        dump(c, K, n);
+#endif
+        if (tok == FIRST + 1 && K->news > 200u) { fails++; printf("FAIL token %d: nearly all groups new\n", tok); }
+        news += (int)K->news; static uint8_t t[SC3_FAT_BLOCK] A; int bad = 0; for (uint32_t s = 0; s < K->m; s++) for (uint32_t m = 0; m < 2u; m++) for (uint32_t h = 0; h < 2u; h++) { sc3_fat_arrange((m ? st[0].v : st[0].k) + h * (KV / 2u) + (size_t)K->group[s] * 1152u, 4u, s % 8u, t);
+          for (uint32_t j = 0; j < 8u; j++) bad += !veq(t + j * 2048u + s % 8u * 256u, side_mem + (2u * m + h) * (size_t)SC3_FAT_TAB + s / 8u * (size_t)SC3_FAT_BLOCK + j * 2048u + s % 8u * 256u, 256u); }
+        if (bad) { fails++; printf("FAIL token %d: %d parts of the tables in memory are not the cache's rows\n", tok, bad); } o[1] = o[0]; } }
+#elif defined(KEEP)
     if (!rc[1] && !(c->fa_keep[0] && c->fa_keep[0]->next == pos + 1u)) { fails++; printf("FAIL token %d: not side by side\n", tok); }
     if (!rc[1] && c->fa_keep[0]) { /* the rows side by side: the same bits as the same list read from the cache; and nearly those of the indexer's order */
       const struct sc3_fa_keep *K = c->fa_keep[0]; news += (int)K->news; const float *y = (float *)(sb + 16384); double num = 0, den = 0; for (int i = 0; i < 2048; i++) { num += (y[i] - first[i]) * (y[i] - first[i]); den += first[i] * first[i]; } const float *g = (const float *)(sb + 65536u + SC3_FA_WS_GATED_OFF); double n2 = 0, d2 = 0; for (int i = 0; i < 4096; i++) { n2 += (g[i] - before[i]) * (g[i] - before[i]); d2 += before[i] * before[i]; }
@@ -205,7 +284,7 @@ int main(void) {
     const int same = veq(&st[0], &st[1], sizeof st[0]), kept = veq(&st[0], &st[2], sizeof st[0]);
     if (rc[0] != want[kd] || rc[1] != rc[0] || o[0] != o[1] || !same || kept != (kd == NANX || kd == STALE)) { fails++; printf("FAIL token %d: rc %d %d, out %016llx %016llx, caches %s, %s\n", tok, rc[0], rc[1], o[0], o[1], same ? "equal" : "differ", kept ? "unchanged" : "changed"); }
     printf("token %d kind %d at %u: %u rows, row %u spoiled, rc %d out %016llx\n", tok, kd, (unsigned)pos, (unsigned)n, (unsigned)(kd == SPOILED || kd == OUTSIDE ? row : 0), rc[1], o[1]); if (!rc[0]) pos++; vcp(&st[2], &st[0], sizeof st[0]); }
-  printf("rows by transfer: %d\n", moved); if (moved < 0 || (moved == 0 && ROWS)) fails++;
+  printf("rows by transfer: %d\n", moved); if (moved < 0 || (moved == 0 && ROWS && FROM >= 32)) fails++;
   printf("side by side: %d blocks and %d groups by transfer, %d lines written back, %d new groups; %d transfers out of order\n", fromside, toside, cleaned, news, swapped);
 #ifdef KEEP
   if (!fromside || !news || (!toside && (SC3_FAK_DMA & 2u)) || !swapped) fails++;

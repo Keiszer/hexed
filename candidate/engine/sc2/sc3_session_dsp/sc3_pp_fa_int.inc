@@ -44,32 +44,44 @@ static const uint8_t ai_place[2][128] __attribute__((aligned(128))) = { /* the p
 INL HVX_Vector ai_scaled(HVX_Vector v, HVX_Vector fe, HVX_Vector fo) { return Q6_Vb_vasr_VhVhR_rnd_sat(Q6_Vh_vmpy_VhVh_s1_rnd_sat(Q6_V_vand_VV(v, Q6_Vh_vsplat_R(0xFF00)), fo), Q6_Vh_vmpy_VhVh_s1_rnd_sat(Q6_Vh_vasl_VhR(v, 8), fe), 7); }
 /* the four rows of a pool, keys at k and values at v (288 bytes a row), for slot l of a tile. The keys and what belongs into their bank are only collected in c: every row of the tile
  * holds 16 bytes of each pool, and one at a time each pool took 66 writes to VTCM, the most expensive thing here; ai_keys writes all of a group at once */
-static void ai_pool(const struct sc3_ppa *o, const uint8_t *k, const uint8_t *v, uint32_t tile, uint32_t l, HVX_Vector *restrict kc, HVX_Vector bk[2], HVX_VectorPred *slots) {
-    const HVX_Vector p16 = CV(ai_place[0]), p4 = CV(ai_place[1]), one = Q6_Vb_vsplat_R(1); const HVX_VectorPred at = Q6_Q_and_QQn(Q6_Q_vsetq2_R(16u * l + 16u), l ? Q6_Q_vsetq_R(16u * l) : Q6_Q_and_QQn(Q6_Q_vsetq_R(16), Q6_Q_vsetq_R(16)));
-    /* The scales first, of values and of keys side by side: two chains in which every step waits for the last, in the DSP's own format.
-     * values: L from the largest scale, rounded up; 0.0861: log2(1 + f) - f at most. keys: the scale of a row is what the bank's scale word, 11 bits, makes of it, rounded up */
-    HVX_Vector V_[9], K_[9]; /* the pools are 9 vectors, the rows start at 0, 32, 64 and 96 bytes in one: read each vector once, not 24 unaligned ones */
-    #pragma unroll
-    for (uint32_t i = 0; i < 9u; i++) { V_[i] = ((const HVX_Vector *)v)[i]; K_[i] = ((const HVX_Vector *)k)[i]; }
+/* The scales of a tile's new pools come first, for all of them together: the chains from the largest scale to the factors, in which every step waits for the last, then run once a tile and
+ * not once a pool. A pool's words stand at the 16 bytes of its slot, four times the same; the words of the four rows' scales, values and keys, are kept in s */
+struct ai_all { HVX_Vector vt, kt, e, inv, w, b0, zero, sum; };
+INL HVX_VectorPred ai_at(uint32_t l) { return Q6_Q_and_QQn(Q6_Q_vsetq2_R(16u * l + 16u), l ? Q6_Q_vsetq_R(16u * l) : Q6_Q_and_QQn(Q6_Q_vsetq_R(16), Q6_Q_vsetq_R(16))); }
+static void ai_scales(const uint8_t *k, const uint8_t *v, uint32_t l, HVX_Vector s[2], struct ai_all *t) {
+    const HVX_Vector *V_ = (const HVX_Vector *)v, *K_ = (const HVX_Vector *)k; const HVX_VectorPred at = ai_at(l);
     const HVX_VectorPair va = Q6_W_vshuff_VVR(Q6_V_vror_VR(V_[6], 64), V_[2], -4), vb = Q6_W_vshuff_VVR(Q6_V_vror_VR(V_[8], 96), Q6_V_vror_VR(V_[4], 32), -4), ka = Q6_W_vshuff_VVR(Q6_V_vror_VR(K_[6], 64), K_[2], -4), kb = Q6_W_vshuff_VVR(Q6_V_vror_VR(K_[8], 96), Q6_V_vror_VR(K_[4], 32), -4);
     const HVX_Vector vs = Q6_V_lo_W(Q6_W_vshuff_VVR(Q6_V_lo_W(vb), Q6_V_lo_W(va), -4)), ks = Q6_V_lo_W(Q6_W_vshuff_VVR(Q6_V_lo_W(kb), Q6_V_lo_W(ka), -4)); HVX_Vector vt = vs, kt = ks;
     #pragma unroll
     for (int z = 64; z >= 16; z >>= 1) { vt = Q6_Vsf_vfmax_VsfVsf(vt, Q6_V_vror_VR(vt, z)); kt = Q6_Vsf_vfmax_VsfVsf(kt, Q6_V_vror_VR(kt, z)); }
+    s[0] = vs; s[1] = ks; t->vt = Q6_V_vmux_QVV(at, vt, t->vt); t->kt = Q6_V_vmux_QVV(at, kt, t->kt);
+}
+static void ai_factors(struct ai_all *t) { const HVX_Vector vt = t->vt, kt = t->kt;
+    /* values: L from the largest scale, rounded up; 0.0861: log2(1 + f) - f at most. keys: the scale of a row is what the bank's scale word, 11 bits, makes of it, rounded up */
     HVX_Vector L = Q6_Vw_vadd_VwVw(Q6_Vw_vasr_VwR(Q6_Vw_vsub_VwVw(vt, Q6_V_vsplat_R(0x3F800000)), 15), Q6_V_vsplat_R(23)); L = Q6_Vw_vmin_VwVw(Q6_Vw_vmax_VwVw(L, Q6_V_vsplat_R(AI_L0)), Q6_V_vsplat_R(AI_L1));
     const HVX_Vector g = Q6_V_vand_VV(Q6_Vw_vadd_VwVw(Q6_Vsf_vfmax_VsfVsf(MUL(kt, fl(AI_UNIT)), fl(0x1p-22f)), Q6_V_vsplat_R(8191)), Q6_V_vsplat_R(~8191)), nl = Q6_Vw_vsub_VwVw(Q6_V_vzero(), L), two = QF(fl(2.0f));
     /* 2^(nl / 256) within 1.1e-4, and 1 / g by three Newton steps */
     const HVX_Vector x = Q6_Vqf32_vmpy_VsfVsf(Q6_Vsf_equals_Vw(Q6_V_vand_VV(nl, Q6_V_vsplat_R(255))), fl(1.0f / 256.0f)); HVX_Vector inv = Q6_Vw_vsub_VwVw(Q6_V_vsplat_R(0x7EF311C7), g), po = QADD(QMUL(x, QF(fl(0.0790204f))), QF(fl(0.2241269f))), iq = QMUL(QF(inv), QSUB(two, Q6_Vqf32_vmpy_VsfVsf(g, inv)));
     const HVX_Vector gq = QF(g); po = QADD(QMUL(po, x), QF(fl(0.6960656f))); iq = QMUL(iq, QSUB(two, QMUL(gq, iq))); po = QADD(QMUL(po, x), QF(fl(0.9998927f))); iq = QMUL(iq, QSUB(two, QMUL(gq, iq)));
     const HVX_Vector e = Q6_Vw_vadd_VwVw(SF(po), Q6_Vw_vasl_VwR(Q6_Vw_vasr_VwR(nl, 8), 23)); inv = SF(iq);
+    const HVX_Vector C = Q6_Vw_equals_Vsf(MUL(e, fl(256.0f))), m = Q6_V_vsplat_R(127); /* 2^20 2^((AI_L0 - L) / 256) */
+    const HVX_Vector w = Q6_V_vor_VV(Q6_V_vor_VV(Q6_Vuw_vlsr_VuwR(C, 14), Q6_Vw_vasl_VwR(Q6_V_vand_VV(Q6_Vuw_vlsr_VuwR(C, 7), m), 8)), Q6_V_vor_VV(Q6_Vw_vasl_VwR(Q6_V_vand_VV(C, m), 16), Q6_V_vsplat_R(1 << 24)));
+    t->e = e; t->inv = inv; t->w = w; t->b0 = Q6_Vw_vsub_VwVw(Q6_Vuw_vlsr_VuwR(g, 13), Q6_V_vsplat_R(103 << 10));
+    t->zero = Q6_Vw_equals_Vsf(MUL(MUL(ADD(Q6_Vsf_equals_Vw(L), fl(32768.5f)), inv), fl(1.0f / 256.0f)));
+}
+static void ai_pool(const struct sc3_ppa *o, const uint8_t *k, const uint8_t *v, uint32_t tile, uint32_t l, HVX_Vector *restrict kc, const HVX_Vector s[2], struct ai_all *all) {
+    const HVX_Vector p16 = CV(ai_place[0]), p4 = CV(ai_place[1]), one = Q6_Vb_vsplat_R(1); const HVX_VectorPred at = ai_at(l);
+    HVX_Vector V_[9], K_[9]; /* the pools are 9 vectors, the rows start at 0, 32, 64 and 96 bytes in one: read each vector once, not 24 unaligned ones */
+    #pragma unroll
+    for (uint32_t i = 0; i < 9u; i++) { V_[i] = ((const HVX_Vector *)v)[i]; K_[i] = ((const HVX_Vector *)k)[i]; }
+    const HVX_Vector vs = s[0], ks = s[1], e = ai_every(all->e, p16, 16u * l), inv = ai_every(all->inv, p16, 16u * l);
     const HVX_Vector f = Q6_Vw_equals_Vsf(SF(QMUL(Q6_Vqf32_vmpy_VsfVsf(vs, e), QF(fl(16384.0f))))), q = Q6_Vw_equals_Vsf(SF(QMUL(Q6_Vqf32_vmpy_VsfVsf(ks, inv), QF(fl(AI_UNIT * 16384.0f))))), ff = Q6_V_vor_VV(f, Q6_Vw_vasl_VwR(Q6_V_vror_VR(f, 8), 16)), qq = Q6_V_vor_VV(q, Q6_Vw_vasl_VwR(q, 16)); /* ff: words 4 d and 4 d + 1: the factors of rows 0 and 2, of 1 and 3 */
     #pragma unroll
     for (uint32_t h = 0; h < 2u; h++) { const HVX_VectorPair x = Q6_W_vshuff_VVR(Q6_V_valign_VVR(V_[h + 5u], V_[h + 4u], 64), V_[h], -1), y = Q6_W_vshuff_VVR(Q6_V_valign_VVR(V_[h + 7u], V_[h + 6u], 96), Q6_V_valign_VVR(V_[h + 3u], V_[h + 2u], 32), -1), z0 = Q6_W_vshuff_VVR(Q6_V_lo_W(y), Q6_V_lo_W(x), -1), z1 = Q6_W_vshuff_VVR(Q6_V_hi_W(y), Q6_V_hi_W(x), -1);
         const HVX_Vector c[4] = { Q6_V_lo_W(z0), Q6_V_hi_W(z0), Q6_V_lo_W(z1), Q6_V_hi_W(z1) };
         #pragma unroll
         for (uint32_t j = 0; j < 4u; j++) { const uint32_t d = 4u * h + j; ai_val(o, d, tile)[l] = ai_scaled(c[j], ai_every(ff, p4, 16u * d), ai_every(ff, p4, 16u * d + 4u)); } }
-    const HVX_Vector C = Q6_Vw_equals_Vsf(MUL(e, fl(256.0f))), m = Q6_V_vsplat_R(127); /* 2^20 2^((AI_L0 - L) / 256) */
-    const HVX_Vector w = Q6_V_vor_VV(Q6_V_vor_VV(Q6_Vuw_vlsr_VuwR(C, 14), Q6_Vw_vasl_VwR(Q6_V_vand_VV(Q6_Vuw_vlsr_VuwR(C, 7), m), 8)), Q6_V_vor_VV(Q6_Vw_vasl_VwR(Q6_V_vand_VV(C, m), 16), Q6_V_vsplat_R(1 << 24)));
-    ai_val(o, 8u, tile)[l] = bytes_to(w, 4u);
+    ai_val(o, 8u, tile)[l] = bytes_to(ai_every(all->w, p16, 16u * l), 4u);
     HVX_Vector sum = Q6_V_vzero();
     #pragma unroll
     for (uint32_t h = 0; h < 2u; h++) { const HVX_VectorPair x = Q6_W_vshuff_VVR(Q6_V_valign_VVR(K_[h + 5u], K_[h + 4u], 64), K_[h], -4), y = Q6_W_vshuff_VVR(Q6_V_valign_VVR(K_[h + 7u], K_[h + 6u], 96), Q6_V_valign_VVR(K_[h + 3u], K_[h + 2u], 32), -4), z0 = Q6_W_vshuff_VVR(Q6_V_lo_W(y), Q6_V_lo_W(x), -4), z1 = Q6_W_vshuff_VVR(Q6_V_hi_W(y), Q6_V_hi_W(x), -4);
@@ -78,8 +90,7 @@ static void ai_pool(const struct sc3_ppa *o, const uint8_t *k, const uint8_t *v,
         for (uint32_t j = 0; j < 4u; j++) { const uint32_t d = 4u * h + j; const HVX_Vector F = ai_every(qq, p16, 16u * d), t = ai_scaled(c[j], F, F); sum = Q6_Vw_vadd_VwVw(sum, Q6_Vw_vrmpy_VbVb(t, one));
             kc[8u * d + l] = t; } }
     for (int z = 64; z >= 16; z >>= 1) sum = Q6_Vw_vadd_VwVw(sum, Q6_V_vror_VR(sum, z));
-    const HVX_Vector zero = Q6_Vw_equals_Vsf(MUL(MUL(ADD(Q6_Vsf_equals_Vw(L), fl(32768.5f)), inv), fl(1.0f / 256.0f)));
-    bk[0] = Q6_V_vmux_QVV(at, Q6_Vw_vsub_VwVw(Q6_Vuw_vlsr_VuwR(g, 13), Q6_V_vsplat_R(103 << 10)), bk[0]); bk[1] = Q6_V_vmux_QVV(at, Q6_Vw_vsub_VwVw(zero, Q6_Vw_vasl_VwR(sum, 7)), bk[1]); *slots = Q6_Q_or_QQ(*slots, at);
+    all->sum = Q6_V_vmux_QVV(at, sum, all->sum);
 }
 /* the collected keys of a tile's new pools into the tile: vector i of dimension block d has piece i of every pool, 16 bytes each. Other slots keep what they have */
 static void ai_keys(const struct sc3_ppa *o, uint32_t tile, const HVX_Vector *restrict kc, const HVX_Vector bk[2], HVX_VectorPred at) {
@@ -102,9 +113,12 @@ static void ai_keys(const struct sc3_ppa *o, uint32_t tile, const HVX_Vector *re
 static int ai_load(const struct sc3_ppa *o, dma_ring *r, uint32_t tid, uint32_t s, uint32_t g) { const int a = list_load(o, r, ai_slot(o, tid, s), g, 0u), b = a < 0 ? a : list_load(o, r, ai_slot(o, tid, s) + 9216u, g, 1u); return b < 0 ? b : a + b; }
 static __attribute__((noinline)) void ai_group( /* its vectors must not add to the stack of the norms, which start from the same function */
     const struct sc3_ppa *o, uint32_t tid, uint32_t s, uint32_t g) {
-    struct plan *p = plan_at(o, o->bt); const uint32_t *w = plan_news(p), tile = PLAN_SLOT(w[p->group[g]]) / 8u; const uint8_t *c = ai_slot(o, tid, s); HVX_Vector *kc = (HVX_Vector *)(o->near + tid * SC3_PPA_NEAR_B), bk[2] = { Q6_V_vzero(), Q6_V_vzero() }; const HVX_VectorPred q16 = Q6_Q_vsetq_R(16); HVX_VectorPred at = Q6_Q_and_QQn(q16, q16); uint32_t n = 0; /* at: none yet */
-    for (uint32_t x = p->group[g]; x < p->group[g + 1u]; x++) { const uint32_t l = PLAN_SLOT(w[x]) % 8u; if (!(w[x] & PLAN_ZERO)) { ai_pool(o, c + l * 1152u, c + 9216u + l * 1152u, tile, l, kc, bk, &at); n++; } }
-    if (n) ai_keys(o, tile, kc, bk, at);
+    struct plan *p = plan_at(o, o->bt); const uint32_t *w = plan_news(p), tile = PLAN_SLOT(w[p->group[g]]) / 8u; const uint8_t *c = ai_slot(o, tid, s); HVX_Vector *kc = (HVX_Vector *)(o->near + tid * SC3_PPA_NEAR_B), *sc = kc + 64, bk[2]; struct ai_all all = { Q6_V_vzero(), Q6_V_vzero() }; /* sc: their scales, two vectors a slot */ const HVX_VectorPred q16 = Q6_Q_vsetq_R(16); HVX_VectorPred at = Q6_Q_and_QQn(q16, q16); uint32_t n = 0; /* at: none yet */
+    for (uint32_t x = p->group[g]; x < p->group[g + 1u]; x++) { const uint32_t l = PLAN_SLOT(w[x]) % 8u; if (!(w[x] & PLAN_ZERO)) { ai_scales(c + l * 1152u, c + 9216u + l * 1152u, l, sc + 2u * l, &all); at = Q6_Q_or_QQ(at, ai_at(l)); n++; } }
+    if (!n) return;
+    ai_factors(&all);
+    for (uint32_t x = p->group[g]; x < p->group[g + 1u]; x++) { const uint32_t l = PLAN_SLOT(w[x]) % 8u; if (!(w[x] & PLAN_ZERO)) ai_pool(o, c + l * 1152u, c + 9216u + l * 1152u, tile, l, kc, sc + 2u * l, &all); }
+    bk[0] = all.b0; bk[1] = Q6_Vw_vsub_VwVw(all.zero, Q6_Vw_vasl_VwR(all.sum, 7)); ai_keys(o, tile, kc, bk, at);
 }
 static void ai_query(const struct sc3_ppa *o, uint32_t h) {
     uint8_t *t = AI(o, AI_QT + h * 8u * TILE); const uint32_t n = plan_at(o, o->bt)->n, hh = o->kv * 8u + h; const uint16_t *tok = plan_at(o, o->bt)->tok; const __fp16 *qn = o->qn + hh * 256u; const HVX_Vector f = Q6_Vh_vsplat_R((AI_Q + 15) << 10), da = CV(turn_a[0]), db = CV(turn_b[0]);

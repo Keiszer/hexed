@@ -469,10 +469,14 @@ const func_builtins & global_builtins() {
             }
             if (step > 0) {
                 for (int64_t i = start; i < stop; i += step) {
+                    work_limit::use(256);
+                    if (out->as_array().size() >= 100000) throw limit_error("the chat template counts too far");
                     out->push_back(mk_val<value_int>(i));
                 }
             } else {
                 for (int64_t i = start; i > stop; i += step) {
+                    work_limit::use(256);
+                    if (out->as_array().size() >= 100000) throw limit_error("the chat template counts too far");
                     out->push_back(mk_val<value_int>(i));
                 }
             }
@@ -882,6 +886,8 @@ const func_builtins & value_string_t::get_builtins() const {
                 size_t pos = 0;
                 if (old_str.empty()) {
                     std::string new_res;
+                    if (new_str.length() > 65536 || str.length() > 1048576) throw limit_error("the chat template makes a text that is too long");
+                    work_limit::use(str.length() + new_str.length() * (str.length() + 1));
                     new_res.reserve(str.length() + new_str.length() * (str.length() + 1));
                     new_res += new_str;
                     for (const char c : str) {
@@ -890,10 +896,17 @@ const func_builtins & value_string_t::get_builtins() const {
                     }
                     str = new_res;
                 } else {
-                    while ((pos = str.find(old_str, pos)) != std::string::npos) {
-                        str.replace(pos, old_str.length(), new_str);
-                        pos += new_str.length();
+                    // hexed: built piece by piece, replacing in place takes quadratic time
+                    std::string new_res;
+                    size_t last = 0;
+                    while ((pos = str.find(old_str, last)) != std::string::npos) {
+                        work_limit::use(pos - last + new_str.length());
+                        new_res.append(str, last, pos - last);
+                        new_res += new_str;
+                        last = pos + old_str.length();
                     }
+                    new_res.append(str, last, std::string::npos);
+                    str = std::move(new_res);
                 }
             }
             auto res = mk_val<value_string>(str);
@@ -1034,6 +1047,7 @@ const func_builtins & value_string_t::get_builtins() const {
             }
             std::string indent;
             if (is_val<value_int>(val_width)) {
+                if (val_width->as_int() < 0 || val_width->as_int() > 10000) throw limit_error("the chat template indents too far");
                 indent.assign(val_width->as_int(), ' ');
             } else if (is_val<value_string>(val_width)) {
                 indent = val_width->as_string().str();
@@ -1045,6 +1059,7 @@ const func_builtins & value_string_t::get_builtins() const {
             std::istringstream iss = std::istringstream(input);
             std::string line;
             while (std::getline(iss, line)) {
+                work_limit::use(indent.length() + line.length() + 1);
                 if (!indented.empty()) {
                     indented.push_back('\n');
                 }
@@ -1206,7 +1221,9 @@ const func_builtins & value_array_t::get_builtins() const {
                 if (!is_val<value_string>(val_arr) && !is_val<value_int>(val_arr) && !is_val<value_float>(val_arr)) {
                     throw raised_exception("join() can only join arrays of strings or numerics");
                 }
-                result += val_arr->as_string().str();
+                const std::string piece = val_arr->as_string().str();
+                work_limit::use(piece.length() + delim.length() + 16);
+                result += piece;
                 if (i < arr.size() - 1) {
                     result += delim;
                 }

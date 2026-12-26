@@ -681,7 +681,8 @@ _Static_assert(sizeof(struct sc3_header) <= 131072u, "header must fit W reserve"
 #define SC3_OP_QWEN4_MOE_BATCH     17u /* SC3_PP_BATCH: token=MoE layer, pos=M (1..R), R=tokens the area after the session has room for (SC3_PP_*), flags=0 */
 #define SC3_OP_QWEN4_GDN_BATCH     18u /* SC3_PP_BATCH: the same for a GDN layer; its history and state are updated. After a refusal (aux 55, 56) they are unchanged */
 #define SC3_OP_QWEN4_CHAIN_BATCH   19u /* SC3_PP_BATCH: whole layers for mode=M tokens (even, 2..R) at pos, pos + 1, ...: token=first layer, flags=count, R=tokens the area has room for; residuals and engram rows at SC3_PP_RES_OFF and SC3_PP_ENG_OFF, residuals back in place. No output layer. Errors as in SC3_OP_QWEN4_CHAIN */
-#define SC3_OP_QWEN4_STATE_SYNC    12u /* lean-cache builds: full D-cache flush before the host touches state arenas */
+#define SC3_OP_QWEN4_STATE_SYNC    12u /* lean-cache builds: full D-cache flush before the host touches state arenas. aux SC3_SYNC_SETTLED: postponed updates of the GDN states are written out, too */
+#define SC3_SYNC_SETTLED           0x534E5953u
 #define SC3_FA_KV_ROW_BYTES        288u /* engine-blocked Q8_0 hd256: 256 int8 + 8 fp32 scales */
 #define SC3_FA_KV_BLOCK_TOKS       16u
 #define SC3_FA_KV_BLOCK_BYTES      (SC3_FA_KV_BLOCK_TOKS * SC3_FA_KV_ROW_BYTES)

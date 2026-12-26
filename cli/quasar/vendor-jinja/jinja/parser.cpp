@@ -33,6 +33,18 @@ class parser {
         ~depth_guard() { p.depth--; }
     };
 
+    // hexed: operators in a row make a tree as deep as their number, which running and freeing it would walk with recursion
+    struct chain_guard {
+        parser & p;
+        int n = 0;
+        chain_guard(parser & p) : p(p) {}
+        void step() {
+            if (++n > JINJA_CHAIN_LIMIT) {
+                throw parser_exception("Parser Error: more than " + std::to_string(JINJA_CHAIN_LIMIT) + " operators in a row", p.source, p.peek().pos);
+            }
+        }
+    };
+
     std::string source; // for error reporting
 
 public:
@@ -366,7 +378,9 @@ private:
 
     statement_ptr parse_logical_or_expression() {
         auto left = parse_logical_and_expression();
+        chain_guard chain(*this);
         while (is_identifier("or")) {
+            chain.step();
             size_t start_pos = current;
             token op = next();
             left = mk_stmt<binary_expression>(start_pos, op, std::move(left), parse_logical_and_expression());
@@ -376,7 +390,9 @@ private:
 
     statement_ptr parse_logical_and_expression() {
         auto left = parse_logical_negation_expression();
+        chain_guard chain(*this);
         while (is_identifier("and")) {
+            chain.step();
             size_t start_pos = current;
             auto op = next();
             left = mk_stmt<binary_expression>(start_pos, op, std::move(left), parse_logical_negation_expression());
@@ -428,7 +444,9 @@ private:
 
     statement_ptr parse_additive_expression() {
         auto left = parse_multiplicative_expression();
+        chain_guard chain(*this);
         while (is(token::additive_binary_operator)) {
+            chain.step();
             size_t start_pos = current;
             auto op = next();
             left = mk_stmt<binary_expression>(start_pos, op, std::move(left), parse_multiplicative_expression());
@@ -438,7 +456,9 @@ private:
 
     statement_ptr parse_multiplicative_expression() {
         auto left = parse_test_expression();
+        chain_guard chain(*this);
         while (is(token::multiplicative_binary_operator)) {
+            chain.step();
             size_t start_pos = current;
             auto op = next();
             left = mk_stmt<binary_expression>(start_pos, op, std::move(left), parse_test_expression());
@@ -448,7 +468,9 @@ private:
 
     statement_ptr parse_test_expression() {
         auto operand = parse_filter_expression();
+        chain_guard chain(*this);
         while (is_identifier("is")) {
+            chain.step();
             size_t start_pos = current;
             ++current; // consume 'is'
             bool negate = false;
@@ -471,7 +493,9 @@ private:
     statement_ptr parse_filter_expression() {
         // Filters/tests bind outside unary so -n|abs is (-n)|abs, not -(n|abs).
         auto operand = parse_unary_expression();
+        chain_guard chain(*this);
         while (is(token::pipe)) {
+            chain.step();
             size_t start_pos = current;
             ++current; // consume pipe
             auto filter = parse_primary_expression();
@@ -548,7 +572,9 @@ private:
 
     statement_ptr parse_member_expression(statement_ptr object) {
         size_t start_pos = current;
+        chain_guard chain(*this);
         while (is(token::dot) || is(token::open_square_bracket)) {
+            chain.step();
             auto op = next();
             bool computed = op.t == token::open_square_bracket;
             statement_ptr prop;

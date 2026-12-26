@@ -1,20 +1,21 @@
-# Setup: from a new laptop to the first answer
+# Running hexed on a Snapdragon X laptop
 
-hexed is experimental. The `hexed` command and an installer do not exist yet. What works today is building the engine
-yourself ([building.md](building.md)) and running its program. That has only been done on the development laptop, so
-expect rough edges and please report them.
+From the laptop to the first answer. hexed is experimental and has only run on the development laptop, so expect rough edges and
+please report them.
 
 ## 1. What you need
 
 | | Needed |
 |---|---|
-| Laptop | Snapdragon X2 Elite (Hexagon v81 DSP). Other chips are not supported |
+| Laptop | Snapdragon X2 Elite (Hexagon v81). First-generation Snapdragon X laptops have a Hexagon v73: hexed does not run on them |
 | System | Linux with the FastRPC kernel driver. Developed on one prerelease distribution with a 7.4 release-candidate kernel; nothing else has been tried |
 | DSP firmware | the compute DSP's firmware and the FastRPC "shell" files for it |
-| Library | `libcdsprpc` from fastrpc 1.0.10 |
-| Memory | about 19 GB **free** for Quasar at 16,384 tokens of context, about 22 GB at 96,000. The development laptop has 32 GB |
-| Disk | about 28 GB for Quasar IQ3_S with its engram table (58 GB with the larger BF16 table), on an SSD |
-| To build | Qualcomm's Hexagon SDK and tools: see [sdk.md](sdk.md) and [building.md](building.md) |
+| Memory | about 20 GB **free** for Quasar at 32,768 tokens of context, about 21 GB at 131,072. The development laptop has 32 GB |
+| Disk | about 28 GB for Quasar IQ3_S with its engram table, on an SSD |
+| For `hexed here` | Pi-Bolt for linux-arm64, unpacked to `~/.pi-bolt/pi-bolt-linux-arm64` (tried with 1.4.0); `bubblewrap` for its sandbox, `tmux` for the sidebar |
+| hexed itself | a folder with the finished program. There is no download yet: [build it](building.md) once |
+
+You do **not** need the Hexagon SDK to run hexed, only to build it.
 
 ## 2. Check the machine
 
@@ -62,8 +63,7 @@ version. We have not tested that package on this chip.
 ldconfig -p | grep cdsprpc
 ```
 
-The build currently accepts only one exact `libcdsprpc.so` of fastrpc 1.0.10 (it compares a checksum). Another build of
-1.0.10, or an older version that your distribution installs, is refused. This is a known problem for new users.
+A ready hexed folder brings its own copy of version 1.0.10.
 
 **Memory and disk.**
 
@@ -78,87 +78,100 @@ Take a GGUF from Hugging Face, ModelScope or anywhere else. Whether it runs depe
 see [models.md](models.md). The models are not ours. **Read the licence on the model's page** before you download or use
 it.
 
-Search the site for the model name plus `GGUF` and pick a file that fits your memory. Download it with a browser, or:
+With hexed itself; without `--target` it lists what a repository has:
 
 ```sh
-# Hugging Face ("pip install -U huggingface_hub" gives the hf command)
-hf download ORG/REPO FILE.gguf --local-dir models
-
-# ModelScope ("pip install modelscope")
-modelscope download --model ORG/REPO FILE.gguf --local_dir models
+hexed download --hf QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF
+hexed download --hf QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF --target IQ3_S     # Quasar, the model our tests use: 28 GB
 ```
 
-For Quasar in IQ3_S, the model our tests use (28 GB in two parts, the second holds the engram table):
-
-```sh
-hf download QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF --include "*QUASAR-IQ3_S-*" --local-dir models
-```
-
-Check the current options with `--help`. Then check that the file is complete: compare its size with the page, and its
-checksum with the one the page lists (`sha256sum models/FILE.gguf`). Hugging Face also has
-`hf cache verify ORG/REPO --local-dir models`, which may mention files you chose not to download.
+It saves to `~/.local/share/hexed/models/`, checks every file and goes on after an interruption. More: [getting-models.md](getting-models.md).
+Files from other sites work as well: download them with the browser and compare size and checksum with the page.
 
 **Engram table.** Some models, Quasar among them, look up rows in a large table. It can be in the model file, in the
-second part of a two-part model, or a file of its own. Today the program wants it named with `--table`. See
+second part of a two-part model, or a file of its own. hexed looks into the model file and its folder; if it lies elsewhere, name it with `--table`. See
 [models.md](models.md#the-engram-table) for formats and public sources.
 
-## 4. Build
+## 4. Start
 
-Follow [building.md](building.md) and [sdk.md](sdk.md).
-
-## 5. First run
-
-Look at the file first. This needs neither the SDK nor the DSP:
+In the hexed folder. The very first start only puts `hexed` on your PATH and writes `configs/config.json` in the hexed folder:
 
 ```sh
-gcc -O2 -Wall -Wno-misleading-indentation -o hexrun cli/hexrun.c cli/model_info.c
-./hexrun --model MODEL.gguf --describe
+./hexed here
 ```
 
-A check of the tokenizer, still without the DSP:
+Look at the model first, if you like; this does not use the NPU:
 
 ```sh
-out/quasar_gen --model MODEL.gguf --tokenize --prompt "Hello"
+hexed describe MODEL.gguf
 ```
 
-The first answer:
+`MODEL.gguf` stands for the path of your model; of a model in several parts, name the first.
+
+**Chat and coding agent**, in the folder of a project. Not in your home folder, and not in a folder that contains hexed itself:
 
 ```sh
-out/quasar_gen --model MODEL.gguf --table TABLE.gguf --chat --prompt "What is a DSP?"
+cd ~/projects/my-project
+hexed here -m MODEL.gguf
 ```
 
-Loading Quasar takes about 8 to 10 seconds once the file is in the system's file cache, longer the first time. A line in
-brackets after the answer gives load time, token counts and speed. `out/quasar_gen --help` lists the options;
-[config.md](config.md) explains them.
+Loading takes about 15 seconds, longer the first time. Ctrl+D ends Pi and the server. The agent runs commands without asking you,
+inside a sandbox: look at its changes before you use them. The window, the sandbox and its limits: [here.md](here.md).
 
-## 6. When it fails
+**Server** for other machines, with the OpenAI API and a key. Read [security.md](security.md) first; the connection is not encrypted:
 
-| Message | Meaning and what to do |
+```sh
+hexed everywhere -m MODEL.gguf --port 9000
+```
+
+`hexed status` shows what is running, `hexed stop` ends it.
+
+**Settings.** hexed remembers what `here` and `everywhere` were last started with, so the next time `hexed here` is enough; `--fresh`
+leaves that out. Keys and everything that loosens the protection are never remembered. `hexed config init -m MODEL.gguf` writes model
+and table into the config file; `hexed config` shows what is in force and where it comes from. All settings: [config.md](config.md).
+The API key lies in `~/.config/hexed/api-key`.
+
+**On battery**, end hexed when you do not use it: the NPU stays at full clock while it runs. `--power-mode balanced` is slower and
+saves power; how much is not measured yet.
+
+### Optional: show the NPU's watts
+
+The monitor can show how much power the NPU draws. **hexed works the same without it**; only this figure is missing. It needs your
+password once, because Linux lets only root read energy counters: exact power readings can tell something about what other programs do.
+
+In the hexed folder, first look at what it would install, then install it:
+
+```sh
+sh extras/npu-power.sh show
+sudo sh extras/npu-power.sh install
+```
+
+It opens one file for reading, the energy counter of the NPU, and only for the group `fastrpc` or your own. It survives restarts;
+`sudo sh extras/npu-power.sh remove` undoes it. The counter comes from the kernel driver `qcom-spel`. Where that is missing, the
+script says so and changes nothing. We have only seen it on the development laptop, with a 7.4 release-candidate kernel.
+
+While the counter is locked, the monitor shows a hint. A click on the hint hides it for good.
+
+## 5. When it fails
+
+| What you see | Meaning and what to do |
 |---|---|
-| `error: ... is not set ... (see local.env.example)` | fill in that line in `local.env` |
-| `build: libcdsprpc is not the pinned 1.0.10` | see "Library" above |
-| `build_sc3_session: KEEP_MNT=1 required` | run the build command as written in building.md |
-| `--model is required`, `--table is required` | name the file |
-| `--model: ...`, `--table: ...` | the file cannot be used; the rest of the line says why |
-| `engram table has an unsupported shape or format` | the table is not BF16 or IQ4_NL |
-| `engram table does not belong to this model` | wrong table for this model |
-| `engram settings missing` | the file lacks the table settings the program reads |
-| `--engine: cannot find ...` | `libsc3session-v81.so` should lie next to the program; the build copies it there |
-| `not enough free memory: X GB needed, Y GB available` | close programs or use a smaller `--context` |
-| `--context: more than N tokens need an engine built with sparse attention` | rebuild, or use a smaller `--context` |
-| `the prompt is too long: ...` | shorten the prompt or raise `--context` |
-| `--chat: this model has no chat template` | give one with `--chat-template FILE` |
-| `no effective domain` | no compute DSP was found: see section 2 |
-| `quasar_gen: the first DSP session did not start` | check device access, the shell file and `dmesg` |
-| `quasar_gen: the engine failed` | the DSP reported an error. Report it with the output and `dmesg` |
+| `not enough free memory: X GB needed, Y GB available` | close programs or use a smaller `--ctx-size` |
+| `engram table does not belong to this model`, `needs an engram table` | wrong or missing table: see section 3 |
+| `The engine stopped while answering. It is being started again.` | the NPU reported an error. Ask again, and please report it with the two outputs below |
+| `the engine has failed three times within five minutes` | hexed gives up. Look at the log for the reason, then start it again; if that does not help, restart the laptop |
+| in the log: `no effective domain` | no compute DSP was found: see section 2 |
+| in the log: `the first DSP session did not start` | check device access, the shell file and `dmesg` |
 
-`hexrun` prints `cannot run: ...` and exits with 3 when the engine cannot run a model; the line gives the reason.
+The log opens in the sidebar with **Alt+L** or a click. For every stop of the engine it notes the position, the checksum of the engine
+library and what the NPU itself reported. It holds no text of your chats, so it can go into a report as it is:
 
-## How this will look with hexed
+```sh
+tail -n 50 ~/.local/state/hexed/hexed.log
+```
 
-Planned, not built. There is no date and no installer command yet.
+If the lines of the NPU are missing there, the system log has them:
 
-- `hexed scry` says what a model holds and whether it runs.
-- `hexed simmer` writes a settings file for your machine and model.
-- `hexed here` starts a server for this machine and a chat in the terminal.
-- `hexed everywhere` opens the server to your network. Read [security.md](security.md) first.
+```sh
+journalctl --since today --no-pager | grep -E "crashed in thread|Fault PC|Bad VA"
+```

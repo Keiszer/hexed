@@ -16,6 +16,19 @@ machine. Such steps are marked "not tried".
   Community Edition needs no login. The page also has a Login button. Not tried.
 - The website has its own terms of use, linked at the foot of the page.
 
+### The way llama.cpp does it
+
+llama.cpp uses the same SDK and tools versions for its Hexagon backend. Its
+[Snapdragon guide](https://github.com/ggml-org/llama.cpp/tree/master/docs/backend/snapdragon) names two sources:
+
+- **Qualcomm's own download**, the page above. Use this one if you want the complete SDK with its licence files.
+- **Smaller packages and Docker images** from the [snapdragon-toolchain](https://github.com/snapdragon-toolchain) project. Our
+  own copy looks like one of these: it works for the build, but it has no licence files. Qualcomm's terms still apply to it.
+
+The guide's build steps are for llama.cpp. For [Linux](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/snapdragon/linux.md)
+they run inside an x86-64 Docker image that already holds the SDK, and nothing is installed on the machine itself. hexed's build
+scripts do not support that image yet. For hexed only the SDK folder matters: set `HEXAGON_SDK_ROOT` to it and follow the steps below.
+
 ## Install on Linux x86-64 (not tried)
 
 Unpack the archive, then run once inside the SDK folder:

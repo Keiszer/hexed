@@ -1,86 +1,102 @@
 # hexed
 
-Runs large language models on the Hexagon DSP of the Snapdragon X2 Elite, on Linux. It loads GGUF files and does the
-matrix work on the DSP with its own HVX and HMX kernels.
+Runs large language models on the NPU of **Snapdragon X laptops with Linux**: a chat and coding agent in the terminal, or a
+server with the OpenAI API. It loads GGUF files and does the matrix work on the NPU (Hexagon DSP) with its own kernels.
 
-> **Status: experimental, and the `hexed` command does not exist yet.** This repository holds the engine it will be
-> built on, developed and tested on one laptop. The commands below are the plan. To try the engine as it is, see
-> [docs/building.md](docs/building.md).
+> **Status: experimental.** Developed and tested on one laptop, a Snapdragon X2 Elite with 32 GB. There is no ready-made
+> download yet, so for now you have to [build it](docs/building.md) once before you can run it.
 
 Not affiliated with or endorsed by Qualcomm. Snapdragon and Hexagon are trademarks of their owners.
 
-## The command (planned)
+## Does it run on my laptop?
 
-| Command | What it will do |
+| Laptop | NPU | State |
+|---|---|---|
+| Snapdragon X2 Elite | Hexagon v81 | **works**, the only one tested |
+| Snapdragon X2 Elite Extreme, X2 Plus | not checked | not tested; needs a Hexagon v81 |
+| Snapdragon X Elite, X Plus, X (first generation) | Hexagon v73 | **does not run**: the kernels are written for v81 |
+
+Also needed: Linux with FastRPC, about 20 GB of free memory for the Quasar model, 28 GB on an SSD. Windows is not supported.
+[docs/setup.md](docs/setup.md) shows how to check all of this.
+
+## Run
+
+```sh
+# 1. the model, 28 GB with its engram table; read its licence on huggingface.co first
+hexed download --hf QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF --target IQ3_S
+MODEL=~/.local/share/hexed/models/QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF/Swift-Qwen4-35B-A3B-QUASAR-IQ3_S-00001-of-00002.gguf
+
+# 2. a chat and coding agent in the folder of a project; Ctrl+D ends it and the server
+cd ~/projects/my-project
+hexed here -m "$MODEL"
+
+# or a server for other machines, protected by a key
+hexed everywhere -m "$MODEL" --port 9000
+```
+
+`hexed here` needs Pi-Bolt, and it is best with `bubblewrap` and `tmux`. Put the model into the config file, and `hexed here` is
+enough. The whole way, with every check: **[docs/setup.md](docs/setup.md)**.
+
+| Command | What it does |
 |---|---|
 | `hexed here` | Starts a server on this machine only and opens a chat and coding agent (Pi-Bolt) in the terminal. Closing it stops the server. Needs Pi-Bolt installed. |
 | `hexed everywhere` | Starts the server for other machines on the network, with an API key. |
 | `hexed simmer` or `tune` | Tries settings on this machine for a given model, context size and cache format, and writes the best ones as a config file. |
 | `hexed scry` or `describe` | Says what a GGUF holds, how much memory it needs and whether the engine can run it. |
+| `hexed summon` or `download` | Saves a model from Hugging Face. |
+| `hexed brew` or `quantize` | Makes a smaller GGUF from a GGUF or safetensors model, tensor by tensor. |
 | `hexed haunt` or `monitor` | Watches the running server. |
 | `hexed omen` or `status` | One line about the running server. |
 | `hexed banish` or `stop` | Ends the running server. |
 | `hexed grimoire` or `config` | Shows the settings and where each comes from, or creates the config file. |
 
-Where there are two names, both do exactly the same.
+Where there are two names, both do the same. `tune` is not finished yet. `hexed help COMMAND` lists the options; most are named
+as in llama.cpp. Every setting can also stand in a config file, and hexed remembers
+what it was last started with: [docs/config.md](docs/config.md).
 
-```sh
-hexed simmer MODEL.gguf -c 65536 -o my-model.json     # find good settings once
-hexed here --config my-model.json                     # chat with it
-hexed everywhere --config my-model.json --port 9000   # or serve it
-```
+## Build
 
-- The server is to speak the OpenAI API, including tool calls.
-- Settings come from a config file, which holds the path to the model, too. Every setting is also a flag, named as in
-  llama.cpp, and flags win.
-- `simmer` aims for the fastest answers, or with `--mode efficient` for the least energy.
-- Models with an engram table find it by themselves: in the GGUF itself, in another part of it, or next to it.
+Only needed to make hexed from this source; running it needs none of this. In short:
 
-## Supported
+1. Get Qualcomm's Hexagon SDK 6.7.0.0: [docs/sdk.md](docs/sdk.md).
+2. Build the NPU library, then the programs: [docs/building.md](docs/building.md).
 
-| | |
+Tested only on the laptop itself (ARM64 Linux). Building on an ordinary PC does not work yet.
+
+## Models
+
+| Model | State |
 |---|---|
-| Hardware | Snapdragon X2 Elite (Hexagon v81). Other DSP versions are not supported or tested. |
-| Operating system | Linux with FastRPC (`libcdsprpc`) |
-| Models | Quasar, a fine-tuned Qwen4 35B-A3B, in IQ3_S. The engine also has Qwen3-1.7B, but it cannot be run from this repository yet. |
-| Other models | Refused, with the reason. The aim is a wide variety: see [docs/models.md](docs/models.md). |
+| Quasar (Swift Qwen4 35B-A3B), IQ3_S | works |
+| Qwen3-1.7B, Q4_0 | the engine runs it; not connected to `hexed` yet |
+| Others | refused, with the reason. The aim is a wide variety: [docs/models.md](docs/models.md) |
 
 Models are not included. Check the licence of each model you download.
 
-## The engine today
-
-Works:
-- Text in, text out for Quasar, with the model's chat template, temperature, top-p and a seed.
-- Weights go from the GGUF straight into DSP memory while loading (8 to 10 s).
-- Contexts chosen at start (16,384 tokens by default, about 15 KB per token), tested up to 87,000 tokens.
-
-Missing:
-- Everything under "The command": server, config file, tool calls, an engine that stays loaded between requests.
-- The fastest options, prompt batches among them, exist but are off by default.
-- Qwen3 holds 1,024 tokens, prompt and answer together.
-
 ## Measured speed
 
-One laptop, Quasar IQ3_S, with the fastest tested build options, which are not the default yet. Not promises: speed
-depends on the options, the context and the clocks. More in [docs/benchmarks.md](docs/benchmarks.md).
+Snapdragon X2 Elite, Quasar IQ3_S, default settings, NPU at full clock. Not promises: a warm laptop is slower. More in
+[docs/benchmarks.md](docs/benchmarks.md).
 
-| What | Tokens per second | Conditions |
+| Context | Writing, tokens/s | Reading, tokens/s |
 |---|---|---|
-| Answering | about 41 | after 8,192 tokens |
-| Answering | about 39 | after 86,845 tokens |
-| Reading a prompt | 2,116 | 16,000 tokens, batches of 4,096 |
-| Reading a prompt | 1,850 | 87,095 tokens, batches of 4,096 |
+| 2,000 tokens | 42.0 | 2,050 |
+| 8,000 tokens | 40.6 | 2,230 |
+| 87,000 tokens | 39.6 | about 1,900 |
 
-One DSP means one model and one request at a time.
+The NPU handles one request at a time; further ones wait.
 
 ## Documentation
 
-- [docs/setup.md](docs/setup.md): from a new laptop to the first answer.
+- [docs/setup.md](docs/setup.md): **run it**: check the laptop, get a model, start, and what to do when it fails.
 - [docs/models.md](docs/models.md): what runs, weight formats, where to get models.
+- [docs/getting-models.md](docs/getting-models.md): downloading with `download` (`summon`) and quantizing with `quantize` (`brew`).
 - [docs/benchmarks.md](docs/benchmarks.md): speed and accuracy, and how they were measured.
-- [docs/building.md](docs/building.md): what you need, how to build the engine and try it.
+- [docs/building.md](docs/building.md): **build it** from this source.
 - [docs/sdk.md](docs/sdk.md): getting and installing Qualcomm's Hexagon SDK, which the build needs.
-- [docs/config.md](docs/config.md): config file, all flags, environment variables and build switches.
+- [docs/config.md](docs/config.md): every setting of hexed, as a flag and in the config file.
+- [docs/here.md](docs/here.md): the window of `hexed here`, the sandbox and what it can reach.
+- [docs/internals.md](docs/internals.md): flags of the test programs, environment variables, build switches.
 - [docs/development.md](docs/development.md): design rules, build switches, measurements, tests.
 - [docs/security.md](docs/security.md): using hexed safely. Reporting a problem: [SECURITY.md](SECURITY.md).
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to change things.

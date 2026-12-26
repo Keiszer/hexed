@@ -72,7 +72,8 @@ struct sc3_moep_job {
     uint32_t mode[7];
 #endif
 #ifdef SC3_QWEN4_AHEAD
-    const uint8_t *router_at;    /* the router's strips are already queued, 128 KiB apart by thread; or NULL */
+    const uint8_t *router_at;    /* the router's strips are already queued, router_t bytes apart by thread; or NULL */
+    uint32_t router_t;
 #endif
 };
 /* Prepare both act images of x. Caller holds HVX. 0 or negative. */

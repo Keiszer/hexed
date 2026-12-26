@@ -1,0 +1,35 @@
+# hexed
+
+Runs language models on the NPU of a Snapdragon X2 laptop with Linux.
+
+```
+./hexed here         in the folder of a project: the model and Pi, a coding assistant, in a sandbox
+./hexed everywhere   a server for other machines, protected by a key
+./hexed summon       fetches a model from Hugging Face
+./hexed brew         makes a smaller GGUF from a GGUF
+```
+
+The first start only puts `hexed` on your PATH and writes `configs/config.json` in this folder. Set `"model"` there, or give one with `-m FILE`.
+What `here` and `everywhere` were last started with is remembered in `configs/last-start.json`; `--fresh` leaves it out.
+`configs` stays when this folder is made anew.
+Keep this folder where it is: the link on your PATH points into it.
+
+- `hexed help` lists all commands and options, `hexed status` shows what is running, `hexed stop` ends it.
+- `docs/here.md`: the window, the sandbox, access to websites and to your own logins. `docs/config.md`: every setting.
+
+## Models
+
+| Model | State |
+|---|---|
+| Qwen4 35B "Quasar", IQ3_S | works with `here` and `everywhere`; about 20 GB of free memory |
+| Qwen3 | not connected yet |
+
+Quasar also needs its engram table. If it is not in the model's folder, name it with `--table FILE` or with `"table"` in the config file.
+
+## Good to know
+
+- Loading takes about 15 seconds. The NPU stays at full clock as long as hexed runs, even when it is idle: on battery, end it with `hexed stop`.
+- Under `here`, Pi runs the model's commands without asking you. Look at what it changed before you run or commit it.
+- `everywhere` speaks plain HTTP: use it in a network you trust, or behind a VPN.
+
+`VERSION` says from which source this was made; `sha256sum -c SHA256SUMS` checks the files.

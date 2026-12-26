@@ -112,11 +112,13 @@ int main(void) {
       int mixq = 0; if (early) { struct sc3_ahead *a = &c->ahead; memset(a->got, 0, 8); a->have = SC3_AHEAD_NONE;
         if (sc3_gdn_early_plan(c, gp, (float *)(sb + 163840), y)) { a->want = SC3_AHEAD_GDN; atomic_store(&a->used, 0u); for (int t = 0; t < 8; t++) if (sc3_ahead_queue(c, R[t], t)) { fails++; printf("FAIL early strips\n"); } a->have = SC3_AHEAD_GDN; nstrips += c->gdn_late[0].p.n; }
         memset(a->got, 0, 8); a->want = SC3_AHEAD_NONE; const struct sc3_gdn_lazy *lz = sc3_gdn_lazy_of(c, gp); mixq = lz && lz->n + 1u < lz->cap;
-        if (mixq) { a->want = SC3_AHEAD_MIX; a->groups = 9u; a->down = blob; a->gamma = (const float *)blob; } }
+        if (mixq) { a->want = SC3_AHEAD_MIX; a->groups = 9u; a->down = blob; a->gamma = (const float *)blob; a->more = 1u; memset(a->in, 0, 8); } }
 #endif
       rc[early] = sc3_gdn_run_one_token(c, gp, (float *)(sb + 163840), y);
 #ifdef SC3_QWEN4_AHEAD
-      if (early) { c->ahead.have = SC3_AHEAD_NONE; c->ahead.want = SC3_AHEAD_NONE; if (mixq && !rc[1]) { nmix++; for (int t = 0; t < 8; t++) { const uint32_t h = (R[t]->push_idx - R[t]->pop_idx) & R[t]->idx_mask; if (h != 1u + SC3_HC_PRE) { fails++; printf("FAIL token %d: ring %d holds %u\n", tok, t, (unsigned)h); } while (R[t]->push_idx != R[t]->pop_idx) gg_pop_timeout(R[t], 1); } } }
+      if (early) { c->ahead.have = SC3_AHEAD_NONE; c->ahead.want = SC3_AHEAD_NONE; if (mixq && !rc[1]) { nmix++; for (int t = 0; t < 8; t++) { const uint32_t h = (R[t]->push_idx - R[t]->pop_idx) & R[t]->idx_mask; if (h != 1u + SC3_HC_MORE + SC3_HC_PRE) { fails++; printf("FAIL token %d: ring %d holds %u\n", tok, t, (unsigned)h); } while (R[t]->push_idx != R[t]->pop_idx) gg_pop_timeout(R[t], 1);
+        const uint32_t n = SC3_HC_CHUNK * 9u * SC3_HC_TILE; const uint8_t *src = blob + (size_t)t * (32u / SC3_HC_CHUNK) * n, *pre = vt + SC3_AHEAD_MIX_AT + t * SC3_HC_PRE_T; /* all of it lies where the mix looks for it, unharmed */
+        if (memcmp(pre, blob + t * 4096u, 4096) || memcmp(pre + 4096, src, SC3_HC_PRE * n) || memcmp(vt + SC3_AHEAD_MORE_AT + t * SC3_HC_MORE_T, src + SC3_HC_PRE * n, SC3_HC_MORE * n)) { fails++; printf("FAIL token %d: the next mix's chunks of thread %d\n", tok, t); } } } c->ahead.more = 0u; }
 #endif
  busy("after a token"); if (!early != !nearly) { fails++; printf("FAIL token %d: wrong path\n", tok); }
 

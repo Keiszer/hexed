@@ -72,16 +72,21 @@ static int same_out(const struct out *a, const struct out *b) { const float *p =
     printf("largest difference %.1e\n", worst); return worst < 2e-6; }
 #endif
 #ifdef SC3_QWEN4_AHEAD
-/* pieces of the block after this one, up to eight a thread; the first thread has none left from the start */
-static uint8_t mto[8][8][1280] A, mfrom[8][8][1280] A; static int mk[8];
-static int more(void *a, dma_ring *r, uint32_t t) { const int k = mk[t]; if (k == 8 || t == 0u) return 0; mk[t]++; return sim_push(r, (uintptr_t)mto[t][k], (uintptr_t)mfrom[t][k], 1280) ? 1 : -41; }
+/* pieces of the block after this one, up to eight a thread; the first thread has none left from the start. They go where the router's strips are, which the mix before has queued */
+#define RT_T 0x28800u
+static uint8_t rt[8][RT_T] A, mfrom[8][8][1280] A; static int mk[8], nrouter;
+/* the first of them, three a thread, before the route is known; the router's strips are still in use then */
+static uint8_t fto[8][3][1280] A;
+static int first(void *a, dma_ring *r, uint32_t t) { for (int k = 0; k < 3; k++) if (!sim_push(r, (uintptr_t)fto[t][k], (uintptr_t)mfrom[7 - t][k], 1280)) return -41; return 3; }
+static int more(void *a, dma_ring *r, uint32_t t) { const int k = mk[t]; if (k == 8 || t == 0u) return 0; mk[t]++; return sim_push(r, (uintptr_t)(rt[t] + k * 1280), (uintptr_t)mfrom[t][k], 1280) ? 1 : -41; }
 #endif
 /* stop: 0 none, 1 the route fails */
 static int onephase(const uint8_t **ex, int up, int lt, int stop, uint32_t *id, float *w) {
     memset(vt, 0xA5, VTSZ); memset(go, 0xA5, 2048); memset(uo, 0xA5, 2048); memset(ho, 0xA5, 2048); memset(lg, 0xA5, 1024); memset(dn, 0xA5, 8192); memset(mo, 0xA5, 8192); memset(J.wgt, 0, 32); memset(J.gate, 0, 64); memset(J.up, 0, 64); memset(J.down, 0, 64); J.dot = J.g = 0;
     O.j = &J; O.probs = dn; sc3_moeo_reset(&O); int rc = 0; late = 0;
 #ifdef SC3_QWEN4_AHEAD
-    O.more = more; memset(mk, 0, sizeof mk); for (uint32_t i = 0; i < sizeof mfrom / 4; i++) ((uint32_t *)mfrom)[i] = i * 2654435769u;
+    O.first = first; memset(fto, 0, sizeof fto); O.more = more; memset(mk, 0, sizeof mk); for (uint32_t i = 0; i < sizeof mfrom / 4; i++) ((uint32_t *)mfrom)[i] = i * 2654435769u;
+    memset(rt, 0xA5, sizeof rt); J.router_at = NULL; if (sc3_moeo_stream_ok(&J, VTSZ)) { J.router_at = rt[0]; J.router_t = RT_T; for (int t = 0; t < 8; t++) if (!sim_push(R[t], (uintptr_t)rt[t], J.router + t * 131072ull, 131072)) return -94; nrouter++; }
 #endif
     for (uint32_t s = 0; s < SC3_MOEO_NSTEP && !rc; s++) {
 #ifdef SC3_QWEN4_MOE_LEAN
@@ -95,7 +100,7 @@ static int onephase(const uint8_t **ex, int up, int lt, int stop, uint32_t *id, 
             uint64_t s0 = stub, c = hexagon_sim_read_pcycles(); const int e = sc3_moeo_step(&O, R[t], t, s); c = hexagon_sim_read_pcycles() - c - (stub - s0); late = 0; if (e && !rc) rc = e; if (c > oc[s]) oc[s] = c; } }
     for (int i = 0; i < 8; i++) { if (rc) { if (sc3_moeo_drain(R[i])) { printf("FAIL drain\n"); return -97; } } if (R[i]->push_idx != R[i]->pop_idx) { printf("FAIL one phase left transfers\n"); return -99; } }
 #ifdef SC3_QWEN4_AHEAD
-    if (!rc) { int n = 0; for (int t = 0; t < 8; t++) { n += mk[t]; if (memcmp(mto[t], mfrom[t], (size_t)mk[t] * 1280u)) { printf("FAIL pieces of the next block\n"); return -96; } } printf("pieces of the next block:"); for (int t = 0; t < 8; t++) printf(" %d", mk[t]); printf("\n"); if (!n) return -95; }
+    if (!rc) { int n = 0; for (int t = 0; t < 8 && J.router_at; t++) if (memcmp(fto[t], mfrom[7 - t], 3 * 1280)) { printf("FAIL first pieces of the next block\n"); return -93; } for (int t = 0; t < 8; t++) { n += mk[t]; if (memcmp(rt[t], mfrom[t], (size_t)mk[t] * 1280u)) { printf("FAIL pieces of the next block\n"); return -96; } } printf("pieces of the next block:"); for (int t = 0; t < 8; t++) printf(" %d", mk[t]); printf("; early router strips %d times\n", nrouter); if (!n) return -95; } J.router_at = NULL;
 #endif
     return rc; }
 #endif

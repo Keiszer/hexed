@@ -32,6 +32,7 @@ struct sc3_moeo {
 #ifdef SC3_QWEN4_AHEAD
     int (*then)(void *arg, dma_ring *r, uint32_t tid); /* called by every thread when its last share is queued, or NULL. 0 or an error */
     void *then_arg;
+    int (*first)(void *arg, dma_ring *r, uint32_t tid); /* with then: queues the first pieces of what comes next, behind the shared expert's shares, for the time until the route is known; or NULL. How many, or below 0 */
     int (*more)(void *arg, dma_ring *r, uint32_t tid); /* with then: queues one piece of what comes next, or NULL. 1; 0 when there is none left; below 0 an error. Called behind an own share when the
                                                         * transfers before it had all arrived: the calculation is the slower side then, and memory would stand still */
     uint8_t extra[SC3_MOEP_NTH][3u * SC3_MOEP_TOPK + 4u]; /* pieces of it that a thread has queued before its share i */

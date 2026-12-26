@@ -1,5 +1,5 @@
 #!/bin/bash
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/hexed-env.sh"; need HEXAGON_SDK_ROOT CDSPRPC_DIR
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/hexed-env.sh"; need HEXAGON_SDK_ROOT CDSPRPC_DIR; [ -n "${Q4_GGML:-}" ] || { need LLAMA_BUILD; Q4_GGML=$LLAMA_BUILD; }; export Q4_GGML # llama.cpp for the test programs
 # SC3 S1 session builder (distinct artifact; never calls the shipped
 # engine/sc2/build.sh, the S0 join builder, or any m2 builder, and
 # never deletes or overwrites anything). Builds:
@@ -36,7 +36,11 @@ fi
 #   no switch, or only SC3_x=0    Qwen3-1.7B with everything on.
 #   any other switch              exactly the switches given, as before.
 #   SC3_DEFAULTS=0                exactly the switches given, for Quasar too (comparisons).
-sc3_given=$(env | grep -E '^SC3_[A-Z0-9_]+=' | grep -vE '^SC3_(SESSION_BUILD_DIR|DEFAULTS)=|=0?$' || true)
+#   SC3_QUASAR_FAST=0             Quasar's defaults as they were before 2026-12-25: without prompt batches and the
+#                                 newer single-token options (older comparison builds). They are in the shared
+#                                 library (SC3_UNIVERSAL=1), too; Qwen3 gives the same tokens at the same speed
+#                                 with them (2026-12-25-a1-q3uni-dev).
+sc3_given=$(env | grep -E '^SC3_[A-Z0-9_]+=' | grep -vE '^SC3_(SESSION_BUILD_DIR|DEFAULTS|QUASAR_FAST)=|=0?$' || true)
 sc3_model=
 if [ "${SC3_DEFAULTS:-1}" = "1" ] && [ "${BUILD_REF_ONLY:-0}" != "1" ]; then
   if [ "${SC3_UNIVERSAL:-0}" = "1" ] || [ "${SC3_QWEN4_QUASAR:-0}" = "1" ]; then sc3_model=quasar; elif [ -z "$sc3_given" ]; then sc3_model=qwen3; fi
@@ -49,7 +53,9 @@ if [ -n "$sc3_model" ]; then
     [ "${SC3_UNIVERSAL:-0}" != "1" ] || sc3_on="QWEN4_QUASAR M6_KV_Q8_KEQ $sc3_on"
   elif [ "${SC3_M6_KV_Q8:-1}" = "1" ]; then sc3_on="$sc3_on M6_KV_Q8_KEQ"; fi # the corrected 8-bit cache; its factors are for Qwen3-1.7B only
   for sc3_x in $sc3_on; do eval ": \"\${SC3_$sc3_x:=1}\"; export SC3_$sc3_x"; done
-  echo "build_sc3_session: default switches for $sc3_model"
+  # The fastest tested options, in the order in which they need each other: one that is switched off leaves out what needs it.
+  sc3_fast=0; if [ "$sc3_model" = quasar ]; then sc3_fast=${SC3_QUASAR_FAST:-1}; fi
+  echo "build_sc3_session: default switches for $sc3_model$([ "$sc3_fast" != "1" ] || echo ", with the fastest tested options")"
 fi
 # --- end of default switches
 export HEXAGON_SDK_ROOT=$HEXAGON_SDK_ROOT
@@ -268,6 +274,15 @@ if [ "${SC3_QWEN4_QUASAR:-0}" = "1" ] && [ "${SC3_QWEN4_GDN_OPT2:-0}" = "1" ] &&
   : "${SC3_QWEN4_GDN_EARLY:=1}"; export SC3_QWEN4_GDN_EARLY
   if [ "$SC3_QWEN4_GDN_EARLY" = "1" ]; then : "${SC3_QWEN4_GDN_LATE_Z:=1}"; export SC3_QWEN4_GDN_LATE_Z; fi
   if [ "$SC3_QWEN4_GDN_EARLY" = "1" ] && [ "${SC3_QWEN4_FA_OPT:-0}" = "1" ]; then : "${SC3_QWEN4_FA_EARLY:=1}"; export SC3_QWEN4_FA_EARLY; fi
+fi
+# Default for Quasar since 2026-12-25 (sc3_fast above): prompts in batches, and the newer options for single tokens. SC3_x=0 leaves one out, together with what needs it.
+sc3_also() { # SWITCH NEEDED...: on by default if every needed one is on
+  local x=SC3_$1 n v; shift; for n in "$@"; do v=SC3_$n; [ "${!v:-0}" = "1" ] || return 0; done; eval ": \"\${$x:=1}\""; export "$x"; }
+if [ "${sc3_fast:-0}" = "1" ]; then
+  sc3_also TWO_TOK ALL_FORMATS QWEN4_GDN_OPT2 QWEN4_MOE_OPT; sc3_also PP_BATCH TWO_TOK QWEN4_LEAN_CACHE; sc3_also PP_INT PP_BATCH
+  sc3_also QWEN4_QSA_BLOCKS QWEN4_QSA_OPT; sc3_also QWEN4_QSA_Q8 QWEN4_QSA_BLOCKS
+  sc3_also QWEN4_FA_ROWS QWEN4_FA_EARLY; sc3_also QWEN4_MOE_LEAN QWEN4_MOE_OPT; sc3_also QWEN4_MOE_STREAM QWEN4_MOE_LEAN; sc3_also QWEN4_GDN_LAZY QWEN4_GDN_LATE_Z
+  sc3_also QWEN4_AHEAD QWEN4_MOE_STREAM QWEN4_GDN_LAZY QWEN4_HC_EARLY; sc3_also QWEN4_FA_TILES QWEN4_FA_ROWS QWEN4_AHEAD QWEN4_QSA_Q8
 fi
 if [ "${SC3_M6_KV_Q8_KEQ:-0}" = "1" ] && [ "${SC3_QWEN4_QUASAR:-0}" = "1" ] && [ "${SC3_UNIVERSAL:-0}" != "1" ]; then # Quasar has its own cache code and never uses the factors
   echo "build_sc3_session: REFUSING SC3_M6_KV_Q8_KEQ=1 with SC3_QWEN4_QUASAR=1: its factors were measured on Qwen3-1.7B only" >&2
@@ -741,6 +756,10 @@ if [ "${SC3_QWEN4_AHEAD:-0}" = "1" ] && { [ "${SC3_QWEN4_MOE_STREAM:-0}" != "1" 
   echo "build_sc3_session: REFUSING SC3_QWEN4_AHEAD=1 without SC3_QWEN4_MOE_STREAM=1, SC3_QWEN4_GDN_LAZY=1 and SC3_QWEN4_HC_EARLY=1" >&2
   exit 2
 fi
+if [ "${SC3_QWEN4_FA_TILES:-0}" = "1" ] && { [ "${SC3_QWEN4_FA_ROWS:-0}" != "1" ] || [ "${SC3_QWEN4_AHEAD:-0}" != "1" ] || [ "${SC3_QWEN4_QSA_Q8:-0}" != "1" ]; }; then
+  echo "build_sc3_session: REFUSING SC3_QWEN4_FA_TILES=1 without SC3_QWEN4_FA_ROWS=1, SC3_QWEN4_AHEAD=1 and SC3_QWEN4_QSA_Q8=1" >&2
+  exit 2
+fi
 if [ "${SC3_QWEN4_MOE_STREAM:-0}" = "1" ] && [ "${SC3_QWEN4_MOE_LEAN:-0}" != "1" ]; then
   echo "build_sc3_session: REFUSING SC3_QWEN4_MOE_STREAM=1 without SC3_QWEN4_MOE_LEAN=1" >&2
   exit 2
@@ -884,7 +903,7 @@ if [ "${SC3_QWEN4_GDN_OPT:-0}" = "1" ]; then
   EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QWEN4_GDN_OPT=1"
   if [ "${SC3_QWEN4_GDN_OPT2:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QWEN4_GDN_OPT2=1"; fi
   if [ "${SC3_QWEN4_GDN_EARLY:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QWEN4_GDN_EARLY=1"; fi
-  for f in SC3_QWEN4_GDN_LATE_Z SC3_QWEN4_FA_EARLY SC3_QWEN4_FA_ROWS SC3_QWEN4_GDN_LAZY SC3_QWEN4_MOE_STREAM SC3_QWEN4_AHEAD; do if [ "${!f:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -D$f=1"; fi; done
+  for f in SC3_QWEN4_GDN_LATE_Z SC3_QWEN4_FA_EARLY SC3_QWEN4_FA_ROWS SC3_QWEN4_GDN_LAZY SC3_QWEN4_MOE_STREAM SC3_QWEN4_AHEAD SC3_QWEN4_FA_TILES; do if [ "${!f:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -D$f=1"; fi; done
 fi
 if [ "${SC3_QWEN4_MOE_POOL:-0}" = "1" ]; then
   EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QWEN4_MOE_POOL=1"

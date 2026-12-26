@@ -13,18 +13,18 @@ A file of another layout is refused with the reason, wherever it comes from.
 | Tested file | IQ3_S, 16.6 GB ([where to get it](#where-to-get-quasar)), plus a BF16 engram table of 41 GB | Q4_0 |
 | Weight formats in that file | Q8_0, Q3_K, IQ3_S, Q6_K, Q5_K, IQ3_XXS, IQ4_XS, Q4_K, IQ4_NL, BF16, F16, F32 | Q4_0, Q4_1, Q6_K, F32 |
 | Files | weights in one file; only the engram table may be apart | one file |
-| Context | 16,384 by default; up to 87,095 tokens tested; the model itself allows 1,048,576 | 1,024, prompt and answer together |
+| Context | 32,768 by default; up to 87,095 tokens tested; the model itself allows 1,048,576 | 1,024, prompt and answer together |
 | Free memory | about 19 GB at 16,384 tokens, 22 GB at 96,000 | not measured |
 | Speed and accuracy | [benchmarks.md](benchmarks.md) | [benchmarks.md](benchmarks.md#qwen3-17b) |
 | State of testing | most of the development and testing | an earlier engine version passed speed and accuracy tests; little use since |
-| Program | `quasar_gen` | needs setup data that is not published: cannot yet be run from this repository |
+| In `hexed` | yes | not connected yet; needs setup data that is not published |
 
 Other fine-tunes and quantisations with exactly the same layout may run. They have not been tested.
 
 ## Sampling values
 
-These decide how varied answers are. hexed is meant to take them from the model (see [config.md](config.md)). **Today**
-the programs ignore them: without `--temp` they always pick the likeliest token.
+These decide how varied answers are. hexed takes them from the model file, unless a request or a setting says otherwise. The test
+program `quasar_gen` ignores them and picks the likeliest token without `--temp`.
 
 | | In the GGUF | `generation_config.json` | Maker's page, with reasoning | without reasoning |
 |---|---|---|---|---|
@@ -36,13 +36,13 @@ the programs ignore them: without `--temp` they always pick the likeliest token.
 ## What the engine checks
 
 A model runs only if layer count, width, head counts and sizes, vocabulary, rope base and normalisation epsilon match
-one of the two sequences, and every tensor is one the engine knows. `hexed scry` will report this. Today:
+one of the two sequences, and every tensor is one the engine knows. To see it:
 
 ```sh
-./hexrun --model MODEL.gguf --describe     # how to build it: setup.md
+hexed describe MODEL.gguf
 ```
 
-It prints architecture, shape and layers, and either `runs with ...` or `cannot run: ...`. It only reads the file. It
+It prints architecture, shape and layers, and whether the engine can run it. It only reads the file. It
 does not promise good output: that needs a comparison with a reference.
 
 ## Weight formats
@@ -96,6 +96,7 @@ No dates. In rough order:
 - Qwen3 up to its own context length (40,960 tokens for 1.7B).
 - Qwen3 8B.
 - More architectures, and more formats tested for accuracy.
+- `hexed summon` and `hexed brew`, to download and to quantize models: [getting-models.md](getting-models.md).
 
 ## Asking for a model
 

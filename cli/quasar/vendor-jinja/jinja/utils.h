@@ -7,6 +7,30 @@
 #include <cstring>
 
 #define JINJA_RECURSIVE_LIMIT 128
+#define JINJA_CHAIN_LIMIT 400   // hexed: a + b + c ... in one expression
+#define JINJA_EXECUTE_LIMIT 1500 // hexed: statements inside statements while running
+
+// hexed: a template comes from a model file and works on text from outside, so its work is limited.
+// Every step and every byte or item it makes counts; a render that goes over ends with an error.
+#include <chrono>
+#include <stdexcept>
+namespace jinja {
+struct limit_error : std::runtime_error { using std::runtime_error::runtime_error; };
+struct work_limit {
+    int64_t left; std::chrono::steady_clock::time_point end; unsigned calls = 0;
+    static work_limit & now() { static thread_local work_limit w{ INT64_MAX, std::chrono::steady_clock::time_point::max(), 0 }; return w; }
+    static void start(int64_t work, double seconds) { now() = { work, std::chrono::steady_clock::now() + std::chrono::milliseconds((int64_t) (seconds * 1000)), 0 }; }
+    static void stop() { now() = { INT64_MAX, std::chrono::steady_clock::time_point::max(), 0 }; }
+    // no single text of a template may grow past this; the largest request is far smaller
+    static void text(uint64_t bytes) { if (bytes > 64u << 20) throw limit_error("the chat template makes a text that is too long"); }
+    static void use(uint64_t n) {
+        work_limit & w = now();
+        if (n > (uint64_t) w.left) throw limit_error("the chat template does too much work for this request");
+        w.left -= (int64_t) n;
+        if (++w.calls % 64 == 0 && std::chrono::steady_clock::now() > w.end) throw limit_error("the chat template takes too long for this request");
+    }
+};
+}
 
 namespace jinja {
 

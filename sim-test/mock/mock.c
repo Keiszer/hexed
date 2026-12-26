@@ -234,6 +234,7 @@ int mock_req(dspqueue_t q, uint32_t f, uint32_t n, struct dspqueue_buffer *b, ui
 #ifdef MOCK_QUASAR
     if (quasar_op(r)) return 0;
 #endif
+    if (r->op == SC3_OP_QWEN4_STATE_SYNC && bug != 70) R.aux = SC3_SYNC_SETTLED; /* MOCK_BUG 70: an engine that does not write out postponed updates */
     if (r->op == SC3_OP_QUIT || r->op == SC3_OP_QWEN4_STATE_SYNC) return 0;
     if (r->op == SC3_OP_QWEN4_QSA_DECODE) { if ((float)r->pos != st[1]) { R.status = SC3_ST_POS_RANGE; R.aux = 62; return 0; } }
     if (r->op == SC3_OP_QWEN4_MOE_TOKENLOOP) { M = r->pos; x = (float *)(s + SC3_MOE_TL_ACT_OFF(H)) + r->flags * 2048; y = (float *)(s + SC3_MOE_TL_OUT_OFF(H)) + r->flags * 2048; }

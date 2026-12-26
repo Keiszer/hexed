@@ -6,17 +6,12 @@ All figures are from one laptop, in December 2026. They are not a promise for an
 
 | | |
 |---|---|
-| Machine | Snapdragon X2 Elite Extreme laptop (18 CPU cores), 32 GB memory, Linux 7.4 release candidate |
+| Machine | Snapdragon X2 Elite laptop (18 CPU cores), 32 GB memory, Linux 7.4 release candidate |
 | DSP clock | 2,112 MHz; runs checked that it held |
 | Model | Quasar IQ3_S, 16.6 GB, with a BF16 engram table; 8-bit cache |
 | Drafting | none (no speculative decoding) |
-| Build | **not the default build**: options for the fastest tested engine, below |
+| Build | the default build for Quasar; the tables for reading are from a slightly earlier one |
 | Time | measured on the DSP; the whole program adds about 0.2 ms per token |
-
-The fastest tested build is the one in [building.md](building.md) plus `SC3_QWEN4_QSA_BLOCKS`, `SC3_QWEN4_QSA_Q8`,
-`SC3_QWEN4_FA_ROWS`, `SC3_QWEN4_MOE_LEAN`, `SC3_QWEN4_GDN_LAZY`, `SC3_QWEN4_MOE_STREAM`, `SC3_QWEN4_AHEAD`, and
-`SC3_PP_INT` for reading prompts (see [config.md](config.md)). The default build was **not measured** for this page;
-expect it to be slower.
 
 ## Reading the prompt
 
@@ -36,12 +31,12 @@ Tokens per second. Prompts are read in batches; the batch size is the number of 
 
 | Context before the first new token | ms per token | tokens per second |
 |---|---|---|
-| 1,920 | 23.5 to 23.7 | about 42 |
-| 8,192 | 24.3 to 24.6 | about 41 |
-| 86,845 | 25.4 to 25.9 | about 39 |
+| 1,920 | 23.79 | 42.0 |
+| 8,192 | 24.65 | 40.6 |
+| 86,845 | 25.27 | 39.6 |
 
-Median time per token over 128 tokens (251 for the longest), several passes each, runs `2026-12-25-a1-newdma-dev` and
-`2026-12-25-a1-choicem-dev`. The ranges show the difference between runs.
+Means of 6 to 10 passes each, runs `2026-12-25-a1-five-short` and `-five-long`. The same engine varies by about 1 % between passes.
+In a real answer, choosing the tokens and showing them comes on top: two short answers ran at 36 and 38 tokens per second.
 
 ## How the speed developed
 
@@ -54,6 +49,7 @@ One token at a time after 8,192 tokens of context, all on 2026-12-25:
 | 27.5 | `2026-12-25-a1-wait-dev` (a fix in how the DSP waits for memory) |
 | 25.5 | `2026-12-25-a1-wait-dev` (next change) |
 | 24.4 | `2026-12-25-a1-newdma-dev` |
+| 24.65 | `2026-12-25-a1-five-short`, after a repair of loops that could crash the NPU, which cost a little |
 
 Reading a 2,048-token prompt went from 35 tokens per second one token at a time to 955 in batches of 1,920 on
 2026-12-23, and to the figures above with many later changes.

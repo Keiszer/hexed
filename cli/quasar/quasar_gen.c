@@ -48,7 +48,12 @@ static struct { he_vocab *v; FILE *out, *log; double temp, top_p; uint64_t rng[4
 #include "he_sample.h"
 
 /* ---- messages ---- */
-static int refuse(const char *f, ...) { va_list a; va_start(a, f); fputs("quasar_gen: ", stderr); vfprintf(stderr, f, a); fputc('\n', stderr); va_end(a); return 2; }
+#ifdef HEXED_ENGINE
+static void hx_refused(const char *text);
+#else
+static void hx_refused(const char *text) { (void)text; }
+#endif
+static int refuse(const char *f, ...) { char t[1200]; va_list a; va_start(a, f); vsnprintf(t, sizeof t, f, a); va_end(a); fprintf(stderr, "quasar_gen: %s\n", t); hx_refused(t); return 2; }
 enum { MAX_S = 10, N_LAYER = 40 }; /* ten: one attention layer each, for the longest context */ static FILE *g_slog[MAX_S]; /* the other sessions' logs */ static int NS, g_me, g_lo[MAX_S], g_hi[MAX_S]; /* sessions, this one, their layers */
 static void tail_of(FILE *f, const char *who) {
     static char t[16][400]; int n = 0; char l[400]; if (!f) return; fflush(f); rewind(f); while (fgets(l, sizeof l, f)) memcpy(t[n++ % 16], l, sizeof l);
@@ -61,12 +66,6 @@ static volatile sig_atomic_t g_stop; static void on_stop(int s) { (void)s; g_sto
 /* Saved state of an attention layer with n tokens: keys and values, the indexer's keys, pools, positions, scores and list; and of a GDN layer. */
 #define CTX_BYTES(n) ((uint64_t)(n) * (2u * 576u + 256u + 97u + 8u + 1u) + 16384u)
 #define GDN_BYTES (98304ull + 2097152ull)
-#ifdef SC3_PP_BATCH
-static uint64_t batch_area(void) { const char *e = getenv("QUASAR_BATCH"); const uint32_t n = e ? (uint32_t)strtoul(e, NULL, 10) : 0; return n >= 4u && n <= SC3_PP_MAX_M ? (uint64_t)SC3_PP_BYTES(n) + SC3_PP_CHAIN_BYTES(n) : 0; } /* per session; a bad value is refused later */
-#define BATCH_AREA batch_area()
-#else
-#define BATCH_AREA 0ull
-#endif
 #ifndef NEAR_MAX
 #define NEAR_MAX 2850000000ull /* ordinary memory of one session without its work area (0.11 GB): everything but the experts. Measured 2026-12-24, work area included: 2.98 GB starts, 3.33 GB does not */
 #endif
@@ -77,9 +76,11 @@ static int pack_list(int head, struct ent *e, int max) {
     static struct sc3_ql_ent q[1024]; char err[600]; const int n = sc3_ql_list(head ? -1 : g_lo[g_me], head ? -1 : g_hi[g_me], q, max, err, sizeof err); if (n < 0) { printf("packing: %s\n", err); return -1; }
     for (int i = 0; i < n; i++) { memset(e + i, 0, sizeof *e); memcpy(e[i].name, q[i].name, sizeof e->name); e[i].mode = q[i].mode; e[i].K = q[i].K; e[i].R = q[i].R; e[i].n = q[i].n; e[i].off = q[i].off; e[i].bytes = q[i].bytes; } return n;
 }
+static void packed(uint64_t bytes);
 static int pack_fill(const struct ent *const *e, uint8_t *const *dst, int n) {
     if (g_stop || (g_me && getppid() != g_parent)) { printf("loading stopped\n"); return -1; }
-    static const char *name[1024]; char err[600]; for (int i = 0; i < n; i++) name[i] = e[i]->name; if (sc3_ql_fill(n, name, dst, g_threads, err, sizeof err)) { printf("packing: %s\n", err); return -1; } return 0;
+    static const char *name[1024]; char err[600]; for (int i = 0; i < n; i++) name[i] = e[i]->name; if (sc3_ql_fill(n, name, dst, g_threads, err, sizeof err)) { printf("packing: %s\n", err); return -1; }
+    uint64_t b = 0; for (int i = 0; i < n; i++) b += (uint64_t)e[i]->n * e[i]->bytes; packed(b); return 0;
 }
 static void pack_note(void) { double s, in; if (!live_list) return; sc3_ql_times(&s, &in); printf("PACKED %.2f GB of the model in %.1f s with %d threads\n", in / 1e9, s, g_threads); sc3_ql_close(); }
 
@@ -88,10 +89,12 @@ static struct shared {
     _Atomic uint32_t go[MAX_S]; /* go[k] = n: session k may work on token n; go[0]: token n is finished */
     _Atomic uint32_t up;        /* sessions loaded so far; they load one after the other */
     _Atomic uint32_t stop;
+    _Atomic uint64_t packed;    /* bytes of the weights that are in place */
     uint32_t prof[2][1024][SC3_CHAIN_STAGES * SC3_PF_LAYERS + SC3_PF_SLOTS * SC3_PF_F]; double prof_us[2][1024]; /* --profile (two sessions only): ticks of every layer and stage, then the counters */
     uint32_t pos, head, want, failed, n_prompt; int32_t status; uint32_t aux, layer, top; double dsp[MAX_S], host[MAX_S]; float res[2][8192], scores[HE_VOCAB_MAX], prev[HE_VOCAB_MAX]; uint32_t n;
 } *sh; /* n: tokens in this pass, 1 or 2 (QUASAR_PAIRS); then res[1] is the second one's, scores and top the last one's, prev the scores of the first */
 static int peer_gone(void) { if (g_me) return getppid() != g_parent; for (int k = 1; k < NS; k++) { if (!g_kid[k]) return 1; if (waitpid(g_kid[k], NULL, WNOHANG)) { g_kid[k] = 0; return 1; } } return 0; }
+static void packed(uint64_t bytes) { atomic_fetch_add(&sh->packed, bytes); }
 static void say(_Atomic uint32_t *a, uint32_t v) { atomic_store(a, v); syscall(SYS_futex, a, FUTEX_WAKE, INT_MAX, NULL, NULL, 0); }
 /* Short hops between the sessions. The DSP's time per token hardly changes, so whoever waits for it sleeps until shortly before it is due, then watches, and falls
  * back to a plain blocking wait when it is late. QUASAR_GEN_HOP=old turns all of it off, to compare. */
@@ -103,6 +106,9 @@ static void relax(void) {
 }
 static void sleep_until(double t) { const double d = t - us(); if (d < 60) return; const struct timespec s = { (time_t)(d / 1e6), (long)(((uint64_t)d % 1000000u) * 1000u) }; nanosleep(&s, NULL); }
 static double hand_us[2][8192]; static int n_hand; /* single tokens: rsp.reserved[1], [2] */
+static void on_exit_(void);
+/* This process's DSP session is gone. Not exit(): what the fastrpc library does there waits for the dead session for ever, so the other processes would never notice */
+static _Noreturn void lost(void) { fflush(stdout); on_exit_(); fflush(NULL); _exit(1); }
 static int packet_fast(uint32_t op, uint32_t token, uint32_t pos, uint32_t flags, uint32_t n, struct sc3_rsp *rsp) { /* n = 2: two tokens in one request */
     static struct he_est ests[2]; struct he_est *const est = &ests[n == 2u]; if (!g_fast && n != 2u) return packet(op, token, pos, flags, rsp);
     const double m = g_fast ? est_get(est) : 0; int late = 0;
@@ -110,18 +116,54 @@ static int packet_fast(uint32_t op, uint32_t token, uint32_t pos, uint32_t flags
     int rc = dspqueue_write(S.q, 0, 0, NULL, sizeof q, (const uint8_t *)&q, 2000000u);
     if (!rc) { rc = AEE_EWOULDBLOCK; if (m > 0) { sleep_until(t0 + est_sleep(m)); for (late = 1; (rc = dspqueue_read_noblock(S.q, &fl, 0, &nb, NULL, sizeof *rsp, &len, (uint8_t *)rsp)) == AEE_EWOULDBLOCK && us() - t0 < est_watch(m); late = 0) relax(); }
         if (rc == AEE_EWOULDBLOCK) rc = dspqueue_read(S.q, &fl, 0, &nb, NULL, sizeof *rsp, &len, (uint8_t *)rsp, 20000000u); }
-    if (rc || len != sizeof *rsp) { printf("TRANSPORT_FAIL op=%u rc=%d\n", op, rc); exit(1); }
+    if (rc || len != sizeof *rsp) { printf("TRANSPORT_FAIL op=%u rc=%d\n", op, rc); lost(); }
     last_host = us() - t0; est_put(est, last_host, late && est_sleep(m) > 0); last_dsp = (double)rsp->dsp_ticks / 19.2; if (last_dsp > 50 && n_clk < 8192) { hand_us[0][n_clk] = (double)rsp->reserved[1] / 19.2; hand_us[1][n_clk] = (double)rsp->reserved[2] / 19.2; clk_mhz[n_clk++] = (double)rsp->reserved[0] / last_dsp; n_hand = n_clk; }
     return rsp->status;
 }
 static uint32_t g_batch; /* 0 without batches */
+#ifdef SC3_PP_BATCH
+/* The prompt is read in batches of up to BATCH_DEFAULT tokens, the last token by itself. A short prompt gets a smaller batch area, and so does any prompt if memory is short, down to none.
+ * QUASAR_BATCH=n takes exactly n (even, 4 to SC3_PP_MAX_M), 0 one token at a time. What looks at single tokens (--scores, --profile, the QUASAR_ test variables) gets batches only that way. */
+#define BATCH_DEFAULT 4096u
+#define BATCH_LEAST 512u
+#define BATCH_AREA batch_area()
+static int g_batch_given;
+static uint64_t batch_area(void) { return g_batch ? (uint64_t)SC3_PP_BYTES(g_batch) + SC3_PP_CHAIN_BYTES(g_batch) : 0; } /* per session */
+static int batch_pick(int single, uint32_t tokens) {
+    const char *e = getenv("QUASAR_BATCH");
+    if (e) {
+        char *z; const unsigned long n = strtoul(e, &z, 10);
+        if (*e < '0' || *e > '9' || *z || (n && (n < 4 || n > SC3_PP_MAX_M || n % 2))) return refuse("QUASAR_BATCH is even, 4 to %u, or 0 for none", SC3_PP_MAX_M);
+        if (n && getenv("QUASAR_PICKS")) return refuse("QUASAR_BATCH does not go with QUASAR_PICKS");
+        g_batch = (uint32_t)n; g_batch_given = 1; return 0;
+    }
+    if (single || getenv("QUASAR_PAIRS") || getenv("QUASAR_PICKS") || getenv("QUASAR_TIMES") || tokens < 5u) return 0;
+    g_batch = BATCH_DEFAULT; while (g_batch > BATCH_LEAST && g_batch / 2u >= tokens - 1u) g_batch /= 2u;
+    return 0;
+}
+static int batch_try(uint32_t n) { g_batch = n; return 1; } /* for --plan */
+static int batch_less(void) { if (g_batch_given || !g_batch) return 0; g_batch = g_batch > BATCH_LEAST ? g_batch / 2u : 0; return 1; } /* 1: there is a smaller one to try */
+#else
+#define BATCH_AREA 0ull
+static int batch_pick(int single, uint32_t tokens) { (void)single; (void)tokens; return 0; }
+static int batch_less(void) { return 0; }
+static int batch_try(uint32_t n) { (void)n; return 0; }
+#endif
+/* What one more DSP session costs, measured with 2, 3 and 4 of them (2026-12-25-a1-sessions-dev, IQ3_S, 8,192 tokens), only on a Snapdragon X2 Elite; other NPUs may differ: us a generated token; us a prompt batch and us a token in it */
+#define SPLIT_TOKEN 520.0
+#define SPLIT_BATCH 0.0
+#define SPLIT_BATCH_TOKEN 12.3
+static void split_text(char *w, size_t n, int sessions, uint32_t batch) { /* against a single session, which would hold everything */
+    const double k = sessions - 1; const int c = snprintf(w, n, "%.1f ms a generated token", k * SPLIT_TOKEN / 1e3);
+    if (batch && c > 0 && (size_t)c < n) snprintf(w + c, n - (size_t)c, ", %.0f ms a prompt batch of %u", k * (SPLIT_BATCH + SPLIT_BATCH_TOKEN * batch) / 1e3, batch);
+}
 #ifdef SC3_PP_BATCH
 /* QUASAR_BATCH: a whole batch of prompt tokens in one request per session; residuals pass through g_bres */
 static float *g_bres;
 static int packet_batch(uint32_t pos, uint32_t m, struct sc3_rsp *rsp) {
     struct sc3_req q = { .seq = S.seq++, .op = SC3_OP_QWEN4_CHAIN_BATCH, .flags = (uint32_t)NL, .magic = SC3_MAGIC_PKT, .token = 0, .pos = pos, .mode = m, .R = g_batch }; { const char *e = getenv("QUASAR_INT_OFF"); if (e) q.R |= (uint32_t)strtoul(e, NULL, 10) << 16; } /* tests, engines with SC3_PP_INT and SC3_PP_PROF: parts without integers (sc3_pp_int.h) */
     uint32_t fl = 0, nb = 0, len = 0; memset(rsp, 0, sizeof *rsp); const double t0 = us();
-    if (dspqueue_write(S.q, 0, 0, NULL, sizeof q, (const uint8_t *)&q, 2000000u) || dspqueue_read(S.q, &fl, 0, &nb, NULL, sizeof *rsp, &len, (uint8_t *)rsp, 60000000u) || len != sizeof *rsp) { printf("TRANSPORT_FAIL batch\n"); exit(1); }
+    if (dspqueue_write(S.q, 0, 0, NULL, sizeof q, (const uint8_t *)&q, 2000000u) || dspqueue_read(S.q, &fl, 0, &nb, NULL, sizeof *rsp, &len, (uint8_t *)rsp, 60000000u) || len != sizeof *rsp) { printf("TRANSPORT_FAIL batch\n"); lost(); }
     last_host = us() - t0; last_dsp = (double)rsp->dsp_ticks / 19.2; if (n_clk < 8192) clk_mhz[n_clk++] = (double)rsp->reserved[0] / last_dsp;
     if (!rsp->status) { /* per step: time a token, and how much of it HMX and the seven vector threads worked */
         static const char *const w[7] = { "mix", "indexer/engram", "gdn", "attention", "mix2", "experts", "last-add" }; const uint64_t (*u)[4] = (const uint64_t (*)[4])(S.b[3] + SC3_PP_USE_OFF(H, g_batch)); uint64_t z[3] = { 0, 0, 0 };
@@ -196,6 +238,7 @@ static int kv_dump(void) { const char *f = getenv("QUASAR_DUMP_KV"); char p[PATH
         for (int k = 0; k < 4; k++) bad |= fwrite(S.b[2] + (k > 1 ? t->v_cache_off : t->k_cache_off) + (size_t)(k & 1) * (t->kv_seq_max / 16u) * 4608u, 288, n, o) != n; }
     return bad | (fclose(o) != 0); }
 static int picks_close(void) { const int bad = (g_picks && fclose(g_picks) != 0) | kv_dump(); g_picks = NULL; return bad; }
+#include "he_state.h"
 static void session_main(const char *so, const char *pack, const char *head) { /* every session but the first */
     const int k = g_me, last = k == NS - 1; if (await(&sh->up, (uint32_t)k)) _exit(1);
     head_dir = last ? head : NULL; if (session_open(so, pack)) { fflush(stdout); _exit(1); }
@@ -203,6 +246,7 @@ static void session_main(const char *so, const char *pack, const char *head) { /
     say(&sh->up, (uint32_t)k + 1u); struct sc3_rsp r; struct he_est wait = { 0 }; uint8_t *b = S.b[3]; float *res = (float *)(b + SC3_HC_RES_OFF(H)), *res2 = (float *)(b + SC3_HC_TOK_OFF(H)); const float *lg = (const float *)(b + SC3_HEAD_LOGITS_OFF(H)), *lg2 = (const float *)(b + SC3_HEAD_TOK_OFF(H));
     for (uint32_t n = 1;; n++) {
         if (await_soon(&sh->go[k], n, &wait)) break;
+        if (hs->cmd) { hs_child(); continue; }
 #ifdef SC3_PP_BATCH
         if (sh->n > 2u) { /* a batch: no output layer */
             float *q = (float *)(b + SC3_PP_RES_OFF(H, g_batch)); const size_t z = (size_t)sh->n * 32768u; memcpy(q, g_bres, z); const int st = packet_batch(sh->pos, sh->n, &r); sh->dsp[k] = last_dsp; sh->host[k] = last_host; if (k == 1 && NS == 2) prof_row(1, sh->pos);
@@ -232,16 +276,17 @@ static void gap_line(void) { const uint32_t p = n_gap < g_nids ? n_gap : g_nids;
 #ifndef PRE_WIN
 #define PRE_WIN 4096u
 #endif
-static struct { float *eng; uint8_t *emb; _Atomic uint32_t ready, used, stop; uint32_t n, w; int on; pthread_t t; } pre;
+static struct { float *eng; uint8_t *emb; _Atomic uint32_t ready, used, stop; uint32_t n, w, at; int on; pthread_t t; } pre; /* at: the first token to be read (--load-state) */
+static void last_three(int32_t *w, const uint32_t *ids, uint32_t at) { for (uint32_t i = 0; i < 3u; i++) w[i] = i < at ? (int32_t)ids[at - 1u - i] : -1; } /* before token at */
 static uint32_t *g_ids;
-static void *pre_main(void *u) { (void)u; int32_t w[3] = { -1, -1, -1 }; uint32_t rows[SC3_PLE_HEADS];
-    for (uint32_t i = 0; i < pre.n && !atomic_load(&pre.stop); i++) { w[2] = w[1]; w[1] = w[0]; w[0] = (int32_t)g_ids[i]; const size_t k = i % pre.w;
+static void *pre_main(void *u) { (void)u; int32_t w[3]; uint32_t rows[SC3_PLE_HEADS]; last_three(w, g_ids, hs_fault() == 98 ? 0u : pre.at);
+    for (uint32_t i = pre.at; i < pre.n && !atomic_load(&pre.stop); i++) { w[2] = w[1]; w[1] = w[0]; w[0] = (int32_t)g_ids[i]; const size_t k = i % pre.w;
         while (i - atomic_load(&pre.used) >= pre.w && !atomic_load(&pre.stop)) usleep(200);
         if (atomic_load(&pre.stop)) break;
         if (pread(emb_fd, pre.emb + k * emb_row, emb_row, (off_t)(emb_at + g_ids[i] * emb_row)) != (ssize_t)emb_row || sc3_ple_rows(&ple.k, w, rows) || sc3_ple_gather(&ple, rows, pre.eng + k * 2048u)) break; /* the main thread then reads it itself and reports */
         atomic_store(&pre.ready, i + 1); }
     atomic_store(&pre.stop, 1); return NULL; }
-static void pre_start(void) { if (!g_fast) return; pre.n = g_nids; pre.w = 2u * (uint32_t)g_batch > PRE_WIN ? 2u * (uint32_t)g_batch : PRE_WIN; if (pre.n < pre.w) pre.w = pre.n; pre.eng = malloc((size_t)pre.w * 8192u); pre.emb = malloc((size_t)pre.w * emb_row); pre.on = pre.eng && pre.emb && !pthread_create(&pre.t, NULL, pre_main, NULL); }
+static void pre_start(void) { if (!g_fast) return; pre.n = g_nids; pre.w = 2u * (uint32_t)g_batch > PRE_WIN ? 2u * (uint32_t)g_batch : PRE_WIN; if (pre.n - pre.at < pre.w) pre.w = pre.n - pre.at; atomic_store(&pre.ready, pre.at); atomic_store(&pre.used, pre.at); pre.eng = malloc((size_t)pre.w * 8192u); pre.emb = malloc((size_t)pre.w * emb_row); pre.on = pre.eng && pre.emb && !pthread_create(&pre.t, NULL, pre_main, NULL); }
 static void pre_end(void) { if (pre.on) { atomic_store(&pre.stop, 1); pthread_join(pre.t, NULL); } pre.on = 0; free(pre.eng); free(pre.emb); pre.eng = NULL; pre.emb = NULL; }
 static int pre_has(uint32_t pos) { if (!pre.on || pos >= pre.n) return 0; atomic_store(&pre.used, pos); /* tokens come in order: all before this one are copied */ while (atomic_load(&pre.ready) <= pos) { if (atomic_load(&pre.stop)) return atomic_load(&pre.ready) > pos; relax(); } return 1; }
 static FILE *g_times;
@@ -288,6 +333,25 @@ static int batch_in(const uint32_t *tok, uint32_t m, uint32_t pos) { /* m tokens
 }
 #endif
 
+/* As few DSP sessions as hold the model, with equal numbers of layers; want: just that many. 0: they do not hold it. top, near: what the fullest one needs in all and in ordinary memory */
+static int split(int want, uint64_t hb, const uint64_t *lb, const uint64_t *nb, const uint64_t *sb, uint64_t *top, uint64_t *near) {
+    for (int n = want ? want : 2;; n++) {
+        int most = 0; *top = *near = 0;
+        for (int k = 0; k < n; k++) {
+            g_lo[k] = N_LAYER * k / n; g_hi[k] = N_LAYER * (k + 1) / n - 1;
+            uint64_t z = k == n - 1 ? hb : 0, y = z + g_ctx * 256ull + BATCH_AREA;
+            for (int b = g_lo[k]; b <= g_hi[k]; b++) { z += lb[b] + sb[b]; y += nb[b]; }
+            if (z > *top) *top = z;
+            if (y > *near) *near = y;
+            if (g_hi[k] - g_lo[k] + 1 > most) most = g_hi[k] - g_lo[k] + 1;
+        }
+        if (*top + (1ull << 30) <= 15569256448ull && *near <= NEAR_MAX && most <= QL_MAX) return n; /* 14.5 GiB per session, 1 GiB of it for work areas */
+        if (want || n == MAX_S) return 0;
+    }
+}
+#ifdef HEXED_ENGINE
+#include "he_serve.h"
+#endif
 /* ---- files ---- */
 /* A pack must hold exactly the model's tensors of its layers, by name, format and shape, and its weights must be complete. */
 static int check_pack(const sc3_gguf_t *g, const char *dir, int lo, int hi, const char *flag, uint64_t *bytes) {
@@ -330,8 +394,8 @@ static void help(void) {
       "  --system TEXT      system message\n  --effort E         how much to reason first; the model's own template takes xhigh, high (default), low or off\n  --template-vars J  extra template variables as JSON, such as '{\"enable_thinking\": false}'\n  --show-prompt      print the finished prompt on stderr\n\n"
       "Generation:\n  --context N        tokens that prompt and answer may hold together, up to the model's own limit (default %u); each takes about 15 KB\n  --gen-tokens N     most tokens to produce (default 256)\n  --temp T           0 always takes the likeliest token (default); above 0 samples\n  --top-p P          sample only from the likeliest tokens holding this share (needs --temp above 0)\n"
       "  --seed N           repeatable sampling; without it a random seed is used and printed\n  --ignore-eos       keep going after the end of text\n\n"
-      "Output:\n  --show-special     print control tokens too\n  --show-ids         list prompt and generated token ids on stderr\n  --tokenize         print the prompt's token ids and exit; the DSP is not used\n"
-      "  --scores F         no generation: write the scores after every prompt token to F\n  --profile F        write per-operation timings and counters to F\n  --log F            write the engine's log to F (further sessions: F.2, F.3 and so on)\n  --quiet            no summary\n\n"
+      "Output:\n  --show-special     print control tokens too\n  --show-ids         list prompt and generated token ids on stderr\n  --tokenize         print the prompt's token ids and exit; the DSP is not used\n  --plan             print DSP sessions, memory and the cost of splitting for this model and --context, and exit; the DSP is not used\n"
+      "  --scores F         no generation: write the scores after every prompt token to F\n  --save-state F     write the state after the prompt, all but its last token, to F (about 15 KB a token, readable text)\n  --load-state F     go on from such a file instead of reading that part of the prompt again; same model, table and engine\n  --profile F        write per-operation timings and counters to F\n  --log F            write the engine's log to F (further sessions: F.2, F.3 and so on)\n  --quiet            no summary\n\n"
       "Exit codes: 0 done, 1 engine failure, 2 refused, 4 unclean DSP shutdown, 130 interrupted.\n", CTX_DEFAULT);
 }
 static int number(const char *s, double lo, double hi, double *v) { char *e; errno = 0; *v = strtod(s, &e); return *s && !*e && !errno && *v >= lo && *v <= hi ? 0 : -1; }
@@ -341,13 +405,17 @@ static int finish(int rc) { /* both sessions down, logs on failure */
     fflush(stdout); if (rc == 1 || !he.clean) { char who[40]; if (!he.clean) fprintf(stderr, "quasar_gen: a DSP session did not shut down cleanly\n"); for (int k = 0; k < NS; k++) { snprintf(who, sizeof who, "layers %d-%d", g_lo[k], g_hi[k]); tail_of(k ? g_slog[k] : he.log, who); } }
     return rc ? rc : he.clean ? 0 : 4;
 }
-static int g_armed; static void on_exit_(void) { if (g_armed && getpid() == g_parent) { g_armed = 0; he.clean = 1; finish(1); } } /* the shared engine code calls exit() on a broken connection */
+static int g_armed; static void on_exit_(void) { /* does nothing in the other processes */ if (g_armed && getpid() == g_parent) { g_armed = 0; he.clean = 1; finish(1); } } /* the shared engine code calls exit() on a broken connection */
 
 int main(int argc, char **argv) {
     int have_power = 0;
-    const char *model = NULL, *table = NULL, *pack = NULL, *so = NULL, *prompt = NULL, *file = NULL, *csv = NULL, *sys = NULL, *effort = NULL, *tfile = NULL, *tvars = NULL, *mfile = NULL, *logp = NULL, *scores = NULL, *profile = NULL; int chat = 0, showp = 0, ids = 0, tokz = 0, quiet = 0, compact = 0, sessions = 0, have_seed = 0, have_p = 0; uint64_t seed = 0; uint32_t max = 256; double x, awake = 10; he.top_p = 1;
-    const struct { const char *n; const char **v; } O[] = {{"--model",&model},{"--table",&table},{"--pack",&pack},{"--engine",&so},{"--prompt",&prompt},{"--prompt-file",&file},{"--prompt-ids",&csv},{"--system",&sys},{"--effort",&effort},{"--chat-template",&tfile},{"--template-vars",&tvars},{"--messages",&mfile},{"--log",&logp},{"--scores",&scores},{"--profile",&profile}};
-    const struct { const char *n; int *v; } B[] = {{"--chat",&chat},{"--ignore-eos",&he.ignore_eos},{"--show-special",&he.special},{"--show-ids",&ids},{"--show-prompt",&showp},{"--tokenize",&tokz},{"--quiet",&quiet},{"--compact",&compact}};
+#ifdef HEXED_ENGINE
+    uint32_t hx_batch = 4096; hx.slots = 1;
+    { const char *e = getenv("HEXED_ENGINE_FD"); struct stat s; hx.fd = e ? atoi(e) : -1; if (hx.fd < 3 || fstat(hx.fd, &s) || !S_ISSOCK(s.st_mode)) { hx.fd = -1; return refuse("this program is started by hexed"); } atomic_store(&hx.loading, 2); fcntl(hx.fd, F_SETFD, FD_CLOEXEC); } /* before the options, so that hexed hears about a wrong one */
+#endif
+    const char *model = NULL, *table = NULL, *pack = NULL, *so = NULL, *prompt = NULL, *file = NULL, *csv = NULL, *sys = NULL, *effort = NULL, *tfile = NULL, *tvars = NULL, *mfile = NULL, *logp = NULL, *save = NULL, *load = NULL, *scores = NULL, *profile = NULL; int chat = 0, showp = 0, ids = 0, tokz = 0, quiet = 0, compact = 0, plan = 0, sessions = 0, have_seed = 0, have_p = 0; uint64_t seed = 0; uint32_t max = 256; double x, awake = 10; he.top_p = 1;
+    const struct { const char *n; const char **v; } O[] = {{"--model",&model},{"--table",&table},{"--pack",&pack},{"--engine",&so},{"--prompt",&prompt},{"--prompt-file",&file},{"--prompt-ids",&csv},{"--system",&sys},{"--effort",&effort},{"--chat-template",&tfile},{"--template-vars",&tvars},{"--messages",&mfile},{"--log",&logp},{"--scores",&scores},{"--profile",&profile},{"--save-state",&save},{"--load-state",&load}};
+    const struct { const char *n; int *v; } B[] = {{"--chat",&chat},{"--ignore-eos",&he.ignore_eos},{"--show-special",&he.special},{"--show-ids",&ids},{"--show-prompt",&showp},{"--tokenize",&tokz},{"--quiet",&quiet},{"--compact",&compact},{"--plan",&plan}};
     for (int i = 1; i < argc; i++) { const char *o = argv[i]; int hit = 0;
         if (!strcmp(o, "--help") || !strcmp(o, "-h")) { help(); return 0; }
         for (size_t k = 0; k < sizeof B / sizeof *B; k++) if (!strcmp(o, B[k].n)) { *B[k].v = 1; hit = 1; }
@@ -355,7 +423,11 @@ int main(int argc, char **argv) {
         const char *a = i + 1 < argc ? argv[i + 1] : NULL;
         for (size_t k = 0; k < sizeof O / sizeof *O; k++) if (!strcmp(o, O[k].n)) { if (!a) return refuse("%s needs a value", o); if (*O[k].v) return refuse("%s given twice", o); *O[k].v = a; hit = 1; }
         if (!hit && !strcmp(o, "--gen-tokens")) { if (!a || number(a, 1, 1u << 20, &x) || x != floor(x)) return refuse("--gen-tokens takes a whole number from 1 to %u", 1u << 20); max = (uint32_t)x; hit = 1; }
-        if (!hit && !strcmp(o, "--context")) { if (!a || number(a, 16, 1u << 20, &x) || x != floor(x)) return refuse("--context takes a whole number from 16 to %u", 1u << 20); g_ctx = ((uint32_t)x + 15u) & ~15u; hit = 1; }
+        if (!hit && (!strcmp(o, "--context") || !strcmp(o, "--ctx-size"))) { if (!a || number(a, 16, 1u << 20, &x) || x != floor(x)) return refuse("--context takes a whole number from 16 to %u", 1u << 20); g_ctx = ((uint32_t)x + 15u) & ~15u; hit = 1; }
+#ifdef HEXED_ENGINE
+        if (!hit && !strcmp(o, "--conversations")) { if (!a || number(a, 1, HS_SLOTS, &x) || x != floor(x)) return refuse("--conversations takes 1 or %d", HS_SLOTS); hx.slots = (int)x; hit = 1; }
+        if (!hit && !strcmp(o, "--ubatch-size")) { if (!a || number(a, 0, 65536, &x) || x != floor(x)) return refuse("--ubatch-size takes a whole number"); hx_batch = (uint32_t)x; hit = 1; }
+#endif
         if (!hit && !strcmp(o, "--ssd-awake")) { if (a && !strcmp(a, "off")) awake = SSD_OFF; else if (a && !strcmp(a, "always")) awake = SSD_ALWAYS; else if (!a || number(a, 0, 86400, &awake)) return refuse("--ssd-awake takes seconds, always or off"); hit = 1; }
         if (!hit && !strcmp(o, "--sessions")) { if (!a || number(a, 2, MAX_S, &x) || x != floor(x)) return refuse("--sessions takes a whole number from 2 to %d", MAX_S); sessions = (int)x; hit = 1; }
         if (!hit && !strcmp(o, "--load-threads")) { if (!a || number(a, 1, 64, &x) || x != floor(x)) return refuse("--load-threads takes a whole number from 1 to 64"); g_threads = (int)x; hit = 1; }
@@ -365,6 +437,14 @@ int main(int argc, char **argv) {
         if (!hit && !strcmp(o, "--seed")) { char *e = NULL; errno = 0; if (a) seed = strtoull(a, &e, 10); if (!a || *a < '0' || *a > '9' || *e || errno) return refuse("--seed takes a whole number"); have_seed = hit = 1; }
         if (!hit) return refuse("unknown option %s (see --help)", o);
         i++; }
+#ifdef HEXED_ENGINE
+    const int serve = 1;
+    if (plan || prompt || file || csv || mfile || chat || tokz || pack || scores || profile || save || load) return refuse("an option that does not belong to a server");
+    csv = "0"; quiet = 1; /* the prompts come later */
+#else
+    const int serve = 0;
+#endif
+    if (plan && !prompt && !file && !csv && !mfile) csv = "0"; /* needs no prompt */
     if ((prompt != NULL) + (file != NULL) + (csv != NULL) + (mfile != NULL) != 1) return refuse("give exactly one of --prompt, --prompt-file, --prompt-ids and --messages (see --help)");
 #ifndef SC3_QWEN4_QSA_ATTN
     if (g_ctx > CTX_PLAIN) return refuse("--context: more than %u tokens need an engine built with sparse attention (SC3_QWEN4_QSA_ATTN=1)", CTX_PLAIN);
@@ -374,6 +454,9 @@ int main(int argc, char **argv) {
     if (mfile && sys) return refuse("--system does not go with --messages: put it in the list");
     if (!have_power && sc3_power_pick(NULL)) return refuse(SC3_POWER_ENV " takes one of " SC3_POWER_HELP);
     if (!model) return refuse("--model is required");
+#ifdef HEXED_ENGINE
+    if (!table && !(table = hx_table(model))) return 2;
+#endif
     if (!tokz && !table) return refuse("--table is required");
     if (pack && (compact || g_threads || sessions)) return refuse("%s does not go with --pack: those weights are packed already", compact ? "--compact" : sessions ? "--sessions" : "--load-threads");
     if (!chat && (sys || effort || tvars || showp)) return refuse("%s needs --chat", sys ? "--system" : effort ? "--effort" : tvars ? "--template-vars" : "--show-prompt");
@@ -405,6 +488,18 @@ int main(int argc, char **argv) {
     const sc3_tensor_t *te = NULL; for (uint64_t i = 0; i < g.n_tensors; i++) if (!strcmp(g.tensors[i].name, "token_embd.weight")) te = g.tensors + i;
     if (!te || te->ndims != 2 || te->dims[0] != 2048 || te->dims[1] != nv) return refuse("--model: unexpected embedding table");
     emb_row = ggml_row_size((enum ggml_type)te->type_id, 2048); emb_at = te->file_offset; emb_conv = ggml_get_type_traits((enum ggml_type)te->type_id)->to_float; if (!emb_conv || emb_row > 8192) return refuse("--model: unsupported embedding format");
+    if (hs_open()) return refuse("out of memory");
+    if (save || load || serve) {
+        if (strcmp(g.tensors[0].name, "") == 0 || N_LAYER > HS_LAYERS) return refuse("--model: no layers");
+        hs_n_layer = N_LAYER; for (int l = 0; l < N_LAYER; l++) { char q[2][40]; snprintf(q[0], sizeof q[0], "blk.%d.attn_q.weight", l); snprintf(q[1], sizeof q[1], "blk.%d.ple_key.weight", l); hs_kind[l] = HS_GDN; for (uint64_t i = 0; i < g.n_tensors; i++) { if (!strcmp(g.tensors[i].name, q[0])) hs_kind[l] = HS_ATTENTION; if (!strcmp(g.tensors[i].name, q[1])) hs_kind[HS_LAYERS] = HS_ENGRAM; } }
+        if (!serve && hs_keys(model, table, lib, compact)) return refuse("--save-state, --load-state: cannot read the model, the table or the engine");
+        if (load && !(pre.at = hs_check(load, g_ids, g_nids))) return 2;
+    }
+    if (batch_pick(scores || profile, serve ? g_ctx : g_nids - pre.at)) return 2;
+#if defined(HEXED_ENGINE) && defined(SC3_PP_BATCH)
+    if (!g_batch_given && hx_batch < BATCH_DEFAULT) g_batch = hx_batch < 4u ? 0u : hx_batch & ~1u; else if (!g_batch_given && hx_batch <= SC3_PP_MAX_M && g_batch == BATCH_DEFAULT) g_batch = hx_batch & ~1u;
+#endif
+    const uint32_t batch0 = g_batch; uint64_t weights = 0; (void)weights;
     static char pk[MAX_S + 1][PATH_MAX]; const char *test = getenv("QUASAR_GEN_TEST_PACKS"); char nm[MAX_S][32]; uint64_t need = 3ull << 29; /* 1.5 GB to spare: work areas, this program, the system; weights and context are counted below */ /* "b0-3 0 3 b36-39 36 39": tests only, the text means nothing */
     if (test) { int at = 0, k = 0; for (NS = 0; NS < MAX_S && sscanf(test + at, "%31s %d %d%n", nm[NS], g_lo + NS, g_hi + NS, &k) == 3; at += k) NS++; if (NS < 2) return refuse("QUASAR_GEN_TEST_PACKS"); }
     else if (pack) NS = 2; /* as sc3_quasar's packs are cut */
@@ -414,19 +509,34 @@ int main(int argc, char **argv) {
         const int hn = sc3_ql_list(-1, -1, q, 1024, e2, sizeof e2); uint64_t hb = 0, lb[N_LAYER], nb[N_LAYER], sb[N_LAYER]; /* the output layer; per layer: weights, ordinary memory with its state, the state alone */ if (hn < 0) return refuse("--model: %s", e2); if (hn != 4) return refuse("--model: %d tensors in the output layer, expected 4", hn); for (int i = 0; i < hn; i++) hb += q[i].n * q[i].bytes;
         for (int b = 0; b < N_LAYER; b++) { const int k = sc3_ql_list(b, b, q, 1024, e2, sizeof e2); if (k < 0) return refuse("--model: %s", e2); if (!k) return refuse("--model: layer %d is missing", b); lb[b] = nb[b] = 0; int fa = 0; for (int i = 0; i < k; i++) { lb[b] += q[i].n * q[i].bytes; if (q[i].n == 1) nb[b] += q[i].bytes; fa |= strstr(q[i].name, ".attn_q.weight") != NULL; }
             sb[b] = fa ? CTX_BYTES(g_ctx) : GDN_BYTES; nb[b] += sb[b]; }
-        if (!test) for (NS = sessions ? sessions : 2;; NS++) { /* as few as fit, equal numbers of layers */
-            uint64_t top = 0, near = 0; int most = 0; for (int k = 0; k < NS; k++) { g_lo[k] = N_LAYER * k / NS; g_hi[k] = N_LAYER * (k + 1) / NS - 1; uint64_t z = k == NS - 1 ? hb : 0, y = z + g_ctx * 256ull + BATCH_AREA; for (int b = g_lo[k]; b <= g_hi[k]; b++) { z += lb[b] + sb[b]; y += nb[b]; } if (z > top) top = z; if (y > near) near = y; if (g_hi[k] - g_lo[k] + 1 > most) most = g_hi[k] - g_lo[k] + 1; }
-            if (top + (1ull << 30) <= 15569256448ull && near <= NEAR_MAX && most <= QL_MAX) break; /* 14.5 GiB per session, 1 GiB of it for work areas */
-            if (sessions || NS == MAX_S) return refuse("the weights and %u tokens of context do not fit in %d DSP sessions: one would need %.1f GB, %.1f GB of it ordinary memory (at most %.1f)", g_ctx, NS, (double)top / 1e9, (double)near / 1e9, NEAR_MAX / 1e9); }
-        need += hb + (uint64_t)NS * (g_ctx * 256ull + BATCH_AREA); for (int k = 0; k < NS; k++) for (int b = g_lo[k]; b <= g_hi[k]; b++) need += lb[b] + sb[b];
+        uint64_t top = 0, near = 0;
+        if (plan && !test) {
+            printf("context %u tokens\n%8s %9s %10s   %s\n", g_ctx, "batch", "sessions", "memory", "splitting costs, about");
+            static const uint32_t sizes[] = { 0, 2048, 4096, 8192 };
+            for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) {
+                char w[120] = "-"; if (i && !batch_try(sizes[i])) continue;
+                const int n = split(sessions, hb, lb, nb, sb, &top, &near); uint64_t all = need + hb + (uint64_t)n * (g_ctx * 256ull + BATCH_AREA); for (int b = 0; b < N_LAYER; b++) all += lb[b] + sb[b];
+                if (!n) { printf("%8u %9s\n", sizes[i], "too many"); continue; }
+                split_text(w, sizeof w, n, sizes[i]); if (i) printf("%8u", sizes[i]); else printf("%8s", "none"); printf(" %9d %7.1f GB   %s\n", n, (double)all / 1e9, w);
+            }
+            puts("Memory: weights, context, batches and 1.5 GB to spare. Every DSP session beyond the first costs time: layers that lie in\nanother session cannot load ahead, and each token or batch has to be handed on. Measured only on a Snapdragon X2 Elite;\nother NPUs, such as those of the X2 Elite Extreme or the X1 series, may differ.");
+            return fflush(stdout) ? 1 : 0;
+        }
+        if (!test) while (!(NS = split(sessions, hb, lb, nb, sb, &top, &near))) if (!batch_less()) return refuse("the weights and %u tokens of context do not fit in %d DSP sessions: one would need %.1f GB, %.1f GB of it ordinary memory (at most %.1f)", g_ctx, sessions ? sessions : MAX_S, (double)top / 1e9, (double)near / 1e9, NEAR_MAX / 1e9);
+        need += hb + (uint64_t)NS * (g_ctx * 256ull + BATCH_AREA); for (int k = 0; k < NS; k++) for (int b = g_lo[k]; b <= g_hi[k]; b++) { need += lb[b] + sb[b]; weights += lb[b]; } weights += hb;
+#ifdef HEXED_ENGINE
+        { uint64_t mark = 1u << 20; for (int b = 0; b < N_LAYER; b++) if (sb[b] == GDN_BYTES) mark += GDN_BYTES; need += (uint64_t)hx.slots * HS_MARKS * mark; } /* the copies that let a conversation go back (he_serve.h) */
+#endif
         if (!g_threads) { cpu_set_t c; g_threads = sched_getaffinity(0, sizeof c, &c) ? 4 : CPU_COUNT(&c); if (g_threads < 1) g_threads = 1; if (g_threads > 64) g_threads = 64; }
         live_list = pack_list; live_fill = pack_fill; }
     else for (int i = 0; i <= NS; i++) if (snprintf(pk[i], PATH_MAX, "%s/%s", pack, i < NS ? nm[i] : "head") >= PATH_MAX) return refuse("--pack: path too long");
     for (int k = 0; pack && k <= NS; k++) if (check_pack(&g, pk[k], k < NS ? g_lo[k] : -1, k < NS ? g_hi[k] : -1, "--pack", &need)) return 2;
     if (profile && NS != 2) return refuse("--profile needs exactly two sessions, this is %d", NS);
-    if (pack) need += 10u * CTX_BYTES(g_ctx) + 30u * GDN_BYTES + (uint64_t)NS * g_ctx * 256u;
+    if (pack) need += 10u * CTX_BYTES(g_ctx) + 30u * GDN_BYTES + (uint64_t)NS * (g_ctx * 256ull + BATCH_AREA);
     FILE *m = fopen("/proc/meminfo", "r"); char ln[128]; uint64_t avail = 0; while (m && fgets(ln, sizeof ln, m)) if (!strncmp(ln, "MemAvailable:", 13)) avail = strtoull(ln + 13, NULL, 10) << 10; if (m) fclose(m);
-    if (avail < need) return refuse("not enough free memory: %.1f GB needed, %.1f GB available", (double)need / 1e9, (double)avail / 1e9);
+    while (avail < need) { const uint64_t a = BATCH_AREA; if (!batch_less()) return refuse("not enough free memory: %.1f GB needed, %.1f GB available", (double)need / 1e9, (double)avail / 1e9); need -= (uint64_t)NS * (a - BATCH_AREA); }
+    if (!quiet && !test) { char w[120]; split_text(w, sizeof w, NS, g_batch); fprintf(stderr, "[%d DSP sessions; splitting the model costs about %s (measured on X2 Elite)]\n", NS, w); }
+    if (g_batch < batch0) { if (g_batch) fprintf(stderr, "[little memory: the prompt goes in batches of %u tokens, not %u]\n", g_batch, batch0); else fprintf(stderr, "[little memory: the prompt goes one token at a time]\n"); }
     if (he.temp > 0) { if (!have_seed) { FILE *r = fopen("/dev/urandom", "rb"); if (!r || fread(&seed, 8, 1, r) != 1) return refuse("cannot get a random seed; use --seed"); fclose(r); seed >>= 11; } he_seed(seed); }
     FILE *sf = NULL; if (scores) { sf = fopen(scores, "wbx"); if (!sf) return refuse("--scores: cannot create %s", scores); }
     int pairs = 0; { const char *e = getenv("QUASAR_PAIRS"); /* tests: read the prompt two tokens at a time; 1: from the first token, 2: from the second. The rows of --profile and QUASAR_TIMES are then per pass, at its first token */
@@ -436,9 +546,7 @@ int main(int argc, char **argv) {
 #endif
         if (pairs && getenv("QUASAR_PICKS")) return refuse("QUASAR_PAIRS does not go with QUASAR_PICKS"); }
 #ifdef SC3_PP_BATCH
-    { const char *e = getenv("QUASAR_BATCH"); if (e) { /* tests: read the prompt in batches of up to n tokens; the last token, and all from QUASAR_SCORES_FROM on, one by one or in pairs */
-        g_batch = (uint32_t)strtoul(e, NULL, 10); if (g_batch < 4 || g_batch > SC3_PP_MAX_M || g_batch % 2) return refuse("QUASAR_BATCH is even, 4 to %u", SC3_PP_MAX_M); if (getenv("QUASAR_PICKS")) return refuse("QUASAR_BATCH does not go with QUASAR_PICKS");
-        pp_cap = g_batch; pp_whole = 1; g_bres = mmap(NULL, (size_t)g_batch * 32768u, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); if (g_bres == MAP_FAILED) return refuse("out of memory"); } }
+    if (g_batch) { pp_cap = g_batch; pp_whole = 1; g_bres = mmap(NULL, (size_t)g_batch * 32768u, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); if (g_bres == MAP_FAILED) return refuse("out of memory"); }
 #endif
     /* the engine prints its log on stdout: move that aside, keep the real stdout for the text */
     fflush(stdout); const int fd = dup(1); he.out = fd < 0 ? NULL : fdopen(fd, "wb"); int lbad = 0; for (int k = 1; k < NS; k++) { char l2[PATH_MAX]; if (logp && snprintf(l2, sizeof l2, "%s.%d", logp, k + 1) >= PATH_MAX) return refuse("--log: path too long"); g_slog[k] = logp ? fopen(l2, "w+") : tmpfile(); lbad |= !g_slog[k]; }
@@ -449,23 +557,53 @@ int main(int argc, char **argv) {
     g_parent = getpid(); sh->n_prompt = g_nids; { const char *f = getenv("QUASAR_TIMES"); if (f && !(g_times = fopen(f, "wbx"))) return refuse("QUASAR_TIMES: cannot create %s", f); }
     for (int k = 1; k < NS; k++) { const pid_t c = fork(); /* before anything touches the DSP */
         if (c < 0) { refuse("cannot start process %d", k + 1); return finish(1); }
-        if (!c) { g_me = k; signal(SIGINT, SIG_IGN); signal(SIGTERM, SIG_IGN); if (dup2(fileno(g_slog[k]), 1) < 0) _exit(1); setvbuf(stdout, NULL, _IOLBF, 0); session_main(lib, pk[k], pk[NS]); }
+        if (!c) { g_me = k;
+#ifdef HEXED_ENGINE
+            close(hx.fd); hx.fd = -1; /* or hexed would not see that the first process has ended */
+#endif
+            signal(SIGINT, SIG_IGN); signal(SIGTERM, SIG_IGN); if (dup2(fileno(g_slog[k]), 1) < 0) _exit(1); setvbuf(stdout, NULL, _IOLBF, 0); session_main(lib, pk[k], pk[NS]); }
         g_kid[k] = c; }
-    he.clean = 1; if (dup2(fileno(he.log), 1) < 0) return 1; setvbuf(stdout, NULL, _IOLBF, 0); atexit(on_exit_); g_armed = 1; ssd_begin(awake); printf("SSD %s\n", ssd_busy() ? "kept awake" : awake == SSD_OFF ? "left alone" : "may sleep: no helper"); pre_start();
-    const double t0 = us(); emb_file = "live"; int rc = 0; const char *why = "context full"; uint32_t n = 0, pos = 0; double t1 = 0, t2 = 0, t3 = 0, dsp_p = 0;
+    he.clean = 1; if (dup2(fileno(he.log), 1) < 0) return 1; setvbuf(stdout, NULL, _IOLBF, 0); atexit(on_exit_); g_armed = 1; ssd_begin(awake); printf("SSD %s\n", ssd_busy() ? "kept awake" : awake == SSD_OFF ? "left alone" : "may sleep: no helper"); if (!serve) pre_start();
+#ifdef HEXED_ENGINE
+    hx_load_begin(weights);
+#endif
+    const double t0 = us(); emb_file = "live"; int rc = 0; const char *why = "context full"; uint32_t n = 0, pos = pre.at; double t1 = 0, t2 = 0, t3 = 0, dsp_p = 0;
     if (session_open(lib, pk[0]) || PL < 0) { fprintf(stderr, "quasar_gen: the first DSP session did not start\n"); g_armed = 0; pre_end(); return finish(1); }
     if (picks_open(g_nids)) { fprintf(stderr, "quasar_gen: cannot create the picks file\n"); g_armed = 0; pre_end(); return finish(1); }
     say(&sh->up, 1); if (await(&sh->up, (uint32_t)NS)) { fprintf(stderr, "quasar_gen: another DSP session did not start\n"); rc = 1; }
+#ifdef HEXED_ENGINE
+    if (!rc) rc = hx_serve(nv);
+    hx_load_end(); ssd_idle(); pre_end(); clock_line(); he.clean = !session_close(); g_armed = 0; if (rc) fprintf(stderr, "quasar_gen: the engine failed\n");
+    rc = finish(rc); ssd_end(); return rc;
+#endif
     t1 = us();
     uint32_t from = 0; { const char *e = getenv("QUASAR_SCORES_FROM"); if (e && scores) from = (uint32_t)strtoul(e, NULL, 10); } /* for long texts: write only the scores from this position on */
     if (!rc && scores && from >= g_nids) { refuse("QUASAR_SCORES_FROM is past the prompt"); rc = 1; }
+    if (!rc && scores && from < pos) { refuse("--scores needs QUASAR_SCORES_FROM from %u on: the tokens before came with --load-state", pos); rc = 1; }
+    if (!rc && load) { if (hs_load()) rc = 1; else if (hs_fault() != 99) last_three(win, g_ids, pos); t1 = us(); }
     if (!rc && scores) { const uint32_t h[4] = { 0x52435351u, g_nids - from, nv, 0 }; fwrite(h, 4, 4, sf); fwrite(g_ids + from, 4, g_nids - from, sf); }
 #ifdef SC3_PP_BATCH
     if (g_batch && scores && !from) { refuse("QUASAR_BATCH with --scores needs QUASAR_SCORES_FROM"); rc = 1; }
     for (const uint32_t end = scores ? from : g_nids - 1u; g_batch && !rc && !g_stop && pos + 4u <= end;) { uint32_t m = (end - pos) & ~1u; if (m > g_batch) m = g_batch; if (batch_in(g_ids + pos, m, pos)) rc = 1; else pos += m; }
     if (n_batch) fprintf(stderr, "[prompt batches: %u tokens in %u, %.1f ms, %.1f tokens/s; %.3f ms per token on the DSP]\n", n_batch, k_batch, t_batch / 1e3, 1e6 * n_batch / t_batch, d_batch / 1e3 / n_batch);
 #endif
-    for (uint32_t k = 0; !rc && pos < g_nids && !g_stop; pos += k) { k = pairs && pos + 1 < g_nids && !(pairs == 2 && !pos) ? 2 : 1;
+    /* stability test: QUASAR_REPEAT=N with --load-state and --scores loads the state N times and feeds the rest of the prompt each time; every round must give the same scores. Then no scores are written */
+    if (!rc && load && scores && getenv("QUASAR_REPEAT")) {
+        const uint32_t N = (uint32_t)strtoul(getenv("QUASAR_REPEAT"), NULL, 10), n1 = g_nids - pre.at; uint64_t *const sum = calloc((size_t)N * n1 + 1u, 8); uint32_t odd = 0; pre_end(); if (!N || !sum) { refuse("QUASAR_REPEAT"); rc = 1; }
+        for (uint32_t k = 0; !rc && k < N && !g_stop; k++) {
+            if (k && hs_load()) { rc = 1; break; }
+            last_three(win, g_ids, pre.at);
+            for (uint32_t i = 0; !rc && i < n1; i++) { if (tokens_in(g_ids + pre.at + i, 1, pre.at + i, 1)) rc = 1; else sum[k * n1 + i] = hs_sum(sh->scores, (size_t)nv * 4u, 0); }
+            if (rc || !k) continue;
+            uint32_t d = 0; while (d < n1 && sum[k * n1 + d] == sum[d]) d++;
+            if (d < n1) odd++;
+            fprintf(stderr, d < n1 ? "ROUND %u differs from round 0 from token %u on\n" : "ROUND %u equal\n", k, d);
+        }
+        fprintf(stderr, "REPEAT %u rounds of %u tokens, %u differ\n", N, n1, odd); fclose(sf); sf = NULL; pos = g_nids;
+    }
+    uint32_t save_at = scores ? pos : g_nids - 1u; { const char *e = getenv("QUASAR_STATE_SAVE_AT"); if (e) save_at = (uint32_t)strtoul(e, NULL, 10); } const uint32_t batched = pos; /* tests: another place, not inside a batch */
+    if (!rc && save && (!save_at || save_at < pos || save_at >= g_nids)) { refuse("--save-state: nothing to save at token %u", save_at); rc = 1; }
+    for (uint32_t k = 0; !rc && pos < g_nids && !g_stop; pos += k) { if (save && pos == save_at && hs_save(save, g_ids, pos, pos != batched)) { rc = 1; break; } k = pairs && pos + 1 < g_nids && !(pairs == 2 && !pos) && !(save && pos + 1 == save_at) ? 2 : 1;
         if (tokens_in(g_ids + pos, k, pos, scores || pos + k == g_nids)) rc = 1;
         else if (scores) for (uint32_t i = 0; i < k; i++) if (pos + i >= from && fwrite(i + 1 < k ? sh->prev : sh->scores, 4, nv, sf) != nv) { refuse("--scores: disk full"); rc = 1; break; } }
     t2 = us(); dsp_p = t_dsp; t_dsp = 0; if (g_stop) why = "interrupted";

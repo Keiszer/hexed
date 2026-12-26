@@ -34,3 +34,8 @@ quasar-data/
 scratch/
 HANDOFF*.md
 .env
+
+# machine paths and the finished folder
+local.env
+/out/
+configs/

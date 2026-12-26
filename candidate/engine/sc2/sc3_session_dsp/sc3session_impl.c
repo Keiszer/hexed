@@ -373,6 +373,9 @@ struct sc3_ctx;
 #endif
 #ifdef SC3_QWEN4_FA
 #include "sc3_qwen4_fa.h"
+#ifdef SC3_QWEN4_FA_TILES
+#include "sc3_qwen4_fa_tiles.h"
+#endif
 #if defined(SC3_TWO_TOK) && defined(SC3_QWEN4_FA_OPT) && defined(SC3_QWEN4_LEAN_CACHE) && defined(SC3_QWEN4_QSA)
 #define SC3_FA_PAIR 1
 #include "sc3_fa_tokens.h"
@@ -556,7 +559,8 @@ struct sc3_ahead {
     uint32_t want, have;                     /* what the running block queues for the next one; what the block before it queued for the running one */
     uint8_t got[8];                          /* threads that have queued it */
     uint8_t in[8];                           /* with more: chunks of the next mix that a thread has seen arrive during the experts */
-    uint32_t more, had;                      /* the experts queue more of the next mix (sc3_ahead_more); they did for the running one */
+    uint32_t more, had;                      /* more of the next mix is queued (sc3_ahead_more); it was for the running one */
+    uint32_t first, had_first;               /* the running block, the experts, queues the first part at its start and all the rest later; it did for the running mix */
     const uint8_t *down; const float *gamma; /* the next mix's */
     uint32_t groups;
     uint64_t router;                         /* the next experts' */
@@ -825,6 +829,14 @@ struct sc3_ctx {
     struct sc3_fa_keep { uint32_t group[512] __attribute__((aligned(128))), sel[2048 + 32]; uint8_t fresh[512]; uint32_t *place, pools, next, news; uint8_t *rows; } *fa_keep[SC3_QSA_ATTN_LAYERS], *fa_kept; /* sc3_fak_plan:
         what lies where, the list in that order, which groups are new; place: by group; next: the token it holds for. fa_kept: of the attention in progress, or NULL */
     uint32_t fak_none;        /* no memory for them */
+#ifdef SC3_QWEN4_FA_TILES
+    struct sc3_fa_tiles { uint32_t group[512] __attribute__((aligned(128))), *place, pools, next, m, open, last, news, rounds; uint8_t fresh[512], *tab; } *fa_tiles[SC3_QSA_ATTN_LAYERS], *fat; /* sc3_fat_plan: group[i]: the group of
+        four rows at place i, m of them; open rows of group last come after them; place: by group; next: the token it holds for; fresh: to be arranged; rounds: of blocks a table. fat: of the attention in progress, or NULL */
+    struct sc3_fat_run { struct { atomic_uint v; uint8_t apart[124]; } in[SC3_QK_NT], hmx, tops, soft; uint32_t held, ready; float f[16]; uint8_t apart[128]; } fat_run; /* rounds: each thread's blocks there, used by HMX; threads that
+        have their largest scores, their weights; HMX held; the factors f of the queries' sums known */
+    struct sc3_fat_thread { uint32_t pushed, done, topped, soft, raw_in, raw_out, stored, first[11], seq[11], back[11]; uint8_t apart[128]; } fat_thread[SC3_QK_NT]; /* rounds queued, filled, looked through; by slot: first cache rows, queue numbers */
+    uint32_t fat_none;        /* no memory for them */
+#endif
 #else
     struct sc3_fa_early { struct sc3_qk_fifo f; struct sc3_qk_run m[4]; uint8_t apart[128]; } fa_early[SC3_QK_NT]; /* apart: no cache line shared by two threads; the context itself is only 8-byte aligned */
 #endif
@@ -7804,8 +7816,9 @@ static int sc3_hc_mix(struct sc3_ctx *c, const struct sc3_hc_site *hs, const flo
     j->y = c->hc_y; c->hc_y = NULL; j->inj = (float *)(SC3_S_PTR(c, SC3_HC_INJ_OFF(hdr)));
 #ifdef SC3_QWEN4_AHEAD
     j->pre = c->ahead.have == SC3_AHEAD_MIX ? c->vtcm_base + SC3_AHEAD_MIX_AT : NULL;
-    j->more = j->pre && c->ahead.had ? c->vtcm_base + SC3_AHEAD_MORE_AT : NULL; j->there = c->ahead.in;
-    j->then = c->ahead.want != SC3_AHEAD_NONE ? sc3_ahead_queue : NULL; j->then_arg = c;
+    j->more = j->pre && c->ahead.had ? c->vtcm_base + SC3_AHEAD_MORE_AT : NULL; j->there = c->ahead.in; j->rest = j->more && c->ahead.had_first ? c->vtcm_base + SC3_AHEAD_REST_AT : NULL;
+    j->then = c->ahead.want != SC3_AHEAD_NONE ? sc3_ahead_queue : NULL; j->then_arg = c; atomic_store_explicit(&j->read, 0u, memory_order_relaxed);
+    j->over = !j->more ? 0u : c->ahead.want == SC3_AHEAD_EXPERTS ? SC3_HC_PRE + (j->rest ? SC3_HC_REST : 0u) + SC3_HC_MORE : c->ahead.want == SC3_AHEAD_GDN && j->rest ? SC3_HC_PRE + SC3_HC_REST : 0u;
 #endif
     if ((uint64_t)c->vtcm_size >= SC3_HC_EARLY_VTCM) {
         uint8_t *v = c->vtcm_base + SC3_HC_EARLY_WS_OFF;
@@ -8437,7 +8450,13 @@ static int sc3_fa_early_run(struct sc3_ctx *c, const struct sc3_fa_layer *fl, co
     c->fa_eps = a->eps; c->fa_q_out = a->qn; c->fa_k_out = a->kn; c->fa_k_dst = a->kc; c->fa_v_dst = a->vc; c->fa_pos = a->pos; c->fa_seq_max = fl->kv_seq_max;
     c->fa_q_normed = a->qn; c->fa_k_cache = a->kc; c->fa_v_cache = a->vc; c->fa_n_vis = a->n; c->fa_scale = a->scale; c->fa_pregate = a->pg; c->fa_gated = a->go;
 #if defined(SC3_QWEN4_FA_ROWS) && defined(SC3_QWEN4_AHEAD)
-    const uint32_t li = (uint32_t)(fl - (const struct sc3_fa_layer *)(c->w_base + c->hdr->fa_tab_off)); struct sc3_fa_keep *const K = c->fa_kept = c->fa_mem ? sc3_fak_plan(c, li, a->pos, SC3_FAE_SEL, a->n, fl->kv_seq_max) : NULL;
+    const uint32_t li = (uint32_t)(fl - (const struct sc3_fa_layer *)(c->w_base + c->hdr->fa_tab_off));
+#ifdef SC3_QWEN4_FA_TILES
+    struct sc3_fa_tiles *const T = c->fat = c->fa_mem ? sc3_fat_plan(c, li, a->pos, SC3_FAE_SEL, a->n, fl->kv_seq_max) : NULL;
+#else
+    void *const T = NULL;
+#endif
+    struct sc3_fa_keep *const K = c->fa_kept = c->fa_mem && !T ? sc3_fak_plan(c, li, a->pos, SC3_FAE_SEL, a->n, fl->kv_seq_max) : NULL;
     if (K) SC3_FAE_SEL = K->sel;
 #endif
     atomic_store_explicit(&c->qk_ready, 0u, memory_order_relaxed);
@@ -8446,6 +8465,10 @@ static int sc3_fa_early_run(struct sc3_ctx *c, const struct sc3_fa_layer *fl, co
 #if defined(SC3_QWEN4_FA_ROWS) && defined(SC3_QWEN4_AHEAD)
     if (K && *rc == 0) K->next = a->pos + 1u;
     c->fa_kept = NULL;
+#ifdef SC3_QWEN4_FA_TILES
+    if (T && *rc == 0) T->next = a->pos + 1u;
+    c->fat = NULL;
+#endif
 #endif
     if (*rc != 0 && *rc != -38) (void)sc3_gdn_opt_phase(c, 45u);
 #ifdef SC3_QK_PROF
@@ -8708,6 +8731,7 @@ static void sc3_ahead_mix(struct sc3_ctx *c, const struct sc3_hc_site *hs) {
     a->down = w + hs->down_off; a->gamma = (const float *)(w + hs->gamma_off); a->groups = hs->groups;
     a->want = SC3_AHEAD_MIX;
 }
+static void sc3_ahead_all(struct sc3_ctx *c) { if (c->ahead.want == SC3_AHEAD_MIX) { memset(c->ahead.in, 0, sizeof c->ahead.in); c->ahead.more = 1u; } } /* with the eight more */
 static void sc3_ahead_experts(struct sc3_ctx *c, uint32_t layer) {
     const struct sc3_header *hdr = c->hdr; const struct sc3_moe_layer *ml = (const struct sc3_moe_layer *)(c->arena_base[0] + hdr->moe_tab_off) + layer;
     struct sc3_moep_job t; memset(&t, 0, sizeof t);
@@ -8736,7 +8760,7 @@ static void sc3_ahead_gdn(struct sc3_ctx *c, const struct sc3_gdn_layer *gl, con
 /* After a block: what its threads have queued belongs to the next one. If only some have, it is thrown away and the next block loads everything itself. */
 static void sc3_ahead_next(struct sc3_ctx *c) {
     struct sc3_ahead *a = &c->ahead; const uint32_t w = a->want; uint32_t n = 0; for (uint32_t t = 0; t < 8u; t++) n += a->got[t];
-    a->want = a->have = SC3_AHEAD_NONE; memset(a->got, 0, sizeof a->got); a->had = a->more; a->more = 0u;
+    a->want = a->have = SC3_AHEAD_NONE; memset(a->got, 0, sizeof a->got); a->had = a->more; a->had_first = a->first; a->more = a->first = 0u;
     if (n == 8u) a->have = w; else if (n) (void)sc3_gdn_opt_phase(c, 43u);
 }
 /* What one token leaves for the next holds only between single tokens: any other request may write rows. */
@@ -8749,11 +8773,14 @@ static void sc3_ahead_forget(struct sc3_ctx *c, const struct sc3_req *req) {
 }
 static int sc3_chain_blocks(struct sc3_ctx *c, uint32_t first, uint32_t n, uint32_t pos, uint32_t *at);
 static int sc3_chain_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint32_t pos, uint32_t *at) {
-    struct sc3_ahead *a = &c->ahead; a->want = a->have = SC3_AHEAD_NONE; a->more = a->had = 0u; memset(a->got, 0, sizeof a->got);
+    struct sc3_ahead *a = &c->ahead; a->want = a->have = SC3_AHEAD_NONE; a->more = a->had = a->first = a->had_first = 0u; memset(a->got, 0, sizeof a->got);
 #ifdef SC3_QWEN4_FA_EARLY
     if (pos == 0u || pos != c->fa_next) { qurt_mem_cache_clean((qurt_addr_t)0, 0, QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL, QURT_MEM_DCACHE); c->fa_mem = pos & ~31u;
 #if defined(SC3_QWEN4_FA_ROWS) && defined(SC3_QWEN4_AHEAD)
         for (uint32_t i = 0; i < SC3_QSA_ATTN_LAYERS; i++) if (c->fa_keep[i]) c->fa_keep[i]->next = 0u; /* other requests may have replaced rows, even if this token has the expected position */
+#ifdef SC3_QWEN4_FA_TILES
+        for (uint32_t i = 0; i < SC3_QSA_ATTN_LAYERS; i++) if (c->fa_tiles[i]) c->fa_tiles[i]->next = 0u;
+#endif
 #endif
     }
     c->fa_next = 0u;
@@ -8811,7 +8838,7 @@ static int sc3_chain_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint32_t
         if (cl->kind == SC3_CHAIN_GDN) {
 #ifdef SC3_QWEN4_AHEAD
             const struct sc3_gdn_lazy *const lz = sc3_gdn_lazy_of(c, gl);
-            if (lz && lz->n + 1u < lz->cap) sc3_ahead_mix(c, &ht[cl->hc_ffn]); /* not on a token that stores the states: they leave from where it would go */
+            if (lz && lz->n + 1u < lz->cap) { sc3_ahead_mix(c, &ht[cl->hc_ffn]); sc3_ahead_all(c); } /* not on a token that stores the states: they leave from where it would go */
 #endif
             rc = sc3_gdn_run_one_token(c, (const struct sc3_gdn_layer *)(c->w_base + hdr->gdn_tab_off) + cl->attn, x, y);
         } else {
@@ -9885,7 +9912,11 @@ static void sc3_process(struct sc3_ctx *c) {
 #endif
             } else if (req.op == SC3_OP_QWEN4_STATE_SYNC) {
                 touched_arena = 1; /* the full flush below is the sync */
-                rsp.status = SC3_ST_OK;
+                rsp.status = SC3_ST_OK; rsp.aux = SC3_SYNC_SETTLED;
+#ifdef SC3_QWEN4_GDN_LAZY
+                if (c->gdn_lazy) { sc3_moe_pool_wake(c); const int lrc = sc3_gdn_lazy_settle_all(c); atomic_store_explicit(&c->pool_active, 0u, memory_order_release); if (lrc) { rsp.status = SC3_ST_GEMV_BAD; rsp.aux = (uint32_t)(-lrc); }
+                    else for (uint32_t k = 0; k < c->hdr->gdn_n_layers; k++) sc3_gdn_lazy_init(&c->gdn_lazy[k], k); } /* the turns of the layers begin anew, as in a session that gets this state from a file: same rounding */
+#endif
 #endif
             } else {
                 rsp.status = SC3_ST_BAD_OP; atomic_fetch_add(&c->bad_packets, 1);
@@ -10368,6 +10399,9 @@ init_fail:
     if (c->gdn_lazy) { free(c->gdn_lazy); c->gdn_lazy = NULL; }
 #if defined(SC3_QWEN4_FA_ROWS) && defined(SC3_QWEN4_AHEAD)
     sc3_fak_free(c);
+#ifdef SC3_QWEN4_FA_TILES
+    for (uint32_t i = 0; i < SC3_QSA_ATTN_LAYERS; i++) sc3_fat_free(c, i);
+#endif
 #endif
 #endif
     if (c->ringmem) { free(c->ringmem); c->ringmem = NULL; }
@@ -10981,14 +11015,15 @@ static int sc3_moe_block_phases(struct sc3_ctx *c, const struct sc3_moe_layer *m
         c->moeo.j = j; c->moeo.probs = j->down_out; c->moeo.route = sc3_moeo_route_cb; c->moeo.ctx = &a;
         sc3_moeo_reset(&c->moeo);
 #ifdef SC3_QWEN4_AHEAD
-        j->router_at = c->ahead.have == SC3_AHEAD_EXPERTS ? c->vtcm_base + SC3_AHEAD_RT_AT : NULL;
+        j->router_at = c->ahead.have == SC3_AHEAD_EXPERTS ? c->vtcm_base + SC3_AHEAD_RT_AT : NULL; j->router_t = SC3_AHEAD_RT_T;
         c->moeo.then = c->ahead.want != SC3_AHEAD_NONE ? sc3_ahead_queue : NULL; c->moeo.then_arg = c;
-        if (c->ahead.want == SC3_AHEAD_MIX) { memset(c->ahead.in, 0, sizeof c->ahead.in); c->ahead.more = 1u; } c->moeo.more = c->ahead.more ? sc3_ahead_more : NULL;
+        c->ahead.first = c->ahead.want == SC3_AHEAD_MIX && sc3_moeo_stream_ok(j, c->vtcm_size); if (c->ahead.first) sc3_ahead_all(c);
+        c->moeo.first = c->ahead.first ? sc3_ahead_first : NULL; c->moeo.more = c->ahead.first ? sc3_ahead_more : NULL;
 #endif
         sc3_moe_pool_start(c, SC3_MOEP_ALL);
         int arc = sc3_moe_pool_join(c);
 #ifdef SC3_QWEN4_AHEAD
-        j->router_at = NULL; c->moeo.then = NULL; c->moeo.more = NULL;
+        j->router_at = NULL; c->moeo.then = NULL; c->moeo.more = NULL; c->moeo.first = NULL;
 #endif
         SC3_PF_MARK(SC3_PF_EXPERT_GU); /* the whole block */
 #ifdef SC3_QK_PROF
@@ -12285,6 +12320,9 @@ init_fail:
     if (c->gdn_lazy) { free(c->gdn_lazy); c->gdn_lazy = NULL; }
 #if defined(SC3_QWEN4_FA_ROWS) && defined(SC3_QWEN4_AHEAD)
     sc3_fak_free(c);
+#ifdef SC3_QWEN4_FA_TILES
+    for (uint32_t i = 0; i < SC3_QSA_ATTN_LAYERS; i++) sc3_fat_free(c, i);
+#endif
 #endif
 #endif
     if (c->ringmem) { free(c->ringmem); c->ringmem = NULL; }
@@ -12463,6 +12501,9 @@ AEEResult engine_iface_session_stop(remote_handle64 handle, int32_t *stop_rc,
     if (c->gdn_lazy) { free(c->gdn_lazy); c->gdn_lazy = NULL; }
 #if defined(SC3_QWEN4_FA_ROWS) && defined(SC3_QWEN4_AHEAD)
     sc3_fak_free(c);
+#ifdef SC3_QWEN4_FA_TILES
+    for (uint32_t i = 0; i < SC3_QSA_ATTN_LAYERS; i++) sc3_fat_free(c, i);
+#endif
 #endif
 #endif
     if (c->ringmem) { free(c->ringmem); c->ringmem = NULL; }

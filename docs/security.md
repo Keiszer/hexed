@@ -2,18 +2,9 @@
 
 How to report a security problem: [SECURITY.md](../SECURITY.md).
 
-## What exists and what is planned
+hexed is new and nobody outside the project has reviewed it. This page says what it does to protect you, and what it does not.
 
-| | State |
-|---|---|
-| The engine's programs (`quasar_gen`, `hexrun`): a prompt in, text out, on your own machine | **exists** |
-| The helper in `cli/ssd-awake`, installed with root rights | **exists**, optional |
-| `hexed here`, `hexed everywhere`, the server, the API key, the config file, the coding agent | **planned** |
-
-The programs that exist open no network port. Everything below about the server describes the plan. It may change
-while it is built, so check it against the version you have.
-
-## `here` and `everywhere` (planned)
+## `here` and `everywhere`
 
 | | `hexed here` | `hexed everywhere` |
 |---|---|---|
@@ -22,15 +13,15 @@ while it is built, so check it against the version you have.
 
 `everywhere` includes public Wi-Fi. Use `here` unless another machine has to connect.
 
-## The API key (planned)
+## The API key
 
 - It is made on first start and kept in `~/.config/hexed/api-key`, readable only by you.
 - Anyone who has it can use your server. All holders of the key are equal: there are no separate users.
 - Do not pass it with `--api-key`. Other users of the machine can see command lines. Use the key file.
 - Do not put it in a repository, a shared config file or a screenshot.
 - To replace it, delete the file and restart the server.
-- `--no-auth` removes the key. Then anyone who can reach the port can use the server, and a web page open in a browser
-  on your network may be able to send requests to it. Avoid it.
+- `--no-auth` removes the key. Then anyone who can reach the port can use the server. Avoid it.
+- Requests that a browser sends from a web page are refused, with or without a key.
 
 ## The traffic is not encrypted
 
@@ -43,7 +34,7 @@ these.
 ssh -N -L 8642:127.0.0.1:8642 USER@SERVER
 ```
 
-With a tunnel the server does not have to be reachable from the network. Start it with `--host 127.0.0.1` (planned).
+With a tunnel the server does not have to be reachable from the network. Start it with `--host 127.0.0.1`.
 
 **VPN.** WireGuard or Tailscale encrypt the traffic between your machines. Start the server with `--host` set to the
 machine's VPN address, so that it does not listen on other networks.
@@ -94,43 +85,41 @@ encryption, written to run one request at a time for people you trust. To reach 
 
 ## Other users of the same machine
 
-- They can see command lines, so anything in `--prompt`, `--system` or `--api-key`. With the programs that exist today,
-  use `--prompt-file` for private text.
+- They can see command lines, so anything in `--api-key` or, with the test programs, in `--prompt` and `--system`.
 - They can try to connect to a port on `127.0.0.1`. The API key is what keeps them out.
 - They should not be able to read your key file, config file or logs. Check the file rights if your home folder is
   open to others.
 - The administrator of the machine can read everything.
 
-## What is logged and stored (planned, unless marked)
+## What is logged and stored
 
-- The server log: time, client address, endpoint, token counts, speed and why the answer ended. Not the text of
-  prompts or answers.
-- The engine log, `~/.local/state/hexed/hexed.log`.
+- The log of server and engine, `~/.local/state/hexed/hexed.log`: times, token counts, speeds and faults, not the text of prompts or
+  answers. The websites that the agent opens stand in it, too.
 - With `hexed here`, the coding agent keeps your conversations as files under `~/.local/share/hexed/pi`. Delete them
   if they hold private data.
-- Today: the engine's programs print the answer to the terminal. `--show-prompt`, `--log`, `--scores` and the test
-  variables in [config.md](config.md) can write your text or data derived from it to files.
+- The test program `quasar_gen` prints the answer to the terminal. `--show-prompt`, `--log`, `--scores` and the test
+  variables in [internals.md](internals.md) can write your text or data derived from it to files.
 
-## A coding agent can act on your machine (planned)
+## A coding agent can act on your machine
 
-`hexed here` starts Pi-Bolt, a coding agent. An agent with tools can read and change files and run commands **with
-your rights**. Do not assume that it asks before it does.
+`hexed here` starts Pi-Bolt, a coding agent. It runs the commands the model asks for **without asking you first**, so hexed puts it
+into a sandbox: it sees the folder you start it in, its own settings and the websites on a list, not the rest of your files, your
+environment variables or your home network. What the sandbox can and cannot do: [here.md](here.md#the-sandbox).
 
-A model cannot reliably tell your instructions from instructions in something it reads: a file, a web page, the output
-of a command. This is called prompt injection. A local model is not protected against it.
+A model cannot reliably tell your instructions from instructions in something it reads: a file, a web page, the output of a
+command. This is called prompt injection. A local model is not protected against it.
 
-- Work in a copy or a clean checkout, under version control.
-- For anything you do not trust, use a container, a virtual machine or a separate user account.
-- Keep keys, passwords and private files out of reach.
-- Do not let it run unwatched.
-- A project's `AGENTS.md`, `CLAUDE.md` or `.pi` settings steer the agent. Read them before you trust a project.
+- **Look at its changes before you build, run or commit them.** What it writes may run later, outside the sandbox.
+- Whatever it can read, it can send to a website it can reach. Keep keys and private files out of the project folder.
+- Work under version control.
+- `--no-sandbox` gives the model's commands all your rights. `--sandbox-access` lends it single things of yours; `github` goes in as a
+  token that the model could send away.
 
-The planned server itself runs no tools. A tool call is only text that it sends back to the client. What happens next
-is up to the client.
+The server itself runs no tools. A tool call is only text that it sends back to the client. What happens next is up to the client.
 
-## Config files (planned)
+## Config files
 
-A config file can set environment variables, options of the coding agent and paths. **Treat a config file from
+A config file can set paths, websites and what the sandbox lends to the coding agent. **Treat a config file from
 someone else like a program from someone else.** Read it before you use it with `--config`.
 
 ## Model files and chat templates from strangers
@@ -147,8 +136,7 @@ a prompt is built.
 - The renderer has no statements for including or importing files, and no functions that open files, start programs
   or use the network. Its functions make lists and dictionaries, format the date, convert to JSON and raise errors.
 - How deeply a template and its macros can nest is limited.
-- The number of loop rounds, the size of the output and the time are **not** limited. A template can hang the program
-  or use up the memory.
+- Do not count on limits for the time and memory a template takes: it may hang the program.
 - A template decides what the model reads. It can add instructions that you never see. With a coding agent, that
   matters a lot.
 - The renderer tries to keep your text from turning into the model's control tokens. Do not rely on this for text you
@@ -180,7 +168,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 A checksum from the same place as the file shows that the download is complete and unchanged. It does not show that
 the publisher is honest. hexed has no releases yet.
 
-## The SSD helper (exists)
+## The SSD helper
 
 `sudo bash cli/ssd-awake/install.sh` compiles a small program, installs it as a system service that runs as root, and
 creates a socket that only your account can open. It changes power settings of the first NVMe drive while a program

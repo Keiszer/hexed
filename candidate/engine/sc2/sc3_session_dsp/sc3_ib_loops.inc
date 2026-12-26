@@ -4,7 +4,7 @@
 __asm__(
     ".text\n"
     ".type sc3_ib_761,@function\n"
-    ".p2align 5\n"
+    ".p2align 12\n.space 32\n" /* place.py */
     "sc3_ib_761:\n"
     "{ r8=r0; r9=r1; r10=add(r1,#2048); r11=add(r1,#896) }\n"
     "{ r12=##4096; r6=#2048 }\n"
@@ -296,7 +296,7 @@ extern void sc3_ib_761(const void *w, void *out, uint32_t nblk, void *consts, ui
 __asm__(
     ".text\n"
     ".type sc3_ib_762,@function\n"
-    ".p2align 5\n"
+    ".p2align 12\n.space 32\n" /* place.py */
     "sc3_ib_762:\n"
     "{ r8=r0; r9=r1; r10=add(r1,#2048); r11=add(r1,#896) }\n"
     "{ r12=##4096; r6=#2048 }\n"
@@ -614,7 +614,7 @@ extern void sc3_ib_762(const void *w, void *out, uint32_t nblk, void *consts, ui
 __asm__(
     ".text\n"
     ".type sc3_ib_740,@function\n"
-    ".p2align 5\n"
+    ".p2align 12\n.space 32\n" /* place.py */
     "sc3_ib_740:\n"
     "{ r8=r0; r9=r1; r10=add(r1,#2048); r11=add(r1,#896) }\n"
     "{ r12=##4096; r6=#2048 }\n"
@@ -809,7 +809,7 @@ extern void sc3_ib_740(const void *w, void *out, uint32_t nblk, void *consts, ui
 __asm__(
     ".text\n"
     ".type sc3_ib_740t,@function\n"
-    ".p2align 5\n"
+    ".p2align 12\n.space 32\n" /* place.py */
     "sc3_ib_740t:\n"
     "{ r8=r0; r9=r1; r10=add(r1,#2048); r11=add(r1,#896) }\n"
     "{ r12=##4096; r6=#2048 }\n"
@@ -1035,7 +1035,7 @@ extern void sc3_ib_740t(const void *w, void *out, uint32_t nblk, void *consts, u
 __asm__(
     ".text\n"
     ".type sc3_ib_646,@function\n"
-    ".p2align 5\n"
+    ".p2align 12\n.space 32\n" /* place.py */
     "sc3_ib_646:\n"
     "{ r8=r0; r9=r1; r10=add(r1,#2048); r11=add(r1,#896) }\n"
     "{ r12=##4096; r6=#2048 }\n"
@@ -1207,7 +1207,7 @@ extern void sc3_ib_646(const void *w, void *out, uint32_t nblk, void *consts, ui
 __asm__(
     ".text\n"
     ".type sc3_ib_646t,@function\n"
-    ".p2align 5\n"
+    ".p2align 12\n.space 32\n" /* place.py */
     "sc3_ib_646t:\n"
     "{ r8=r0; r9=r1; r10=add(r1,#2048); r11=add(r1,#896) }\n"
     "{ r12=##4096; r6=#2048 }\n"
@@ -1390,7 +1390,7 @@ extern void sc3_ib_646t(const void *w, void *out, uint32_t nblk, void *consts, u
 __asm__(
     ".text\n"
     ".type sc3_ib_752,@function\n"
-    ".p2align 5\n"
+    ".p2align 12\n.space 32\n" /* place.py */
     "sc3_ib_752:\n"
     "{ r14=add(r1,#384); allocframe(#32) }\n"
     "{ memd(r29+#0)=r17:16; memd(r29+#8)=r19:18 }\n"
@@ -1611,7 +1611,7 @@ extern void sc3_ib_752(const void *w, void *out, uint32_t nblk, void *consts, ui
 __asm__(
     ".text\n"
     ".type sc3_ib_752t,@function\n"
-    ".p2align 5\n"
+    ".p2align 12\n.space 32\n" /* place.py */
     "sc3_ib_752t:\n"
     "{ r14=add(r1,#384); allocframe(#32) }\n"
     "{ memd(r29+#0)=r17:16; memd(r29+#8)=r19:18 }\n"
@@ -1879,7 +1879,7 @@ extern void sc3_ib_752t(const void *w, void *out, uint32_t nblk, void *consts, u
 __asm__(
     ".text\n"
     ".type sc3_ib_756,@function\n"
-    ".p2align 5\n"
+    ".p2align 12\n.space 32\n" /* place.py */
     "sc3_ib_756:\n"
     "{ r8=r0; r9=r1; r10=add(r1,#2048); r11=add(r1,#896) }\n"
     "{ r12=##4096; r6=#2048 }\n"
@@ -2085,7 +2085,7 @@ extern void sc3_ib_756(const void *w, void *out, uint32_t nblk, void *consts, ui
 __asm__(
     ".text\n"
     ".type sc3_ib_756t,@function\n"
-    ".p2align 5\n"
+    ".p2align 12\n.space 32\n" /* place.py */
     "sc3_ib_756t:\n"
     "{ r8=r0; r9=r1; r10=add(r1,#2048); r11=add(r1,#896) }\n"
     "{ r12=##4096; r6=#2048 }\n"
@@ -2312,7 +2312,7 @@ extern void sc3_ib_756t(const void *w, void *out, uint32_t nblk, void *consts, u
 __asm__(
     ".text\n"
     ".type sc3_ib_753,@function\n"
-    ".p2align 5\n"
+    ".p2align 12\n.space 32\n" /* place.py */
     "sc3_ib_753:\n"
     "{ r8=r0; r9=r1; r10=add(r1,#2048); r11=add(r1,#896) }\n"
     "{ r12=##4096; r6=#2048 }\n"
@@ -2490,7 +2490,7 @@ extern void sc3_ib_753(const void *w, void *out, uint32_t nblk, void *consts, ui
 __asm__(
     ".text\n"
     ".type sc3_ib_753t,@function\n"
-    ".p2align 5\n"
+    ".p2align 12\n.space 32\n" /* place.py */
     "sc3_ib_753t:\n"
     "{ r8=r0; r9=r1; r10=add(r1,#2048); r11=add(r1,#896) }\n"
     "{ r12=##4096; r6=#2048 }\n"

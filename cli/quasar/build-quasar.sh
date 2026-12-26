@@ -3,6 +3,9 @@
 # build-quasar.sh OUT ENGINE_BUILD [mock]: quasar_gen against an engine build made with SC3_QWEN4_PLE=1 and SC3_MULTI_PD_EXTVA=1. mock: the CPU stand-in, not the DSP library.
 set -euo pipefail; mkdir -p "$1"; O=$(realpath "$1"); B=$(realpath "$2"); cd "$(dirname "$0")/../.."; : "${SDK:=$HEXAGON_SDK_ROOT}" "${RPC:=$CDSPRPC_DIR}" "${G:=$LLAMA_BUILD}"
 [[ $(sha256sum < "$RPC/libcdsprpc.so") == 6523ac7d* ]] || { echo "build: libcdsprpc is not the pinned 1.0.10"; exit 2; }
+# two tokens a request and prompt batches: as the engine was built, unless TWO_TOK or PP_BATCH is given (1, or empty for without)
+has() { grep -qE "^SC3_$1:BOOL=(ON|1)$" "$B/dsp/CMakeCache.txt"; }
+: "${TWO_TOK=$(has TWO_TOK && echo 1)}"; : "${PP_BATCH=$([[ -n $TWO_TOK ]] && has PP_BATCH && echo 1)}"
 # an engine without the switch would silently skip every second token
 [[ -z ${TWO_TOK:-} ]] || grep -qE '^SC3_TWO_TOK:BOOL=(ON|1)$' "$B/dsp/CMakeCache.txt" || { echo "build: TWO_TOK=1 needs an engine build with SC3_TWO_TOK=1"; exit 2; }
 [[ -z ${PP_BATCH:-} ]] || { [[ -n ${TWO_TOK:-} ]] && grep -qE '^SC3_PP_BATCH:BOOL=(ON|1)$' "$B/dsp/CMakeCache.txt"; } || { echo "build: PP_BATCH=1 needs TWO_TOK=1 and an engine build with SC3_PP_BATCH=1"; exit 2; }
@@ -21,6 +24,13 @@ gcc -std=gnu11 -O2 -w -c $D/sc3_repack.c -o "$O/sc3_repack.o"; gcc -std=gnu11 -O
 OPT="-O3 -march=armv8.2-a" UNIT=sc3_quasar_load KEEP="sc3_ql_*" bash $D/build_fmt_host.sh "$O/quasar_load.o" "${F[@]}"
 gcc -std=gnu11 -O2 -Wall -Wextra -c $D/sc3_ple_host.c -o "$O/ple_host.o"
 gcc -std=gnu11 -O2 -Wall -Wextra -Wno-misleading-indentation -c cli/model_info.c -o "$O/model_info.o"
-if [[ ${3:-} == mock ]]; then W=(-w -DMOCK_QUASAR=1); L=("$MOCK_OBJ"); X=(-fopenmp); else W=(-Wall -Wextra -Werror -Wno-unused-parameter); L=("$B/sc3session_iface_stub.o" -L"$RPC" -l:libcdsprpc.so -Wl,-rpath,"$RPC"); cp "$B/libsc3session-v81.so" "$O/"; fi
+if [[ ${3:-} == mock ]]; then W=(-w -DMOCK_QUASAR=1); L=("$MOCK_OBJ"); X=(-fopenmp); else W=(-Wall -Wextra -Werror -Wno-unused-parameter); L=("$B/sc3session_iface_stub.o" -L"$RPC" -l:libcdsprpc.so -Wl,-rpath,"${RUN_LIBS:-$RPC}"); cp "$B/libsc3session-v81.so" "$O/"; fi
 gcc -std=gnu11 -O2 "${W[@]}" "${F[@]}" "${I[@]}" -c cli/quasar/quasar_gen.c -o "$O/quasar_gen.o"
+P=("$O"/{quasar_load,ple_host,he_vocab,he_chat,llama-vocab,unicode,unicode-data,j-json,j-unicode,j-jinja-lexer,j-jinja-parser,j-jinja-runtime,j-jinja-string,j-jinja-value}.o "$O"/{sc3_repack,sc2_loader,model_info}.o "${L[@]}" -L"$G/lib" -Wl,-rpath,"${RUN_LIBS:-$G/lib}" -lggml-cpu -lggml-base -ldl -lpthread -lm)
+# HEXED=1: also hexed-engine, the same program as a process of hexed (he_serve.h). RUN_LIBS: where the programs look for their libraries later, for example $ORIGIN/lib
+if [[ ${HEXED:-} == 1 ]]; then
+    gcc -std=gnu11 -O2 "${W[@]}" "${F[@]}" "${I[@]}" -Icli/hexed -DHEXED_ENGINE=1 -Wno-unused-variable -Wno-unused-but-set-variable -Wno-implicit-fallthrough -c cli/quasar/quasar_gen.c -o "$O/hexed_engine.o"
+    for f in sampler engine_sampler; do g++ -std=c++17 -O2 -Wall -Wextra -Icli/hexed -Icli/quasar/vendor-jinja -c cli/hexed/$f.cpp -o "$O/hx-$f.o"; done
+    g++ "${X[@]}" -o "$O/hexed-engine" "$O"/{hexed_engine,hx-sampler,hx-engine_sampler}.o "${P[@]}"
+fi
 g++ "${X[@]}" -o "$O/quasar_gen" "$O"/{quasar_gen,quasar_load,ple_host,he_vocab,he_chat,llama-vocab,unicode,unicode-data,j-json,j-unicode,j-jinja-lexer,j-jinja-parser,j-jinja-runtime,j-jinja-string,j-jinja-value}.o "$O"/{sc3_repack,sc2_loader,model_info}.o "${L[@]}" -L"$G/lib" -Wl,-rpath,"$G/lib" -lggml-cpu -lggml-base -ldl -lpthread -lm

@@ -55,13 +55,19 @@ static void ensure_key_type_allowed(const value & val) {
 value statement::execute(context & ctx) const {
     std::exception_ptr pending;
     std::string message;
+    work_limit::use(16);
+    static thread_local int running = 0;
+    struct level { level() { if (++running > JINJA_EXECUTE_LIMIT) { running--; throw limit_error("the chat template is nested too deeply"); } } ~level() { running--; } };
     try {
+        const level here;
         return execute_impl(ctx);
     } catch (const continue_statement::signal & /* ex */) {
         pending = std::current_exception();
     } catch (const break_statement::signal & /* ex */) {
         pending = std::current_exception();
     } catch (const rethrown_exception & /* ex */) {
+        pending = std::current_exception();
+    } catch (const limit_error & /* ex */) {
         pending = std::current_exception();
     } catch (const not_implemented_exception & /* ex */) {
         pending = std::current_exception();
@@ -264,6 +270,7 @@ static value exec_binary_op(context & ctx, const token & op, value left_val, val
             auto & left_arr = left_val->as_array();
             auto & right_arr = right_val->as_array();
             auto result = mk_val<value_array>();
+            work_limit::use(16 * (left_arr.size() + right_arr.size()));
             for (const auto & item : left_arr) {
                 result->push_back(item);
             }
@@ -286,7 +293,11 @@ static value exec_binary_op(context & ctx, const token & op, value left_val, val
     if ((is_val<value_string>(left_val) || is_val<value_string>(right_val)) &&
             (op.value == "~" || op.value == "+")) {
         JJ_DEBUG("String concatenation with %s operator", op.value.c_str());
-        auto output = left_val->as_string().append(right_val->as_string());
+        const auto right_str = right_val->as_string();
+        auto output = left_val->as_string();
+        work_limit::text(output.length() + right_str.length());
+        work_limit::use(output.length() + right_str.length() + 32 * (output.parts.size() + right_str.parts.size()));
+        output.append(right_str);
         auto res = mk_val<value_string>();
         res->val_str = std::move(output);
         return res;
@@ -303,7 +314,10 @@ static value exec_binary_op(context & ctx, const token & op, value left_val, val
         if (repeat <= 0) {
             return res;
         }
+        if (repeat > 64 << 20) throw limit_error("the chat template makes a text that is too long");
+        work_limit::text((uint64_t) repeat * (str.length() + 1));
         for (int64_t i = 0; i < repeat; ++i) {
+            work_limit::use(str.length() + 64);
             res->val_str.append(str);
         }
         return res;
@@ -566,6 +580,7 @@ value for_statement::execute_impl(context & ctx) const {
         const value str_owner = iterable_val;
         const auto * str_val = cast_val<value_string>(str_owner);
         std::vector<value> chars;
+        work_limit::use(512 * str_val->val_str.length());
         chars.reserve(str_val->val_str.length());
         for (size_t i = 0; i < str_val->val_str.length(); ++i) {
             if (auto byte = str_val->val_str.byte_at(i)) {

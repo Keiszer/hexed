@@ -1,11 +1,11 @@
 # Changelog
 
 ## Unreleased
-First public snapshot. Earlier history is not published.
+Earlier history is not published.
 
-- Engine for the Hexagon v81 DSP: HVX and HMX kernels for GGUF weight formats.
-- Qwen4 Quasar (IQ3_S) and Qwen3-1.7B.
-- Internal programs to try the engine: see `docs/building.md`.
-- Off by default: prompt batches, several single-token speed switches.
-
-Planned: the `hexed` command (`here`, `everywhere`, `simmer`, `scry` and others), a server, a config file.
+- Engine for the Hexagon v81 DSP: HVX and HMX kernels for GGUF weight formats; Quasar (Qwen4 35B, IQ3_S) and Qwen3-1.7B.
+- The `hexed` command: `here`, `everywhere`, `describe`, `download`, `quantize`, `monitor`, `status`, `stop`, `config`. `tune` is not finished.
+- A server with the OpenAI API and tool calls; Pi-Bolt in a sandbox, with a monitor beside it.
+- Prompts are read in batches, 4,096 tokens by default; conversations can be kept and gone back to.
+- The fast options for single tokens are on by default for Quasar.
+- Repaired: some loops could crash the NPU, depending on where they lay in memory.

@@ -1,26 +1,32 @@
 /* Part of sc3session_impl.c (SC3_QWEN4_AHEAD, default OFF): inside sc3_chain_run a block's threads queue the first weights of the block after it behind their own last
  * transfers. Between two blocks the memory used to stand still for 5 to 7 us, about 150 times a token: the last strips are multiplied, the threads meet, the next block
  * starts. Same numbers as without, bit for bit; only the time of the transfers changes.
- *   after GDN, attention, experts:  gamma and the first chunks of the next mix's down matrix; during the experts, whose calculation leaves gaps between their transfers, eight more
+ *   after GDN, attention, experts:  gamma and the first chunks of the next mix's down matrix, after GDN eight more. The experts queue gamma and these first of all, for the
+ *                                   time until the route is known, and all the other chunks whenever the calculation leaves gaps between their own transfers
  *   during the mix before experts:  the router's strips
  *   during the mix before GDN:      the first strips of GDN's input matrix
  *   during the indexer:             the first strips of the attention's query matrix, behind the indexer's own weights and, up to 15,360 tokens, its blocks of keys
  * Memory: every target lies where neither the running block (from the moment its last own transfer is queued) nor the next one (until it has read it) keeps anything.
  *   GDN's strips 0x4C4000 to 0x600000: behind the mix. GDN puts the last third of its input matrix there; that waits until all threads have used the early strips.
- *   router       0x620000 to 0x720000: between the mix's memory and its own early chunks; the experts keep nothing there when they load whole shares.
+ *   router       0x600000 to 0x744000, where the mix's more chunks are: queued when all threads have read those (over). The experts keep nothing there when they load
+ *                whole shares.
  *   mix          0x754000 to 0x800000: in GDN the states of the last heads, so not on tokens that store the states (every eighth of a layer); in the attention behind
  *                the output matrix (SC3_FAE_OUT_B), where the rows' sums were.
- *                More of it at 0x600000 to 0x744000 during the experts, once all threads have read the router; the mix has read it before the experts' strips could come there.
+ *                More of it at 0x600000 to 0x744000: after GDN on the same tokens, during the experts once all threads have read the router. During the experts four chunks
+ *                also at 0x513000 to 0x5B5000 (rest); GDN's strips come there when all threads have read them (over).
  *   query strips 0 to 0x300000 and, thread after thread, 0x76000 up to every 0x400000 + 0x80000 t: the attention's own slots, and those of its key and value strips, which
  *                are queued after these are used up. The indexer works at 0x300000 to 0x38A000 then, where the attention puts its input afterwards, and
  *                has its blocks of keys at 0x780000 to 0x800000.
  * sc3_chain_run says what is next (want), the threads queue it (got), and sc3_ahead_next hands it over (have). After an error every queue is emptied (kind 43). */
 #define SC3_AHEAD_GDN_AT 0x4C4000u
 #define SC3_AHEAD_GDN_T  0x27800u
-#define SC3_AHEAD_RT_AT  0x620000u
-#define SC3_AHEAD_RT_T   0x20000u
 #define SC3_AHEAD_MIX_AT 0x754000u
 #define SC3_AHEAD_MORE_AT 0x600000u
+#define SC3_AHEAD_REST_AT 0x513000u
+_Static_assert(SC3_MOEO_SH <= SC3_AHEAD_REST_AT && SC3_AHEAD_REST_AT + 8u * SC3_HC_REST_T <= SC3_AHEAD_MORE_AT, "rest of the next mix");
+#define SC3_AHEAD_RT_AT  SC3_AHEAD_MORE_AT
+#define SC3_AHEAD_RT_T   SC3_HC_MORE_T
+_Static_assert(SC3_AHEAD_RT_T >= 131072u, "a router strip in a thread's part");
 _Static_assert(SC3_AHEAD_GDN_AT + 8u * SC3_AHEAD_GDN_T <= SC3_AHEAD_MORE_AT && SC3_MOEO_SH <= SC3_AHEAD_MORE_AT && SC3_AHEAD_MORE_AT + 8u * SC3_HC_MORE_T <= SC3_AHEAD_MIX_AT, "more of the next mix");
 _Static_assert(SC3_AHEAD_MIX_AT + 8u * SC3_HC_PRE_T <= SC3_GDN_EARLY_VTCM && SC3_AHEAD_RT_AT + 8u * SC3_AHEAD_RT_T <= SC3_AHEAD_MIX_AT && SC3_AHEAD_GDN_AT + 8u * SC3_AHEAD_GDN_T <= SC3_GDN_EARLY_STATE
                && SC3_MOEO_SH <= SC3_AHEAD_RT_AT && SC3_HC_NT * (SC3_HC_VTCM_T + SC3_HC_EARLY_UP_T) + SC3_HC_EARLY_WS <= SC3_AHEAD_GDN_AT, "early weights memory map");
@@ -47,10 +53,22 @@ static int sc3_ahead_query(struct sc3_ctx *c, dma_ring *r, uint32_t tid) {
     return 0;
 }
 #endif
-/* While the experts run: chunk a->in[tid] of the next mix. 1 queued, 0 nothing left, -41 */
+/* The next mix's chunk k, or gamma for -1: to its place */
+static int sc3_ahead_chunk(struct sc3_ctx *c, dma_ring *r, uint32_t tid, int32_t k) {
+    const struct sc3_ahead *a = &c->ahead; uint8_t *v = c->vtcm_base; const uint32_t n = SC3_HC_CHUNK * a->groups * SC3_HC_TILE, nr = SC3_HC_PRE + (a->first ? SC3_HC_REST : 0u);
+    if (k < 0) return gg_push(r, (dma_addr_t)(uintptr_t)(v + SC3_AHEAD_MIX_AT + tid * SC3_HC_PRE_T), (dma_addr_t)(uintptr_t)(a->gamma + tid * 1024u), 4096u) ? 0 : -41;
+    v += (uint32_t)k < SC3_HC_PRE ? SC3_AHEAD_MIX_AT + tid * SC3_HC_PRE_T + 4096u + k * n : (uint32_t)k < nr ? SC3_AHEAD_REST_AT + tid * SC3_HC_REST_T + (k - SC3_HC_PRE) * n : SC3_AHEAD_MORE_AT + tid * SC3_HC_MORE_T + (k - nr) * n;
+    return gg_push(r, (dma_addr_t)(uintptr_t)v, (dma_addr_t)(uintptr_t)(a->down + ((uint64_t)tid * (32u / SC3_HC_CHUNK) + k) * n), n) ? 0 : -41;
+}
+/* At the start of the experts: gamma and the first chunks. How many transfers, or -41 */
+static int sc3_ahead_first(void *ctx, dma_ring *r, uint32_t tid) {
+    for (int32_t k = -1; k < (int32_t)SC3_HC_PRE; k++) if (sc3_ahead_chunk(ctx, r, tid, k)) return -41;
+    return 1 + (int)SC3_HC_PRE;
+}
+/* While the experts run: the next chunk after those, a->in[tid] + SC3_HC_PRE. 1 queued, 0 nothing left, -41 */
 static int sc3_ahead_more(void *ctx, dma_ring *r, uint32_t tid) {
-    struct sc3_ctx *c = ctx; struct sc3_ahead *a = &c->ahead; const uint32_t i = a->in[tid], n = SC3_HC_CHUNK * a->groups * SC3_HC_TILE; if (i >= SC3_HC_MORE) return 0;
-    if (!gg_push(r, (dma_addr_t)(uintptr_t)(c->vtcm_base + SC3_AHEAD_MORE_AT + tid * SC3_HC_MORE_T + i * n), (dma_addr_t)(uintptr_t)(a->down + ((uint64_t)tid * (32u / SC3_HC_CHUNK) + i) * n), n)) return -41;
+    struct sc3_ctx *c = ctx; struct sc3_ahead *a = &c->ahead; const uint32_t i = a->in[tid]; if (i >= SC3_HC_MORE + (a->first ? SC3_HC_REST : 0u)) return 0;
+    if (sc3_ahead_chunk(c, r, tid, (int32_t)(SC3_HC_PRE + i))) return -41;
     a->in[tid] = (uint8_t)(i + 1u); return 1;
 }
 /* One thread's part of what comes next, once: called when its own last transfer is queued. 0 or -41 */
@@ -59,11 +77,8 @@ static int sc3_ahead_queue(void *ctx, dma_ring *r, uint32_t tid) {
     if (w == SC3_AHEAD_NONE || a->got[tid]) return 0;
     a->got[tid] = 1u; /* first, so that a part of it is thrown away too */
     if (w == SC3_AHEAD_MIX) {
-        uint8_t *v = c->vtcm_base + SC3_AHEAD_MIX_AT + tid * SC3_HC_PRE_T; const uint32_t n = SC3_HC_CHUNK * a->groups * SC3_HC_TILE;
-        const uint8_t *src = a->down + ((uint64_t)tid * (32u / SC3_HC_CHUNK) + (a->more ? SC3_HC_MORE : 0u)) * n;
-        if (!gg_push(r, (dma_addr_t)(uintptr_t)v, (dma_addr_t)(uintptr_t)(a->gamma + tid * 1024u), 4096u)) return -41;
-        if (a->more) { const uint8_t k = a->in[tid]; int rc; while ((rc = sc3_ahead_more(ctx, r, tid)) == 1) { } if (rc) return rc; a->in[tid] = k; } /* what is left of them; in: those that have arrived */
-        for (uint32_t i = 0; i < SC3_HC_PRE; i++) if (!gg_push(r, (dma_addr_t)(uintptr_t)(v + 4096u + i * n), (dma_addr_t)(uintptr_t)(src + i * n), n)) return -41;
+        int rc = a->first ? 0 : sc3_ahead_first(ctx, r, tid); if (rc < 0) return rc;
+        if (a->more) { const uint8_t k = a->in[tid]; while ((rc = sc3_ahead_more(ctx, r, tid)) == 1) { } if (rc) return rc; a->in[tid] = k; } /* what is left of them; in: those that have arrived */
         return 0;
     }
 #ifdef SC3_QWEN4_FA_EARLY
