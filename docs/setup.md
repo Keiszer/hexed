@@ -7,7 +7,7 @@ please report them.
 
 | | Needed |
 |---|---|
-| Laptop | Snapdragon X2 Elite (Hexagon v81). A Snapdragon 8 Elite [does not run Qwen4 models yet](snapdragon-8-elite.md). First-generation Snapdragon X laptops have a Hexagon v73: hexed does not run on them |
+| Laptop | Snapdragon X2 Elite (Hexagon v81). A Snapdragon 8 Elite with Linux is [very experimental](snapdragon-8-elite.md). First-generation Snapdragon X laptops have a Hexagon v73: hexed does not run on them |
 | System | Linux with the FastRPC kernel driver. Developed on one prerelease distribution with a 7.4 release-candidate kernel; nothing else has been tried |
 | DSP firmware | the compute DSP's firmware and the FastRPC "shell" files for it |
 | Memory | about 20 GB **free** for Quasar at 32,768 tokens of context, about 21 GB at 131,072. The development laptop has 32 GB |

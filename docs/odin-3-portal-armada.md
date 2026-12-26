@@ -1,9 +1,11 @@
 # hexed on the AYN Odin 3 Portal with Armada
 
-> **It does not answer yet.** With the steps below, hexed reaches the NPU of the Odin 3 Portal from a container on Armada. There the pre-release `v0.1.0-pre.1` stops:
-> the NPU has **6 vector units**, and the Qwen4 models need 8 with today's engine. A version for six is not built yet, and no setting gets around it.
+> **Very experimental, tried on one device.** An earlier test build of hexed answered here in December 2026 with Quasar IQ2_XXS. The package `v0.1.0-pre.2` below holds the same
+> changes, but has **not run on an Odin yet**. Save your work first: a fault in this area can stop the whole device.
+>
+> **Do not load a model with `v0.1.0-pre.1`.** It does not know about the unprotected NPU connections of this device ([below](#why-only-some-connections-are-used)) and stops it.
 
-Steps 1 to 5 were run on an Odin 3 Portal in December 2026, up to and including the question to the NPU. What was not tried is marked.
+What was not tried is marked.
 
 | | Found on the device |
 |---|---|
@@ -47,7 +49,7 @@ sudo umount /var/mnt/dsp_a /var/mnt/dsp_b
 ls -l ~/hexagon-dsp/cdsp/fastrpc_shell_unsigned_3
 ```
 
-Whether these files fit the firmware that Armada loads shows only when a model is loaded, so it is not known yet.
+On the device we saw, the files from `dsp_a` fit the firmware that Armada loads: a whole model ran with them.
 
 ## 3. Give yourself access
 
@@ -86,34 +88,49 @@ Still in the container:
 
 ```sh
 cd ~
-curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.1/hexed-v0.1.0-pre.1-linux-arm64.tar.gz
-tar -xzf hexed-v0.1.0-pre.1-linux-arm64.tar.gz
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.2/hexed-v0.1.0-pre.2-linux-arm64.tar.gz
+tar -xzf hexed-v0.1.0-pre.2-linux-arm64.tar.gz
 ~/hexed/hexed-engine --npu
 ```
 
-This is the answer today:
+The answer names a Hexagon v79 with 6 vector units and 8 MB of fast memory, and counts the connections that are safe and those that other programs hold. This loads no model.
+If it says `the driver did not answer`, repeat step 3.
 
-```
-NPU: Hexagon v79 (Snapdragon 8 Elite), 6 vector units, 8 MB of fast memory
-Qwen4 models: no: the NPU of this machine is a Hexagon v79 (Snapdragon 8 Elite) with 6 vector units and 8 MB of fast memory; this library needs 8 and 8 MB
-```
+## 6. The model
 
-If you see it, steps 1 to 5 are done right: driver, access and container work, and only the engine is missing. If it says `the driver did not answer`, repeat step 3.
+Take **IQ2_XXS** from [QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF](https://huggingface.co/QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF): part 1 (11.9 GB) holds the model, part 2 (11.5 GB) its engram
+table. Read its licence on that page. IQ3_S and everything larger does not fit into the memory.
 
-## Which model could fit
-
-Memory is the next limit. The weights cannot go to swap while hexed runs. Estimated from the sizes of the files, **not measured on the device**, with a small context, prompts read one
-token at a time and a safety margin included:
-
-| Swift Qwen4 35B A3B QUASAR | Free memory needed, about | On 14 GiB |
-|---|---|---|
-| IQ2_XXS | 13.5 GB (12.6 GiB) | very tight: hardly anything else may run |
-| IQ1_S | 11.4 GB (10.6 GiB) | possible with games and desktop programs closed; lower quality |
-
-See the column `available`:
+Close games and large programs first. Then, in the container:
 
 ```sh
-free -h
+D=~/Downloads/Swift-Qwen4-35B-A3B-QUASAR-IQ2_XXS
+~/hexed/hexed everywhere --host 127.0.0.1 --compact --ctx-size 8192 -m $D-00001-of-00002.gguf --table $D-00002-of-00002.gguf
 ```
 
-With other programs open we saw 3.2 GiB, far too little for either. IQ3_S and everything larger does not fit.
+- `--compact` takes the smallest kernels; without it the weights need several GB more, which this device does not have.
+- `--ctx-size 8192` is the largest context we ran. 16,384 is only calculated.
+- hexed moves idle memory of other programs to zram and swap if it needs room, and does not start if that is not enough.
+- `hexed here` with the same options opens the chat and coding agent and has been used on the device too. It needs Pi-Bolt in the container.
+
+## What to expect
+
+Measured on the device with the earlier test build, on battery, NPU at full clock, four texts:
+
+| | |
+|---|---|
+| Loading | 22 seconds |
+| Reading a prompt of about 4,100 tokens | 368 to 388 tokens per second |
+| Writing | 19.0 to 19.1 tokens per second |
+| Hottest sensor | 75 °C |
+| Memory left | about 1 GB |
+
+In an earlier run writing was as fast with the NPU in its mode `balanced` and a limited processor. So for less heat try `--power-mode balanced`.
+
+**Not tested:** long sessions, sleep while hexed runs, games beside it, contexts above 8,192.
+
+## Why only some connections are used
+
+A model is spread over several NPU sessions, and each takes a connection that the kernel offers. In the device tree of kernel 7.2.6 (`sm8750.dtsi`), the entries of connections 12 and 14
+overlap with others, so the kernel gives them no memory protection (no IOMMU group). When a session got connection 12, the device stopped within seconds, without a message; 14 was not tried. Armada's own NPU
+services held four of the safe ones. hexed counts what is left and uses larger, fewer sessions. If there are not enough, it does not start.

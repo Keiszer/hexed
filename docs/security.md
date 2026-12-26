@@ -166,7 +166,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 ```
 
 A checksum from the same place as the file shows that the download is complete and unchanged. It does not show that
-the publisher is honest. hexed has no releases yet.
+the publisher is honest. hexed has [pre-releases](https://github.com/Keiszer/hexed/releases/) with a checksum beside each package; they are not signed.
 
 ## The SSD helper
 

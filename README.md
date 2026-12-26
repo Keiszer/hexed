@@ -14,7 +14,7 @@ Not affiliated with or endorsed by Qualcomm. Snapdragon and Hexagon are trademar
 |---|---|---|
 | Snapdragon X2 Elite | Hexagon v81 | **works**, the only one tested |
 | Snapdragon X2 Elite Extreme, X2 Plus | not checked | not tested; needs a Hexagon v81 |
-| Snapdragon 8 Elite, with Linux | Hexagon v79 | **does not run yet**: the NPU of the AYN Odin 3 Portal has 6 vector units, the engine needs 8. [State and steps](docs/odin-3-portal-armada.md) |
+| Snapdragon 8 Elite, with Linux | Hexagon v79 | **very experimental**: Quasar IQ2_XXS answered on one device, an AYN Odin 3 Portal, at about 19 tokens per second. [State and steps](docs/odin-3-portal-armada.md) |
 | Snapdragon X Elite, X Plus, X (first generation) | Hexagon v73 | **does not run**: the kernels are written for v81 |
 
 Also needed: Linux with FastRPC, about 20 GB of free memory for the Quasar model, 28 GB on an SSD. Windows is not supported.

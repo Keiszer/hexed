@@ -9,7 +9,8 @@ Earlier history is not published.
 - Prompts are read in batches, 4,096 tokens by default; conversations can be kept and gone back to.
 - Drafting with a second model (DFlash2) for Quasar on the X2 Elite, off by default: `--model-draft`, `--draft-max`. See [docs/drafting.md](docs/drafting.md).
 - Models split into several files load, with the engram table in any of them or in a file of its own.
-- A version of the engine for the Hexagon v79. It needs 8 vector units; the Snapdragon 8 Elite of the AYN Odin 3 Portal has 6, so Qwen4 models do not run there yet. `hexed-engine --npu` asks the NPU what it is.
+- A version of the engine for the Hexagon v79 with 6 or 8 vector units (6 since `v0.1.0-pre.2`). An earlier test build answered with Quasar IQ2_XXS on an AYN Odin 3 Portal. `hexed-engine --npu` asks the NPU what it is.
+- NPU connections without memory protection are found and not used: on the Odin 3 Portal one of them stopped the whole device.
 - `hexed download` no longer needs OpenSSL.
 - The first tokens are no longer slow when a model is spread over many NPU sessions.
 - The fast options for single tokens are on by default for Quasar.

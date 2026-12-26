@@ -5,7 +5,7 @@ image and `rpm-ostree` is not needed: hexed runs in a [Distrobox](https://distro
 kernel and `/dev`. The NPU is used directly, so we saw no loss of speed.
 
 **What was tried:** `hexed here` with the real model in a rootless Podman container with the settings Distrobox uses, on the Snapdragon X2 development laptop.
-In Distrobox on Armada these steps got as far as the NPU of an AYN Odin 3 Portal, which has [its own guide](odin-3-portal-armada.md). **Not tried:** a chat in Distrobox on an
+In Distrobox on Armada they work with an AYN Odin 3 Portal, which has [its own guide](odin-3-portal-armada.md). **Not tried:** a chat in Distrobox on an
 immutable system.
 
 ## 1. On the host: access to the NPU
