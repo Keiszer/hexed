@@ -16,7 +16,7 @@ Not affiliated with or endorsed by Qualcomm. Snapdragon and Hexagon are trademar
 | `hexed here` | Starts a server on this machine only and opens a chat and coding agent (Pi-Bolt) in the terminal. Closing it stops the server. Needs Pi-Bolt installed. |
 | `hexed everywhere` | Starts the server for other machines on the network, with an API key. |
 | `hexed simmer` | Tries settings on this machine for a given model, context size and cache format, and writes the best ones as a config file. |
-| `hexed describe` | Says what a GGUF holds, how much memory it needs and whether the engine can run it. |
+| `hexed scry` | Says what a GGUF holds, how much memory it needs and whether the engine can run it. |
 
 ```sh
 hexed simmer MODEL.gguf -c 65536 -o my-model.json     # find good settings once
