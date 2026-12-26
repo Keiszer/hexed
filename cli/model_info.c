@@ -99,7 +99,7 @@ void mi_print(const struct model_info *m, void *file) {
     FILE *f = file; int n[9] = {0}; for (uint32_t i = 0; i < m->layers; i++) for (int b = 0; b < 9; b++) n[b] += m->part[i] >> b & 1;
     fprintf(f, "model      %s (%s), %.1f GB%s\n", m->name[0] ? m->name : "unnamed", m->arch[0] ? m->arch : "no architecture", (double)m->weights / 1e9, m->tensors < m->tensors_all ? ", some parts not here" : "");
     fprintf(f, "shape      %u layers, width %u, vocabulary %u\n", m->layers, m->dim, m->vocab); if (m->extra) fprintf(f, "not used   %u draft layer%s\n", m->extra, m->extra > 1 ? "s" : "");
-    if (n[1]) fprintf(f, "attention  %d layers, %u heads, %u for keys and values%s\n", n[1], m->heads, m->kv_heads, n[6] ? "; sparse in the model, dense here" : ""); if (n[0]) fprintf(f, "GDN        %d layers\n", n[0]);
+    if (n[1]) fprintf(f, "attention  %d layers, %u heads, %u for keys and values%s\n", n[1], m->heads, m->kv_heads, n[6] ? "; sparse in long contexts" : ""); if (n[0]) fprintf(f, "GDN        %d layers\n", n[0]);
     if (n[3]) fprintf(f, "dense      %d layers, width %u\n", n[3], m->ffn); if (n[2]) fprintf(f, "experts    %d layers, %u experts, %u per token\n", n[2], m->experts, m->experts_used);
     if (n[4]) fprintf(f, "hyper-connections  %d layers, %u streams\n", n[4], m->hc); if (n[5]) fprintf(f, "engram     %d layer%s, needs its table file\n", n[5], n[5] > 1 ? "s" : "");
     if (m->run) fprintf(f, "runs with  the %s layer sequence%s\n", m->run == MI_QWEN3 ? "Qwen3" : "Qwen4", m->run == MI_QWEN3 ? ", 8-bit cache corrected for Qwen3-1.7B" : ", plain 8-bit cache, extended memory"); else fprintf(f, "cannot run: %s\n", m->why);
