@@ -93,6 +93,11 @@ static int hx_feed(struct hx_conv *c, uint32_t m, int head) { /* the next m toke
     if (tokens_in(c->ids + c->n, 1, c->n, head)) return -1;
     c->n++; return 0;
 }
+/* tells how much of the last quarter of a second or more the NPU was at work, by its own clock */
+static void hx_busy(uint64_t id, double *at, double *had) {
+    const double now = us(), all = t_dsp + d_batch; if (now - *at < 250e3) return;
+    const struct hx_busy b = { (uint32_t)(all - *had), (uint32_t)(now - *at) }; *at = now; *had = all; (void)hx_send(hx.fd, HX_BUSY, id, &b, sizeof b, NULL, 0);
+}
 /* 0, or 1 when the engine has failed */
 static int hx_generate(uint64_t id, const struct hx_generate *g, const uint32_t *p) {
     struct hx_done d = { .why = HX_ERROR, .prompt = g->tokens }; const uint32_t n = g->tokens; const double t0 = us(); double t1 = t0;
@@ -102,6 +107,7 @@ static int hx_generate(uint64_t id, const struct hx_generate *g, const uint32_t 
     if (hx_turn_to(s, p, n)) { hx_done(id, d, "a conversation could not be brought back"); return 1; }
     memcpy(c->ids, p, (size_t)n * 4u); d.reused = c->n;
     memcpy(g_ids, p, (size_t)n * 4u); g_nids = n; pre.at = c->n; last_three(win, g_ids, c->n); n_batch = k_batch = 0; t_batch = d_batch = 0; n_gap = 0; if (n - c->n > 1u) pre_start();
+    double b_at = us(), b_had = t_dsp + d_batch;
     uint32_t first = 1; while (first < n && p[first] != p[0]) first++; /* a prompt begins with the sign that begins a turn; where it comes again, the first turn has ended */
     if (first < HX_FIRST) first = 0;
     const uint32_t tail = n > HX_TAIL ? n - HX_TAIL : 0u; sh->want = HX_SUMS || !g_fast || g->temp > 0 || (g->repeat_last_n > 0 && (g->repeat_penalty != 1 || g->presence_penalty != 0));
@@ -110,7 +116,7 @@ static int hx_generate(uint64_t id, const struct hx_generate *g, const uint32_t 
         if (tail > c->n && tail < to) to = tail;
         if (g_batch && to - c->n >= 4u) { m = (to - c->n) & ~1u; if (m > g_batch) m = g_batch; }
         if (hx_feed(c, m, 0) || ((c->n == first || c->n == tail) && hx_mark(s))) { pre_end(); hx_done(id, d, "the engine failed while reading the prompt"); return 1; }
-        const struct hx_reading r = { d.reused, c->n, n, 0 }; (void)hx_send(hx.fd, HX_READING, id, &r, sizeof r, NULL, 0);
+        const struct hx_reading r = { d.reused, c->n, n, 0 }; (void)hx_send(hx.fd, HX_READING, id, &r, sizeof r, NULL, 0); hx_busy(id, &b_at, &b_had);
     }
     if (!stop && hx_feed(c, 1, 1)) { pre_end(); hx_done(id, d, "the engine failed while reading the prompt"); return 1; }
     pre_end(); t1 = us(); d.read_ms = (t1 - t0) / 1e3; d.why = HX_CANCELLED; int bad = 0;
@@ -124,6 +130,7 @@ static int hx_generate(uint64_t id, const struct hx_generate *g, const uint32_t 
         if (d.made >= g->most || c->n >= g_ctx) { d.why = HX_LENGTH; break; }
         if (hx_stopped(id)) break;
         c->ids[c->n] = one; if (hx_feed(c, 1, 1)) { bad = 1; break; }
+        hx_busy(id, &b_at, &b_had);
     }
     hx_sampler_free(z); d.answer_ms = (us() - t1) / 1e3; ssd_idle(); if (bad) d.why = HX_ERROR;
     printf("request %llu: conversation %d, prompt %u (kept %u) in %.1f ms, answer %u in %.1f ms, end %u\n", (unsigned long long)id, s, n, d.reused, d.read_ms, d.made, d.answer_ms, d.why);

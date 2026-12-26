@@ -107,6 +107,11 @@ bool needs_table(const std::string & model) {
     return false;
 }
 
+long long usual_context(const std::string & model) {
+    static model_info m; char err[4400]; if (model.empty() || mi_read(model.c_str(), &m, err, sizeof err)) return 32768;
+    return m.run == MI_QWEN3 ? 1024 : 32768;
+}
+
 void fit_to_model(Config & c, const ModelFile & m, int family) {
     if (family != MI_QWEN3 && family != MI_QWEN4) return;
     const bool q3 = family == MI_QWEN3; const std::string who = q3 ? "Qwen3" : "Quasar";

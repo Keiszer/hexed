@@ -50,28 +50,32 @@ static void replace_file(const std::string & path, const std::string & text) {
     if (!ok || rename(t.c_str(), path.c_str())) { const int why = ok ? errno : e; unlink(t.c_str()); throw Refusal("cannot write " + printable(path) + ": " + strerror(why)); }
 }
 
-void write_pi_files(const PiSetup & s) {
+static void write_pi_settings(const PiSetup & s) { // what the user may change: settings.json and keybindings.json
     for (size_t i = 1; (i = s.folder.find('/', i)) != std::string::npos; i++) mkdir(s.folder.substr(0, i).c_str(), 0700);
     struct stat st;
     if ((mkdir(s.folder.c_str(), 0700) && errno != EEXIST) || lstat(s.folder.c_str(), &st) || !S_ISDIR(st.st_mode) || st.st_uid != geteuid()) throw Refusal("cannot use the folder " + printable(s.folder) + " for Pi's settings");
+    // Ctrl-Z would stop Pi with nothing to wake it: beside the sidebar and in the sandbox there is no shell around it.
+    if (access((s.folder + "/keybindings.json").c_str(), F_OK)) replace_file(s.folder + "/keybindings.json", "{\n  \"app.suspend\": []\n}\n");
+
+    // Pi's own compaction keeps 20,000 tokens, too many for a small context. Only the entry for this model is set.
+    const std::string path = s.folder + "/settings.json"; json j = json::object();
+    // Commands in the sandbox can write here: a link in this place would carry a file of yours into the sandbox.
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK); if (fd < 0 && errno != ENOENT) throw Refusal("cannot read Pi's settings in " + printable(path) + "; delete that file");
+    if (fd >= 0) { std::string t; char b[4096]; ssize_t n; const bool file = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink == 1 && st.st_size < 1 << 20; while (file && (n = read(fd, b, sizeof b)) > 0) t.append(b, (size_t) n); close(fd); if (!file) throw Refusal("Pi's settings in " + printable(path) + " are not a regular file; delete it"); j = t.empty() ? json::object() : json::parse(t, nullptr, false, true); if (!j.is_object()) throw Refusal("cannot read Pi's settings in " + printable(path) + "; repair or delete that file"); }
+    json before = j; json & c = j["compaction"]; if (!c.is_object()) c = json::object(); json & o = c["modelOverrides"]; if (!o.is_object()) o = json::object();
+    o["hexed/" + s.model] = { { "reserveTokens", std::clamp(s.context / 4, 1024LL, 16384LL) }, { "keepRecentTokens", std::clamp(s.context / 4, 1024LL, 20000LL) } };
+    if (j != before) replace_file(path, j.dump(2, ' ', false, json::error_handler_t::replace) + "\n");
+}
+
+static void write_pi_model(const PiSetup & s, const std::string & to) { // what hexed makes anew at every start
     // Levels the model does not know are hidden in Pi (null).
     const json no = nullptr, levels = s.levels ? json{ { "off", "none" }, { "minimal", no }, { "low", "low" }, { "medium", no }, { "high", "high" }, { "xhigh", "xhigh" }, { "max", no } }
                                                : json{ { "off", "none" }, { "minimal", no }, { "low", no }, { "medium", no }, { "high", "high" }, { "xhigh", no }, { "max", no } };
     const json model = { { "id", s.model }, { "name", s.model + " (hexed)" }, { "reasoning", true }, { "input", json::array({ "text" }) }, { "contextWindow", s.context }, { "maxTokens", s.predict }, { "thinkingLevelMap", levels }, { "cost", { { "input", 0 }, { "output", 0 }, { "cacheRead", 0 }, { "cacheWrite", 0 } } } };
     const json provider = { { "baseUrl", s.url }, { "api", "openai-completions" }, { "apiKey", "$HEXED_API_KEY" },
         { "compat", { { "supportsDeveloperRole", false }, { "supportsReasoningEffort", true }, { "supportsUsageInStreaming", true }, { "supportsStore", false }, { "supportsStrictMode", false }, { "maxTokensField", "max_tokens" }, { "thinkingFormat", "openai" } } }, { "models", json::array({ model }) } };
-    replace_file(s.folder + "/models.json", json({ { "providers", { { "hexed", provider } } } }).dump(2, ' ', false, json::error_handler_t::replace) + "\n");
-    replace_file(s.folder + "/hexed-panel.ts", PANEL_TEXT);
-
-    // Ctrl-Z would stop Pi with nothing to wake it: beside the sidebar and in the sandbox there is no shell around it.
-    if (access((s.folder + "/keybindings.json").c_str(), F_OK)) replace_file(s.folder + "/keybindings.json", "{\n  \"app.suspend\": []\n}\n");
-
-    // Pi's own compaction keeps 20,000 tokens, too many for a small context. Only the entry for this model is set.
-    const std::string path = s.folder + "/settings.json"; json j = json::object(); std::ifstream f(path);
-    if (f) { std::string t((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); j = t.empty() ? json::object() : json::parse(t, nullptr, false, true); if (!j.is_object()) throw Refusal("cannot read Pi's settings in " + printable(path) + "; repair or delete that file"); }
-    json before = j; json & c = j["compaction"]; if (!c.is_object()) c = json::object(); json & o = c["modelOverrides"]; if (!o.is_object()) o = json::object();
-    o["hexed/" + s.model] = { { "reserveTokens", std::clamp(s.context / 4, 1024LL, 16384LL) }, { "keepRecentTokens", std::clamp(s.context / 4, 1024LL, 20000LL) } };
-    if (j != before) replace_file(path, j.dump(2, ' ', false, json::error_handler_t::replace) + "\n");
+    replace_file(to + "/models.json", json({ { "providers", { { "hexed", provider } } } }).dump(2, ' ', false, json::error_handler_t::replace) + "\n");
+    replace_file(to + "/hexed-panel.ts", PANEL_TEXT);
 }
 
 static void own_folder(const std::string & p) {
@@ -82,7 +86,14 @@ static std::string real(const std::string & p) { char b[PATH_MAX]; const std::st
 static bool access_ok(const std::string & f) { struct stat st; return f[0] == '/' && stat(f.c_str(), &st) == 0 && S_ISREG(st.st_mode) && access(f.c_str(), X_OK) == 0; }
 static bool inside(const std::string & p, const std::string & folder) { return p == folder || folder == "/" || p.compare(0, folder.size() + 1, folder + "/") == 0; }
 
+// A folder's name made from the project's path, as Pi names its folders of chats.
+static std::string project_name(const std::string & path) {
+    std::string n = "--"; for (size_t i = 1; i < path.size(); i++) n += path[i] == '/' ? '-' : path[i]; n += "--"; if (n.size() <= 200) return n;
+    uint64_t h = 1469598103934665603ull; for (unsigned char c : path) h = (h ^ c) * 1099511628211ull; char b[20]; snprintf(b, sizeof b, "-%016llx", (unsigned long long) h); return n.substr(0, 180) + b;
+}
+
 Harness::Harness(PiBolt p, PiSetup s, std::string k, const Config & c, std::function<void(const std::string &)> log) : pi(std::move(p)), setup(std::move(s)), key(std::move(k)) {
+    write_pi_settings(setup);
     args = { pi.program, "--agent-dir", setup.folder, "--offline", "--provider", "hexed", "--model", setup.model, "--extension", setup.folder + "/hexed-panel.ts" };
     if (!setup.effort.empty()) { args.push_back("--thinking"); args.push_back(setup.effort); }
     if (c.harness.contains("args")) for (const auto & a : c.harness["args"]) args.push_back(a.get<std::string>());
@@ -95,24 +106,25 @@ Harness::Harness(PiBolt p, PiSetup s, std::string k, const Config & c, std::func
     // Beside Pi, if there is a terminal and Pi uses it: with these options it only prints something.
     beside = !c.flag("no-sidebar") && have_tmux() && isatty(0) && isatty(1); shell = { "/usr/bin/bash", "-i" };
     for (const auto & a : args) for (const char * n : { "-p", "--print", "--mode", "--export", "--list-models", "-h", "--help", "-v", "--version" }) if (a == n) beside = false;
-    if (!boxed) { told = "Pi has no sandbox: it runs the model's commands with your rights, without asking first."; return; }
+    if (!boxed) { write_pi_model(setup, setup.folder); told = "Pi has no sandbox: it runs the model's commands with your rights, without asking first."; return; }
 
     if (access("/usr/bin/bwrap", X_OK)) throw Refusal("the sandbox for Pi needs bubblewrap, which is not installed.\n  Install it (sudo dnf install bubblewrap), or start with --no-sandbox: then Pi can reach all your files.", NO_HARNESS);
-    Box b; const std::string home = real("~"); b.project = real("."); b.port = setup.port; b.doors = setup.run_folder + "/doors"; b.home = data_folder() + "/box/home"; b.scratch = data_folder() + "/box/tmp";
+    Box b; const std::string home = real("~"); b.project = real("."); b.port = setup.port; b.doors = setup.run_folder + "/doors"; const std::string mine = data_folder() + "/box/" + project_name(b.project); b.home = mine + "/home"; b.scratch = mine + "/tmp"; copy = mine + "/pi"; // for each project its own: what a program leaves there must not reach another one
     // The project folder is open to Pi, so it must not hold everything else.
     if (inside(home, b.project)) throw Refusal("start \"hexed here\" in the folder of a project, not in " + printable(b.project) + ":\n  Pi may read and change everything in the folder it is started in.");
     for (const std::string & x : { data_folder(), default_config_path().substr(0, default_config_path().rfind('/')), deployed_folder() }) if (!x.empty() && (inside(b.project, x) || inside(x, b.project))) throw Refusal("Pi cannot work in " + printable(b.project) + ", because hexed's own files are there");
     own_folder(b.home); own_folder(b.scratch); own_folder(b.doors); std::error_code ignored;
     for (const auto & x : std::filesystem::directory_iterator(b.scratch, ignored)) std::filesystem::remove_all(x.path(), ignored); // left over from the last run
     for (const char * n : { "read", "write" }) if (c.harness.contains(n)) for (const auto & x : c.harness[n]) { const std::string f = real(x.get<std::string>()); if (inside(home, f)) throw Refusal("\"" + std::string(n) + "\" in the config file would open all your files to Pi: " + printable(f)); (n[0] == 'r' ? b.read : b.write).push_back(f); }
-    pi.program = real(pi.program); args[0] = pi.program; b.read.push_back(pi.program.substr(0, pi.program.rfind('/'))); b.write.push_back(real(setup.folder));
+    pi.program = real(pi.program); args[0] = pi.program; b.read.push_back(pi.program.substr(0, pi.program.rfind('/')));
 
     std::vector<std::string> sites; const std::string how = c.has("network-access") && c.values.at("network-access").origin == "flag" ? c.text("network-access") : c.harness.value("network-access", "listed");
     if (how == "open") sites = { "*" }; else if (how == "listed" && !c.harness.contains("sites")) sites = usual_sites(); else if (how == "listed") for (const auto & x : c.harness["sites"]) sites.push_back(x.get<std::string>());
     b.web = !sites.empty(); const bool all = std::find(sites.begin(), sites.end(), "*") != sites.end(); std::string list; for (const auto & x : sites) list += (list.empty() ? "" : ", ") + x;
     told = "Pi runs in a sandbox. It can read and change " + printable(b.project) + "; " + (!b.web ? "it has no network" : all ? "it can reach every public website" : "it can reach " + std::to_string(sites.size()) + " listed websites") + ".";
-    replace_file(notes, "You run in a sandbox. You can read and change files in " + b.project + ". Your home folder is empty and separate; /tmp is cleared at every start. .git/hooks and .git/config cannot be changed. "
-        + (!b.web ? "There is no network access; do not try to download or search anything.\n" : "The web is reached only through a proxy that is already set (HTTP_PROXY, HTTPS_PROXY): http and https only, no ssh. " + std::string(all ? "Every public website can be opened, private networks cannot." : "Only these websites and those below them can be opened: " + list + ". A refusal (403) from hexed cannot be worked around; tell the user which website is missing.") + "\n"));
+    const std::string about = "You run in a sandbox. You can read and change files in " + b.project + ". Your home folder is empty and separate; /tmp is cleared at every start. .git/hooks and .git/config cannot be changed. Pi's own settings for the model (models.json) are written by hexed at every start and cannot be changed here; the context size is \"ctx-size\" in the configuration of hexed, which only the user can change. "
+        "There is no display: programs with a window cannot start, and you cannot look at pictures, only the user can. Headless programs work; Firefox saves a picture of a page only under a full path: firefox --headless --screenshot \"$PWD/page.png\" \"file://$PWD/page.html\". "
+        + (!b.web ? "There is no network access; do not try to download or search anything.\n" : "The web is reached only through a proxy that is already set (HTTP_PROXY, HTTPS_PROXY): http and https only, no ssh. " + std::string(all ? "Every public website can be opened, private networks cannot." : "Only these websites and those below them can be opened: " + list + ". A refusal (403) from hexed cannot be worked around; tell the user which website is missing.") + "\n");
 
     // Nothing of your environment goes in but what a terminal program needs: keys and tokens are often kept there.
     std::map<std::string, std::string> small; for (const auto & [n, v] : env) if (n == "TERM" || n == "COLORTERM" || n == "TERM_PROGRAM" || n == "LANG" || n == "TZ" || n == "USER" || n == "LOGNAME" || n.compare(0, 3, "LC_") == 0) small[n] = v;
@@ -144,11 +156,26 @@ Harness::Harness(PiBolt p, PiSetup s, std::string k, const Config & c, std::func
     if (!access.empty()) { std::string l; for (const auto & x : access) l += (l.empty() ? "" : ", ") + x; told += " It may use of yours: " + l + "."; }
     const int port = setup.port; server = std::make_unique<Relay>(listen_unix(b.doors + "/server"), [port](Relay & r, int x) { const int up = connect_tcp(port); if (up >= 0) { r.pump(x, up); close(up); } });
     if (b.web) { filter = std::make_unique<WebFilter>(sites, log); filter->ssh = access.count("ssh") != 0; web = std::make_unique<Relay>(listen_unix(b.doors + "/web"), [this](Relay & r, int x) { filter->serve(r, x); }); } else unlink((b.doors + "/web").c_str());
+    // Pi and the commands of the model cannot be told apart in the box. So Pi gets a copy of its settings, made anew at every start, and of the chats only
+    // those of this project. What hexed has written cannot be changed even in the copy.
+    const std::string chats = setup.chats + "/" + project_name(b.project), seen = setup.folder + "/sessions/" + project_name(b.project); own_folder(setup.chats); own_folder(chats); std::filesystem::remove_all(copy, ignored); own_folder(copy);
+    for (const auto & x : std::filesystem::directory_iterator(setup.folder, ignored)) { const std::string n = x.path().filename().string(); if (n != "sessions" && n != "cache" && !x.is_symlink()) std::filesystem::copy(x.path(), copy + "/" + n, std::filesystem::copy_options::recursive | std::filesystem::copy_options::skip_symlinks, ignored); }
+    write_pi_model(setup, copy); replace_file(copy + "/hexed-notes.md", about);
+    own_folder(copy + "/sessions/" + project_name(b.project)); b.own = { { copy, setup.folder }, { chats, seen } };
+    for (const char * n : { "/models.json", "/keybindings.json", "/hexed-panel.ts", "/hexed-notes.md" }) { if (::access((copy + n).c_str(), R_OK)) throw Refusal("cannot prepare Pi's settings in " + printable(copy)); b.fixed.push_back({ copy + n, setup.folder + n }); }
+    if (std::none_of(args.begin(), args.end(), [](const std::string & a) { return a.compare(0, 13, "--session-dir") == 0; })) args.insert(args.begin() + 3, { "--session-dir", seen }); // after --agent-dir and its folder
     life = listen_unix(b.doors + "/life"); args = box_command(b, args, small); shell = box_command(b, { "/usr/bin/bash", "-i" }, small);
     for (const char * n : { "XDG_STATE_HOME", "HEXED_SYS" }) if (env.count(n)) small[n] = env[n]; // for the monitor beside Pi, not for the box
     env = small;
 }
-Harness::~Harness() { for (int fd : { life, life_client }) if (fd >= 0) close(fd); }
+// A few choices made in Pi's own settings are kept for the next start: plain values that can do no harm, nothing else from the copy.
+static void keep_choices(const std::string & from, const std::string & to) {
+    const auto load = [](const std::string & p) { json j; const int fd = open(p.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK); struct stat st; if (fd < 0) return j; std::string t; char b[4096]; ssize_t n; if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size < 1 << 20) while (t.size() < 1u << 20 && (n = read(fd, b, sizeof b)) > 0) t.append(b, (size_t) n); close(fd); return json::parse(t, nullptr, false, true); };
+    const json a = load(from); json b = load(to); if (!a.is_object() || !b.is_object()) return; const json before = b;
+    for (const char * k : { "theme", "lastChangelogVersion", "hideThinkingBlock", "quietStartup" }) if (a.contains(k)) { const json & v = a[k]; if (v.is_boolean() || (v.is_string() && v.get<std::string>().size() <= 60 && v.get<std::string>().find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._- ") == std::string::npos)) b[k] = v; }
+    if (b != before) try { replace_file(to, b.dump(2, ' ', false, json::error_handler_t::replace) + "\n"); } catch (const Refusal &) {}
+}
+Harness::~Harness() { if (!copy.empty()) keep_choices(copy + "/settings.json", setup.folder + "/settings.json"); for (int fd : { life, life_client }) if (fd >= 0) close(fd); }
 
 static bool is_stopped(int pid) {
     std::ifstream f("/proc/" + std::to_string(pid) + "/stat"); std::string t; std::getline(f, t); const size_t e = t.rfind(')');

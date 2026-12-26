@@ -26,6 +26,9 @@ def gguf(path, kv, arch='testarch'):
         elif isinstance(v, list): b += struct.pack('<IIQ', 9, 8, len(v))+b''.join(map(s, v))
     open(path, 'wb').write(struct.pack('<IIQQ', 0x46554747, 3, 0, len(kv))+b); return path
 
+for n, t, w in (('after an entry', '{"args": {"predict": 77,}}', 77), ('with remarks between', '{"args": {"predict": 77, // a, }\n /* , ] */ },}', 77), ('in a text', '{"args": {"predict": 77}, "models": {"a,}": {"args": {"seed": 5,},},},}', 77)): check('a comma left over '+n, values('--config', conf(t))['predict'][0] == w, values('--config', conf(t)))
+for t in ('{"args": {,}}', '{"args": {"predict": 77,,}}', '{,}', '{"args" "x",}'): r = run('config', 'show', '--config', conf(t)); check('still refused '+t, r[0] == 2 and 'not valid JSON' in r[2], r)
+
 # ---- names ----
 rc, o, e = run('help'); check('help', rc == 0 and 'describe' in o and 'scry' in o and not e, rc, e)
 pairs = [('tune', 'simmer'), ('describe', 'scry'), ('monitor', 'haunt'), ('status', 'omen'), ('stop', 'banish'), ('config', 'grimoire')]
@@ -71,7 +74,8 @@ r = run(*S, '-ngl', '99', '--jinja', '-c', '64'); check('flags of llama.cpp', r[
 r = run('config', 'show', '--config', conf('{ "args": { "\\u001b]0;x\\u0007": 1 } }')); check('no control characters', r[0] == 2 and '\x1b' not in r[2] and '\x07' not in r[2], r)
 
 # ---- the usual file ----
-r = run('config', 'init'); check('init', r[0] == 0 and os.stat(USUAL).st_mode & 0o777 == 0o600, r); v = values(); check('the usual file is valid', v.get('port') == (8642, 'everywhere in the config file') and v['ctx-size'] == (32768, 'built-in') and v['temp'] == (None, 'decided by the model'), v)
+r = run('config', 'init'); check('init', r[0] == 0 and os.stat(USUAL).st_mode & 0o777 == 0o600, r); v = values(); check('the usual file is valid', v.get('port') == (8642, 'everywhere in the config file') and v['ctx-size'] == (32768, 'args in the config file') and v['temp'] == (None, 'decided by the model'), v)
+t = open(USUAL).read(); open(USUAL, 'w').write(t.replace('// "predict": 8192,', '"predict": 77,').replace('"ctx-size": 32768', '"ctx-size": 131072')); v = values(); check('a line whose slashes are taken away counts, whatever comma is left', v['predict'][0] == 77 and v['ctx-size'][0] == 131072, v); open(USUAL, 'w').write(t)
 open(USUAL, 'a').write('\n// mine\n'); refused('init never overwrites', 'nothing was changed', 'config', 'init'); check('still mine', open(USUAL).read().endswith('// mine\n')); os.remove(USUAL)
 os.symlink(D+'/elsewhere', USUAL); check('init does not follow a link', run('config', 'init')[0] == 2 and not os.path.exists(D+'/elsewhere')); os.remove(USUAL)
 L = json.loads(run('config', 'list', '--json')[1])['settings']; check('list is complete', len(L) > 25 and all(x['help'] and x['flags'].count('--') == 1 for x in L) and {x['name'] for x in L} >= {'model', 'ctx-size', 'api-key', 'power-mode'}, len(L))

@@ -16,7 +16,12 @@ What follows `--` goes to Pi, for example `hexed here -- --continue`.
 - `bubblewrap` for the sandbox, `tmux` for the sidebar. Without tmux Pi starts alone.
 - Useful for Pi: `ripgrep` and `fd-find`.
 
-Pi gets settings and sessions of its own in `~/.local/share/hexed/pi`. Your own Pi in `~/.pi` is neither read nor changed.
+Your own Pi in `~/.pi` is neither read nor changed. The Pi of hexed has settings of its own: `configs/pi/settings.json` and
+`keybindings.json` in the folder of hexed (`~/.local/share/hexed/pi` if hexed is not deployed as a folder). You can edit them. In the
+sandbox Pi works with a copy, made anew at every start, so neither the model nor its commands can change them; only the theme and three
+display choices made in Pi are kept. The model's entry (`models.json`) is made from hexed's own settings: set the context with
+`"ctx-size"` in `configs/config.json`. Chats lie in `~/.local/share/hexed/pi/sessions`. Every project has its own chats, home folder and
+`/tmp` in the sandbox and sees nothing of the others.
 
 ## The window
 
@@ -87,3 +92,6 @@ Nothing is lent unless you say so, with `--sandbox-access` for one start or `"ac
 | `all` | all of these |
 
 Shell settings often hold keys as well; look into them before lending them. More files and folders: `"read"` and `"write"`.
+
+Programs with a window do not start in the sandbox: it has no connection to your screen. Headless ones do, for example Firefox for a
+picture of a page; the picture lands in the project folder. The model itself cannot look at pictures.

@@ -129,6 +129,7 @@ hexed everywhere -m MODEL.gguf --port 9000
 **Settings.** hexed remembers what `here` and `everywhere` were last started with, so the next time `hexed here` is enough; `--fresh`
 leaves that out. Keys and everything that loosens the protection are never remembered. `hexed config init -m MODEL.gguf` writes model
 and table into the config file; `hexed config` shows what is in force and where it comes from. All settings: [config.md](config.md).
+For longer conversations set `"ctx-size"` there, 131072 for example; about 15 KB of memory each token. Pi takes it over by itself.
 The API key lies in `~/.config/hexed/api-key`.
 
 **On battery**, end hexed when you do not use it: the NPU stays at full clock while it runs. `--power-mode balanced` is slower and
@@ -163,7 +164,7 @@ While the counter is locked, the monitor shows a hint. A click on the hint hides
 | in the log: `no effective domain` | no compute DSP was found: see section 2 |
 | in the log: `the first DSP session did not start` | check device access, the shell file and `dmesg` |
 
-The log opens in the sidebar with **Alt+L** or a click. For every stop of the engine it notes the position, the checksum of the engine
+The log stands at the bottom of the monitor; **Alt+L** or a click makes it larger. For every stop of the engine it notes the position, the checksum of the engine
 library and what the NPU itself reported. It holds no text of your chats, so it can go into a report as it is:
 
 ```sh

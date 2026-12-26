@@ -75,7 +75,8 @@ Models are not included. Check the licence of each model you download.
 
 ## Measured speed
 
-Snapdragon X2 Elite, Quasar IQ3_S, default settings, NPU at full clock. Not promises: a warm laptop is slower. More in
+Snapdragon X2 Elite, Quasar IQ3_S, default settings, NPU at full clock. This is the engine alone: **a real chat writes at about 37
+tokens per second**, and a warm laptop is slower. More in
 [docs/benchmarks.md](docs/benchmarks.md).
 
 | Context | Writing, tokens/s | Reading, tokens/s |

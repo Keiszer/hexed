@@ -153,6 +153,8 @@ std::vector<std::string> box_command(const Box & b, const std::vector<std::strin
     if (!b.gh.empty()) add({ "--ro-bind", b.gh, "/run/bin/gh" });
     if (!b.agent.empty()) add({ "--bind", b.agent, "/run/ssh-agent" });
     for (const auto & p : b.write) add({ "--bind", p, p });
+    for (const auto & p : b.own) add({ "--bind", p.first, p.second });
+    for (const auto & p : b.fixed) add({ "--ro-bind", p.first, p.second });
     add({ "--bind", b.project, b.project });
     // What Git runs by itself, later and outside the box, stays as it is.
     for (const char * g : { "/.git/hooks", "/.git/config" }) add({ "--ro-bind-try", b.project + g, b.project + g });

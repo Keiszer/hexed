@@ -75,7 +75,7 @@ Config read_config(Command command, const std::vector<std::string> & args, bool 
 const std::string & deployed_folder();
 std::string default_config_path();
 // What a new config file says about the model, for both commands. engram: the model needs a table, or no model is known.
-struct Seed { std::string model, table; bool engram = true; };
+struct Seed { std::string model, table; bool engram = true; long long context = 32768; };
 std::string default_config_text(const Seed & seed = {});
 const std::vector<std::string> & usual_sites();
 // Writes the default file, never over an existing one. true: written.

@@ -75,7 +75,7 @@ json running_status(const std::string & folder) {
 // At the first start hexed makes itself known to the shell: a link in ~/.local/bin, which needs no root. true: it was made now.
 static Seed seed_of(const Config & c) { // what a new config file is to say about the model; paths that hold from every folder
     Seed s; if (!c.has("model")) return s;
-    char r[PATH_MAX]; const std::string m = c.text("model"), t = c.text("table"); s.model = realpath(m.c_str(), r) ? r : m; s.engram = needs_table(m); if (!t.empty()) s.table = realpath(t.c_str(), r) ? r : t;
+    char r[PATH_MAX]; const std::string m = c.text("model"), t = c.text("table"); s.model = realpath(m.c_str(), r) ? r : m; s.engram = needs_table(m); s.context = usual_context(m); if (!t.empty()) s.table = realpath(t.c_str(), r) ? r : t;
     return s;
 }
 static bool link_to_path(FILE * say, const Config & c) {
@@ -226,8 +226,9 @@ int run_server(Command mode, const std::vector<std::string> & args) {
     if (pwrite(lock, info.data(), info.size(), 0) != (ssize_t) info.size()) throw Refusal("cannot write the lock file");
     std::unique_ptr<Harness> harness;
     if (mode == HERE) {
-        PiSetup p; const char * x = getenv("XDG_DATA_HOME"); p.folder = (x && *x == '/' ? std::string(x) : expand_home("~/.local/share")) + "/hexed/pi"; p.url = "http://127.0.0.1:" + std::to_string(port) + "/v1"; p.model = ao.model_id; p.context = c.integer("ctx-size"); p.predict = c.integer("predict"); p.levels = mi.run == MI_QWEN4; p.effort = c.text("reasoning-effort"); p.port = port; p.run_folder = folder;
-        write_pi_files(p); harness = std::make_unique<Harness>(pi, p, key, c, [&log](const std::string & t) { log.line(t); });
+        PiSetup p; const char * x = getenv("XDG_DATA_HOME"); const std::string data = (x && *x == '/' ? std::string(x) : expand_home("~/.local/share")) + "/hexed"; p.chats = data + "/pi/sessions";
+        p.folder = c.flag("no-sandbox") ? data + "/pi-no-sandbox" : deployed_folder().empty() ? data + "/pi" : deployed_folder() + "/configs/pi"; /* what commands in the sandbox could write is never loaded outside of it */ p.url = "http://127.0.0.1:" + std::to_string(port) + "/v1"; p.model = ao.model_id; p.context = c.integer("ctx-size"); p.predict = c.integer("predict"); p.levels = mi.run == MI_QWEN4; p.effort = c.text("reasoning-effort"); p.port = port; p.run_folder = folder;
+        harness = std::make_unique<Harness>(pi, p, key, c, [&log](const std::string & t) { log.line(t); });
     }
     http.listen_local(folder + "/control", [&](const std::string & q) -> std::string { if (q == "status") return api.status().dump(-1, ' ', false, json::error_handler_t::replace) + "\n"; if (q == "stop") { kill(getpid(), SIGTERM); return "ok\n"; } return "?\n"; });
 

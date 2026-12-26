@@ -48,6 +48,7 @@ bool is_public_address(const void * a);
 struct Box {
     std::string project, home, scratch;       // the folder Pi works in; a home folder and a /tmp of its own
     std::vector<std::string> read, write;     // more folders and files
+    std::vector<std::pair<std::string, std::string>> own, fixed; // folders of hexed and the places where they appear; files in them that cannot be changed
     std::vector<std::string> lent; std::string agent, gh; // of the user, read-only; the SSH agent's socket; the program gh
     std::string doors;                        // the folder with the two sockets, "server" and "web", and "life"
     int port = 0; bool web = true;

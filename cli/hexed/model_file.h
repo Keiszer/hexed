@@ -20,6 +20,7 @@ ModelFile read_model_file(const std::string & path);
 // family: MI_QWEN3 or MI_QWEN4 of model_info.h; anything else changes nothing.
 // Whether the model has layers that need an engram table. false also for a file that cannot be read.
 bool needs_table(const std::string & model);
+long long usual_context(const std::string & model); // what a new config file says; 0: unknown
 
 void fit_to_model(Config & c, const ModelFile & m, int family);
 

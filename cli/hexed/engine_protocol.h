@@ -15,13 +15,14 @@
 #define HX_VERSION 1u
 #define HX_MOST_BYTES (64u << 20)
 
-enum { HX_LOADING = 1, HX_READY, HX_FAILED, HX_READING, HX_TOKENS, HX_DONE, /* from the engine */ HX_GENERATE = 32, HX_CANCEL, HX_FORGET, HX_QUIT /* to the engine */ };
+enum { HX_LOADING = 1, HX_READY, HX_FAILED, HX_READING, HX_TOKENS, HX_DONE, HX_BUSY, /* from the engine */ HX_GENERATE = 32, HX_CANCEL, HX_FORGET, HX_QUIT /* to the engine */ };
 enum { HX_END = 1, HX_LENGTH, HX_CANCELLED, HX_ERROR }; /* why an answer ended: the model ended it, as long as allowed, cancelled, a failure */
 
 struct hx_head { uint32_t type, bytes; uint64_t request; };
 struct hx_loading { uint32_t done, total; };                             /* any unit */
 struct hx_ready { uint32_t version, vocab, context, slots, batch, pad; };
 struct hx_reading { uint32_t reused, done, total, pad; };                /* tokens of the prompt, done includes the reused ones */
+struct hx_busy { uint32_t busy_us, span_us; };                            /* how long the NPU worked within the last span; now and then during a request */
 struct hx_done { uint32_t why, prompt, reused, made; double read_ms, answer_ms; }; /* with HX_ERROR a text for the log follows */
 struct hx_generate { /* then the prompt's tokens, uint32_t each */
     uint32_t slot, tokens, most, pad;                                    /* most: longest answer */

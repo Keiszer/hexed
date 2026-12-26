@@ -270,10 +270,14 @@ std::string default_config_text(const Seed & seed) {
 
   // Flags by their long names, for "hexed here" and "hexed everywhere". "hexed config list" shows all of them.
   "args": {
-    // What is not set here is chosen to fit the model. For Quasar that is:
-    // "ctx-size": 32768, "predict": 8192, "ubatch-size": 4096,
-    // Sampling values come from the model as well. Set them only to override it:
-    // "temp": 1.0, "top-p": 0.95, "top-k": 20
+    // The context: prompt and answer together. More of it needs more memory.
+    "ctx-size": )" + std::to_string(seed.context) + R"(,
+    // The rest is chosen to fit the model. To set one of these, change it and take away the two slashes before it:
+    // "predict": 8192,
+    // "ubatch-size": 4096,
+    // "temp": 1.0,
+    // "top-p": 0.95,
+    // "top-k": 20,
   },
 
   // Environment variables of the engine: HOST_ENGINE_POWER_MODE, HOST_ENGINE_VERBOSE and HEXED_API_KEY are allowed.
@@ -356,6 +360,20 @@ struct File {
     }
 };
 
+// A comma after the last entry is easily left over when a line is added or taken away: it becomes a blank, so all places stay what they are.
+void drop_last_commas(std::string & t) {
+    size_t comma = std::string::npos; char before = 0; // the last sign that counts
+    for (size_t i = 0; i < t.size(); i++) {
+        const char c = t[i];
+        if (c == '"') { comma = std::string::npos; before = c; for (i++; i < t.size() && t[i] != '"'; i++) if (t[i] == '\\') i++; continue; }
+        if (c == '/' && i + 1 < t.size() && t[i + 1] == '/') { while (i < t.size() && t[i] != '\n') i++; continue; }
+        if (c == '/' && i + 1 < t.size() && t[i + 1] == '*') { i = t.find("*/", i + 2); if (i == std::string::npos) return; i++; continue; }
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') continue;
+        if ((c == '}' || c == ']') && comma != std::string::npos) t[comma] = ' ';
+        comma = c == ',' && before && !strchr("{[,:", before) ? i : std::string::npos; before = c;
+    }
+}
+
 File read_file(const std::string & path) {
     File f; f.path = path;
     const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
@@ -365,6 +383,7 @@ File read_file(const std::string & path) {
     char b[65536]; ssize_t n;
     while ((n = read(fd, b, sizeof b)) > 0 && f.text.size() <= 1 << 20) f.text.append(b, (size_t) n);
     close(fd);
+    drop_last_commas(f.text);
     try { f.top = json::parse(f.text, nullptr, true, true); }
     catch (const json::parse_error & e) {
         const size_t at = std::min(e.byte ? e.byte - 1 : 0, f.text.size());

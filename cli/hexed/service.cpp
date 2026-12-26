@@ -180,7 +180,7 @@ bool Service::answer(Job & j, size_t slot) {
     hx_generate g = {}; g.slot = (uint32_t) slot; g.tokens = (uint32_t) j.prompt.size(); g.most = j.most; g.temp = j.sampling.temp; g.top_p = j.sampling.top_p; g.min_p = j.sampling.min_p; g.repeat_penalty = j.sampling.repeat_penalty;
     g.presence_penalty = j.sampling.presence_penalty; g.top_k = j.sampling.top_k; g.repeat_last_n = j.sampling.repeat_last_n; g.seed = j.sampling.seed;
     const uint64_t id = ++number; hx_done d = {}; d.why = HX_ERROR; std::vector<uint32_t> made; bool cancel = false, over = false, whole = false; std::string failure;
-    { const std::lock_guard<std::mutex> hold(lock); live.running = true; live.phase = "reading"; live.prompt = g.tokens; live.read = live.reused = live.made = 0; live.most = j.most; live.slot = slot; live.since = Clock::now(); requests++; slots[slot] = Slot(); }
+    { const std::lock_guard<std::mutex> hold(lock); live.running = true; live.phase = "reading"; live.prompt = g.tokens; live.read = live.reused = live.made = 0; live.most = j.most; live.load = -1; live.slot = slot; live.since = Clock::now(); requests++; slots[slot] = Slot(); }
     busy_from = time(nullptr); auto heard = Clock::now(); bool gone = hx_send(fd, HX_GENERATE, id, &g, sizeof g, j.prompt.data(), j.prompt.size() * 4) != 0;
     while (!gone && !over) {
         if (!cancel && (ending || !j.wanted())) { cancel = true; if (hx_send(fd, HX_CANCEL, id, nullptr, 0, nullptr, 0)) { gone = true; break; } }
@@ -190,6 +190,7 @@ bool Service::answer(Job & j, size_t slot) {
         std::vector<uint32_t> w((h.bytes + 3) / 4); if (h.bytes && hx_read(fd, w.data(), h.bytes)) { gone = true; break; }
         heard = Clock::now(); if (h.request != id) continue; // left over from an earlier request
         if (h.type == HX_READING && h.bytes == sizeof(hx_reading)) { hx_reading r; memcpy(&r, w.data(), sizeof r); const std::lock_guard<std::mutex> hold(lock); live.read = r.done; live.reused = r.reused; live.heard = Clock::now(); }
+        else if (h.type == HX_BUSY && h.bytes == sizeof(hx_busy)) { hx_busy b; memcpy(&b, w.data(), sizeof b); const std::lock_guard<std::mutex> hold(lock); if (b.span_us) live.load = std::min(1.0, (double) b.busy_us / b.span_us); }
         else if (h.type == HX_TOKENS && h.bytes % 4 == 0 && h.bytes) {
             { const std::lock_guard<std::mutex> hold(lock); if (!live.made) { live.phase = "answering"; live.first = Clock::now(); } live.made += (uint32_t) w.size(); }
             made.insert(made.end(), w.begin(), w.end());
@@ -263,6 +264,7 @@ json Service::status() const {
         // over all that was read so far, up to the last word from the engine: whole batches arrive at once, the last one alone would jump about
         if (live.read > live.reused) l["read_tokens_per_second"] = round1((live.read - live.reused) / std::max(1e-3, seconds(live.heard - live.since)));
         l["seconds"] = round1(seconds(t - live.since)); if (live.made > 1) l["tokens_per_second"] = round1((live.made - 1) / std::max(1e-3, seconds(t - live.first))); }
+    if (live.running && live.load >= 0) l["npu_load"] = (double) (int) (live.load * 1000 + 0.5) / 1000;
     if (now == LOADING && live.load_total) { l["loaded"] = live.loaded; l["load_total"] = live.load_total; }
     const auto speed = [&](double n, double ms) { return ms > 0 ? round1(n * 1000 / ms) : 0.0; };
     return { { "state", now == LOADING ? "loading" : now == READY ? "ready" : now == BROKEN ? "error" : "stopping" }, { "uptime_seconds", (long long) seconds(t - born) }, { "context", info.context }, { "live", l }, { "waiting", waiting.size() }, { "queue", opt.queue }, { "conversations", held },

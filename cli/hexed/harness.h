@@ -16,14 +16,13 @@ PiBolt find_pi_bolt();
 void check_pi_arguments(const std::vector<std::string> & args);
 
 struct PiSetup {
-    std::string folder, url, model;    // Pi's settings folder; the server's address with /v1; the model's name
+    std::string chats, folder, url, model;    // Pi's settings folder; the server's address with /v1; the model's name
     long long context = 0, predict = 0;
     bool levels = true;                // the model knows several efforts, not only on and off
     std::string effort;                // as set for the server, or empty
     int port = 0; std::string run_folder; // for the sandbox
 };
 // Writes models.json and the panel, and the compaction for this model into settings.json. Everything else there stays as it is.
-void write_pi_files(const PiSetup & s);
 
 class Harness {
   public:
@@ -39,7 +38,7 @@ class Harness {
   private:
     int run(std::vector<std::string> command);
     std::vector<std::string> shell; bool beside = false; // the Terminal tab; with a sidebar
-    PiBolt pi; PiSetup setup; std::string key; std::vector<std::string> args; std::map<std::string, std::string> env;
+    PiBolt pi; PiSetup setup; std::string key, copy; /* the settings folder as Pi sees it in the sandbox */ std::vector<std::string> args; std::map<std::string, std::string> env;
     std::string told; std::unique_ptr<WebFilter> filter; std::unique_ptr<Relay> server, web; int life = -1, life_client = -1;
     std::mutex lock; std::atomic<int> pid{ 0 }; bool ended = false;
 };

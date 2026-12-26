@@ -36,7 +36,10 @@ Tokens per second. Prompts are read in batches; the batch size is the number of 
 | 86,845 | 25.27 | 39.6 |
 
 Means of 6 to 10 passes each, runs `2026-12-25-a1-five-short` and `-five-long`. The same engine varies by about 1 % between passes.
-In a real answer, choosing the tokens and showing them comes on top: two short answers ran at 36 and 38 tokens per second.
+
+**A real chat is slower: about 37 tokens per second**, at 5,000 as at 26,000 tokens of context (`hexed here`, laptop on battery in a
+power-saving profile). These tables repeat the same text without choosing tokens by temperature. In a chat every token also needs new
+entries of the engram table from the SSD, and the processor has more to do. We are looking for the rest of the difference.
 
 ## How the speed developed
 

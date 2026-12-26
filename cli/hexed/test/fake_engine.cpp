@@ -37,7 +37,7 @@ int main(int c, char ** v) {
         for (uint32_t i = d.reused; i < g.tokens && !end; i += 512) { nap(s.value("read_ms", 0.0) * 0.512); const hx_reading y = { d.reused, std::min(i + 512, g.tokens), g.tokens, 0 }; hx_send(fd, HX_READING, id, &y, sizeof y, nullptr, 0); end = stop(); }
         d.read_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count(); t0 = Clock::now(); slot = p; std::string why;
         for (uint32_t t : out) { if (end) break; if (d.made >= g.most) { d.why = HX_LENGTH; break; } if ((int) d.made == s.value("die_after", -1)) abort(); if ((int) d.made == s.value("hang_after", -1)) for (;;) nap(1000); if ((int) d.made == s.value("fail_after", -1)) { d.why = HX_ERROR; why = "scripted failure at /secret/path"; break; }
-            nap(s.value("delay_ms", 0.0)); hx_send(fd, HX_TOKENS, id, &t, 4, nullptr, 0); slot.push_back(t); d.made++; end = stop(); }
+            nap(s.value("delay_ms", 0.0)); hx_send(fd, HX_TOKENS, id, &t, 4, nullptr, 0); { const hx_busy u = { 960000, 1000000 }; hx_send(fd, HX_BUSY, id, &u, sizeof u, nullptr, 0); } slot.push_back(t); d.made++; end = stop(); }
         if (end) d.why = HX_CANCELLED;
         d.answer_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count(); hx_send(fd, HX_DONE, id, &d, sizeof d, why.data(), why.size());
     }

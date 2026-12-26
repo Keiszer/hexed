@@ -95,7 +95,7 @@ encryption, written to run one request at a time for people you trust. To reach 
 
 - The log of server and engine, `~/.local/state/hexed/hexed.log`: times, token counts, speeds and faults, not the text of prompts or
   answers. The websites that the agent opens stand in it, too.
-- With `hexed here`, the coding agent keeps your conversations as files under `~/.local/share/hexed/pi`. Delete them
+- With `hexed here`, the coding agent keeps your conversations as files under `~/.local/share/hexed/pi/sessions`. Delete them
   if they hold private data.
 - The test program `quasar_gen` prints the answer to the terminal. `--show-prompt`, `--log`, `--scores` and the test
   variables in [internals.md](internals.md) can write your text or data derived from it to files.

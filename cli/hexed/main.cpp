@@ -107,7 +107,7 @@ static int run_config(const std::vector<std::string> & args) {
         for (size_t i = 0; i < rest.size(); i += 2) { const Setting * s = find_flag(rest[i]); const bool known = rest[i] == "--config" || (s && (s->name == std::string("model") || s->name == std::string("table"))); if (!known || i + 1 >= rest.size()) throw Refusal("config init takes -m FILE, --table FILE and --config FILE"); if (rest[i] == "--config") p = expand_home(rest[i + 1]); else { model.push_back(rest[i]); model.push_back(rest[i + 1]); } }
         Seed seed; for (Command k : { HERE, EVERYWHERE }) if (seed.model.empty()) { // the model named, or that of the last start
             const Config c = read_config(k, model); if (!c.has("model")) continue;
-            char r[PATH_MAX]; const std::string m = c.text("model"), t = c.text("table"); if (c.typed.contains("model")) (void) read_model_file(m); seed.model = realpath(m.c_str(), r) ? r : m; seed.engram = needs_table(m); seed.table = !t.empty() && realpath(t.c_str(), r) ? r : t; }
+            char r[PATH_MAX]; const std::string m = c.text("model"), t = c.text("table"); if (c.typed.contains("model")) (void) read_model_file(m); seed.model = realpath(m.c_str(), r) ? r : m; seed.engram = needs_table(m); seed.context = usual_context(m); seed.table = !t.empty() && realpath(t.c_str(), r) ? r : t; }
         if (!write_default_config(p, seed)) throw Refusal(printable(p) + " is there already; nothing was changed");
         printf("wrote %s\n", printable(p).c_str()); return OK;
     }

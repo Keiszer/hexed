@@ -71,7 +71,7 @@ class Service {
     std::thread worker, reporter; int fd = -1; time_t busy_from = 0; int pid = -1;
     std::vector<std::chrono::steady_clock::time_point> failures;
     // for status()
-    struct { bool running = false; std::string phase = "idle"; uint32_t prompt = 0, read = 0, reused = 0, made = 0, most = 0; size_t slot = 0; std::chrono::steady_clock::time_point since, first, heard; uint32_t loaded = 0, load_total = 0; } live;
+    struct { bool running = false; std::string phase = "idle"; uint32_t prompt = 0, read = 0, reused = 0, made = 0, most = 0; double load = -1; size_t slot = 0; std::chrono::steady_clock::time_point since, first, heard; uint32_t loaded = 0, load_total = 0; } live;
     uint64_t requests = 0, cancelled = 0, failed = 0, prompt_tokens = 0, reused_tokens = 0, answer_tokens = 0; double read_ms = 0, answer_ms = 0; hx_done last = {};
     std::chrono::steady_clock::time_point born = std::chrono::steady_clock::now(); uint64_t number = 0; int restarts = 0;
 
