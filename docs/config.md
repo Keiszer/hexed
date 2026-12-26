@@ -30,8 +30,7 @@ For flags that work today, range and default are what the code does now. A plann
     "ctx-size": 32768,
     "predict": 8192,
     "ubatch-size": 4096,
-    "temp": 0.6,
-    "top-p": 0.95,
+    // "temp": 1.0, "top-p": 0.95, "top-k": 20,   // only to override the model's own values
     "reasoning-effort": "high",
     "compact": false,
     "sessions": 0,        // 0: as few as fit
@@ -104,9 +103,17 @@ A flag given twice is an error.
 | Flag | Config key | Value | Default | What it does | State |
 |---|---|---|---|---|---|
 | `-n`, `--predict` (`--n-predict`) | `predict` | today 1 to 1,048,576 (Qwen3: to 1,024) | 256; planned 8,192 | most tokens in one answer | today (`--gen-tokens`) |
-| `--temp` | `temp` | 0, or 0.01 to 100 | 0 (always the likeliest token); planned 0.6 | randomness | today |
-| `--top-p` | `top-p` | above 0 to 1 | 1; planned 0.95 | sample only from the likeliest tokens holding this share; today refused unless `--temp` is above 0 | today |
+| `--temp` | `temp` | 0, or 0.01 to 100 | today 0 (always the likeliest token); planned: the model's own | randomness | today |
+| `--top-p` | `top-p` | above 0 to 1 | today 1; planned: the model's own | sample only from the likeliest tokens holding this share; today refused unless `--temp` is above 0 | today |
+| `--top-k` | `top-k` | 0 (off) or more | planned: the model's own, else 20 | sample only from this many of the likeliest tokens | planned |
+| `--min-p` | `min-p` | 0 (off) to 1 | planned: the model's own, else 0 | drop tokens less likely than this share of the likeliest one | planned |
+| `--repeat-penalty`, `--repeat-last-n` | same names | numbers | planned: the model's own, else off | makes repetitions less likely, looking back this many tokens | planned |
 | `-s`, `--seed` | `seed` | whole number | random, printed | repeatable sampling | today (`--seed`) |
+
+**Where the sampling values are to come from (planned),** first one found, for each value by itself: the request; a flag;
+the config file; the GGUF (`general.sampling.*`, the same keys that llama.cpp reads); a `generation_config.json` beside
+it; what the maker recommends for this kind of model; and at last temperature 0.6, top-p 0.95, top-k 20. Quasar's GGUF,
+for example, holds temperature 1.0, top-p 0.95, top-k 20. Today the internal programs ignore these keys.
 
 ### Chat and reasoning
 
