@@ -1,3 +1,4 @@
+#include "../gguf_part.h"
 #include "model_file.h"
 extern "C" {
 #include "../model_info.h"
@@ -70,7 +71,9 @@ void take(std::map<std::string, Value> & into, const char * name, double d, cons
 
 } // namespace
 
-ModelFile read_model_file(const std::string & path) {
+std::string first_part(const std::string & path) { char b[4096]; return gguf_first_part(path.c_str(), b, sizeof b); }
+ModelFile read_model_file(const std::string & named) {
+    const std::string path = first_part(named);
     Reader r{ { fopen(path.c_str(), "rbe"), fclose }, 0, path };
     if (!r.f) throw Refusal("cannot open the model " + printable(path) + ": " + strerror(errno));
     if (fseeko(r.f.get(), 0, SEEK_END)) throw Refusal(printable(path) + " is not a regular file");
@@ -103,6 +106,7 @@ ModelFile read_model_file(const std::string & path) {
 
 bool needs_table(const std::string & model) {
     static model_info m; char err[4400]; if (model.empty() || mi_read(model.c_str(), &m, err, sizeof err)) return false;
+    if (m.table) return false; // it is in the model's own files
     for (uint32_t i = 0; i < m.layers && i < 256; i++) if (m.part[i] & MI_ENGRAM) return true;
     return false;
 }

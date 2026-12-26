@@ -16,17 +16,17 @@
 #include "ggml-impl.h"
 #include "sc3_fmt_pack.h"
 #include "sc3_quasar_load.h"
+#include "sc3_gguf_set.h"
 #define CHUNK 1024u /* rows per job of a large matrix, a multiple of 32 */
 #define MAX_T 64
-static struct { sc3_gguf_t g; uint8_t *map; int fd; double s, in; } Q = { .fd = -1 };
+static struct { struct sc3_gset set; sc3_gguf_t g; uint8_t *map; double s, in; } Q; /* g and map: those of set */
 struct job { const sc3_tensor_t *t; place p; const uint8_t *src; uint8_t *dst; };
 static struct { struct job *j; uint32_t n; atomic_uint next; _Atomic(const sc3_tensor_t *) bad; } W;
 static int no(char *err, size_t cap, const char *n, const char *why) { snprintf(err, cap, "%s: %s", n, why); return -1; }
 int sc3_ql_open(const char *gguf, int compact, char *err, size_t cap) {
     char e[400]; sc3_ql_close(); g_compact = compact; g_nf16b = g_nf32 = 0;
-    if (sc3_parse_gguf_q1b(gguf, &Q.g, e, sizeof e)) return no(err, cap, gguf, e);
-    Q.fd = open(gguf, O_RDONLY | O_CLOEXEC); if (Q.fd < 0) return no(err, cap, gguf, "cannot open");
-    Q.map = mmap(NULL, Q.g.file_size, PROT_READ, MAP_PRIVATE, Q.fd, 0); if (Q.map == MAP_FAILED) { Q.map = NULL; return no(err, cap, gguf, "cannot map"); }
+    if (sc3_gset_open(&Q.set, gguf, 1, e, sizeof e)) { snprintf(err, cap, "%s", e); return -1; }
+    Q.g = Q.set.g; Q.map = Q.set.map;
     for (uint64_t i = 0; i < Q.g.n_tensors; i++) { const sc3_tensor_t *t = Q.g.tensors + i; const size_t l = strlen(t->name);
         if (l >= sizeof ((struct sc3_ql_ent *)0)->name) return no(err, cap, t->name, "name too long");
         if (t->file_offset > Q.g.file_size || t->nbytes > Q.g.file_size - t->file_offset) return no(err, cap, t->name, "the file is cut short");
@@ -46,7 +46,7 @@ static void *worker(void *u) {
     (void)u; for (uint32_t i; (i = atomic_fetch_add(&W.next, 1)) < W.n && !atomic_load(&W.bad);) { struct job *j = W.j + i; if (bad_scale(j->t->type_id, j->src, j->p.native) || pack_slice(&j->p, j->src, j->dst)) atomic_store(&W.bad, j->t); }
     return NULL;
 }
-static void drop(uint64_t lo, uint64_t hi) { lo = (lo + 4095u) & ~4095ull; hi &= ~4095ull; if (hi > lo) { madvise(Q.map + lo, hi - lo, MADV_DONTNEED); posix_fadvise(Q.fd, (off_t)lo, (off_t)(hi - lo), POSIX_FADV_DONTNEED); } }
+static void drop(uint64_t lo, uint64_t hi) { lo = (lo + 4095u) & ~4095ull; hi &= ~4095ull; if (hi > lo) { uint64_t at; const int fd = sc3_gset_where(&Q.set, lo, &at); madvise(Q.map + lo, hi - lo, MADV_DONTNEED); posix_fadvise(fd, (off_t)at, (off_t)(hi - lo), POSIX_FADV_DONTNEED); } }
 int sc3_ql_fill(int n, const char *const *name, uint8_t *const *dst, int nt, char *err, size_t cap) {
     struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a); uint32_t room = 0; if (!Q.map) return no(err, cap, "loader", "no model is open");
     const sc3_tensor_t **t = calloc((size_t)n + 1u, sizeof *t); if (!t) return no(err, cap, "loader", "out of memory");
@@ -62,4 +62,4 @@ int sc3_ql_fill(int n, const char *const *name, uint8_t *const *dst, int nt, cha
     const sc3_tensor_t *x = atomic_load(&W.bad); return x ? no(err, cap, x->name, "a weight scale the kernel cannot hold (Inf, NaN or out of range)") : 0;
 }
 void sc3_ql_times(double *s, double *in) { *s = Q.s; *in = Q.in; }
-void sc3_ql_close(void) { if (Q.map) munmap(Q.map, Q.g.file_size); if (Q.fd >= 0) close(Q.fd); if (Q.g.tensors) sc3_free_gguf(&Q.g); memset(&Q, 0, sizeof Q); Q.fd = -1; }
+void sc3_ql_close(void) { sc3_gset_close(&Q.set); memset(&Q, 0, sizeof Q); }

@@ -30,6 +30,7 @@ static unsigned g_ctx = CTX_DEFAULT;
 #include <sys/wait.h>
 #include "sc3_repack.h"
 #include "sc3_ple_host.h"
+#include "sc3_gguf_set.h"
 #include "sc3_quasar_load.h"
 #include "ssd_awake.h"
 #include "he_wait.h"
@@ -454,6 +455,7 @@ int main(int argc, char **argv) {
     if (mfile && sys) return refuse("--system does not go with --messages: put it in the list");
     if (!have_power && sc3_power_pick(NULL)) return refuse(SC3_POWER_ENV " takes one of " SC3_POWER_HELP);
     if (!model) return refuse("--model is required");
+    { static char first[PATH_MAX]; model = gguf_first_part(model, first, sizeof first); } /* whichever part of a split model is named */
 #ifdef HEXED_ENGINE
     if (!table && !(table = hx_table(model))) return 2;
 #endif
@@ -484,15 +486,15 @@ int main(int argc, char **argv) {
     if (sc3_ple_open(&ple, table, model, err)) return refuse("--table: %s", err);
     for (uint32_t i = 0; i < g_nids; i++) if (g_ids[i] == ple.k.image && ple.k.image != ple.k.eos) return refuse("the prompt holds an image marker; this engine takes text only");
     { static struct model_info mi; if (mi_read(model, &mi, err, sizeof err)) return refuse("--model: %s", err); if (!mi.experts_used) return refuse("--model: it does not say how many experts a token uses"); moe_used = mi.experts_used; if (mi.ctx && g_ctx > ((mi.ctx + 15u) & ~15u)) return refuse("--context: this model holds at most %u tokens", mi.ctx); }
-    static sc3_gguf_t g; emb_fd = open(model, O_RDONLY | O_CLOEXEC); if (emb_fd < 0 || sc3_parse_gguf_q1b(model, &g, err, sizeof err)) return refuse("--model: %s", err[0] ? err : "cannot read it");
+    static struct sc3_gset gs; if (sc3_gset_open(&gs, model, 0, err, sizeof err)) return refuse("--model: %s", err); const sc3_gguf_t g = gs.g;
     const sc3_tensor_t *te = NULL; for (uint64_t i = 0; i < g.n_tensors; i++) if (!strcmp(g.tensors[i].name, "token_embd.weight")) te = g.tensors + i;
     if (!te || te->ndims != 2 || te->dims[0] != 2048 || te->dims[1] != nv) return refuse("--model: unexpected embedding table");
-    emb_row = ggml_row_size((enum ggml_type)te->type_id, 2048); emb_at = te->file_offset; emb_conv = ggml_get_type_traits((enum ggml_type)te->type_id)->to_float; if (!emb_conv || emb_row > 8192) return refuse("--model: unsupported embedding format");
+    emb_row = ggml_row_size((enum ggml_type)te->type_id, 2048); emb_fd = sc3_gset_where(&gs, te->file_offset, &emb_at); emb_conv = ggml_get_type_traits((enum ggml_type)te->type_id)->to_float; if (!emb_conv || emb_row > 8192) return refuse("--model: unsupported embedding format");
     if (hs_open()) return refuse("out of memory");
     if (save || load || serve) {
         if (strcmp(g.tensors[0].name, "") == 0 || N_LAYER > HS_LAYERS) return refuse("--model: no layers");
         hs_n_layer = N_LAYER; for (int l = 0; l < N_LAYER; l++) { char q[2][40]; snprintf(q[0], sizeof q[0], "blk.%d.attn_q.weight", l); snprintf(q[1], sizeof q[1], "blk.%d.ple_key.weight", l); hs_kind[l] = HS_GDN; for (uint64_t i = 0; i < g.n_tensors; i++) { if (!strcmp(g.tensors[i].name, q[0])) hs_kind[l] = HS_ATTENTION; if (!strcmp(g.tensors[i].name, q[1])) hs_kind[HS_LAYERS] = HS_ENGRAM; } }
-        if (!serve && hs_keys(model, table, lib, compact)) return refuse("--save-state, --load-state: cannot read the model, the table or the engine");
+        if (!serve && hs_keys(&gs, ple.fd, lib, compact)) return refuse("--save-state, --load-state: cannot read the model, the table or the engine");
         if (load && !(pre.at = hs_check(load, g_ids, g_nids))) return 2;
     }
     if (batch_pick(scores || profile, serve ? g_ctx : g_nids - pre.at)) return 2;

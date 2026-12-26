@@ -7,5 +7,6 @@ Earlier history is not published.
 - The `hexed` command: `here`, `everywhere`, `describe`, `download`, `quantize`, `monitor`, `status`, `stop`, `config`. `tune` is not finished.
 - A server with the OpenAI API and tool calls; Pi-Bolt in a sandbox, with a monitor beside it.
 - Prompts are read in batches, 4,096 tokens by default; conversations can be kept and gone back to.
+- Models split into several files load, with the engram table in any of them or in a file of its own.
 - The fast options for single tokens are on by default for Quasar.
 - Repaired: some loops could crash the NPU, depending on where they lay in memory.

@@ -9,9 +9,11 @@
 #define SC3_PLE_EMB   2048
 struct sc3_ple_keys { uint64_t mult[3]; uint64_t off[SC3_PLE_HEADS], mod[SC3_PLE_HEADS]; uint32_t eos, image; };
 struct sc3_ple_table { struct sc3_ple_keys k; int fd; uint32_t type; uint64_t data, n_rows, row_bytes; };
-/* Hash constants of any Qwen4 GGUF, to pair a model with its table. 0, or -1 with a message. */
+/* Hash constants of any Qwen4 GGUF or of its split set, to pair a model with its table. 0, or -1 with a message. */
 int sc3_ple_read_keys(const char *gguf, struct sc3_ple_keys *k, char err[200]);
-/* model may be NULL; otherwise its constants must equal the table's. */
+/* Finds the table in this file or, if the file is a part of a split set (NAME-00001-of-00002.gguf), in another part. Its settings come from its own file or,
+ * if that has none, from the other parts of its set. model may be NULL; otherwise its settings, found the same way, must equal the table's.
+ * 0; -1 there is no table; -2 there is one, but it cannot be used. */
 int sc3_ple_open(struct sc3_ple_table *t, const char *table_gguf, const char *model_gguf, char err[200]);
 void sc3_ple_close(struct sc3_ple_table *t);
 /* win = {this token, the one before, the one before that}; -1 = none. Image positions pass k.image. 0, or -1 for a bad token. */

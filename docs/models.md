@@ -12,7 +12,7 @@ A file of another layout is refused with the reason, wherever it comes from.
 | Width, vocabulary | 2,048, 248,320 | 2,048, 151,936 |
 | Tested file | IQ3_S, 16.6 GB ([where to get it](#where-to-get-quasar)), plus a BF16 engram table of 41 GB | Q4_0 |
 | Weight formats in that file | Q8_0, Q3_K, IQ3_S, Q6_K, Q5_K, IQ3_XXS, IQ4_XS, Q4_K, IQ4_NL, BF16, F16, F32 | Q4_0, Q4_1, Q6_K, F32 |
-| Files | weights in one file; only the engram table may be apart | one file |
+| Files | one, or split into parts; the engram table may be in any of them or in a file of its own | one, or split into parts |
 | Context | 32,768 by default; up to 87,095 tokens tested; the model itself allows 1,048,576 | 1,024, prompt and answer together |
 | Free memory | about 19 GB at 16,384 tokens, 22 GB at 96,000 | not measured |
 | Speed and accuracy | [benchmarks.md](benchmarks.md) | [benchmarks.md](benchmarks.md#qwen3-17b) |
@@ -60,7 +60,9 @@ Limits:
 
 - NVFP4 and F8_E4M3 need their `.scale` tensors, which are not supported for Qwen4 models.
 - Expert weights in BF16 or F32 are refused.
-- Weights spread over several files are refused (the engram table is the exception). Split Qwen3 files are refused.
+- A model split into several files (`NAME-00001-of-00003.gguf`) loads whichever part you name. All parts have to lie in one folder under their
+  original names; a missing, damaged or foreign part is refused and named. Tested with split copies of the two models on the processor, not yet
+  with a complete split model on the NPU.
 - Reading prompts in batches needs tensor widths that are multiples of 256; otherwise prompts go one token at a time.
 
 ## The attention cache
@@ -87,7 +89,8 @@ Sizes and licences as shown on the pages in December 2026; check them yourself.
 
 The model works with an engram table in any quantisation, so parts can be combined freely. The engine reads BF16 and
 IQ4_NL tables. Our tests used part 1 with a BF16 table; reading an IQ4_NL table such as part 2 has not been tried yet.
-Give the table with `--table`; the program checks that it belongs to the model.
+A table in the model's own files is found by itself, and so is one that fits in the same folder; otherwise give it with `--table`. The program
+checks that it belongs to the model.
 
 ## What comes next
 

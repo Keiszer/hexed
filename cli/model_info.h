@@ -17,6 +17,8 @@ struct model_info {
     char odd_name[96];
     int run;                     /* MI_QWEN3, MI_QWEN4 or MI_NONE */
     char why[400];               /* MI_NONE: what is missing */
+    char gone[128];              /* the first part of a split model that is not there */
+    uint64_t table;              /* bytes of the engram table, if it is in these files */
 };
 int  mi_read(const char *gguf, struct model_info *m, char *err, size_t cap); /* 0; -1: not a readable GGUF */
 void mi_print(const struct model_info *m, void *file);

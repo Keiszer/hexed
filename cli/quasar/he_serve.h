@@ -31,12 +31,14 @@ static void hx_load_end(void) { if (atomic_exchange(&hx.loading, 0) == 1) pthrea
 /* the engram table beside the model: in the model file itself, or the only fitting file of its folder */
 static const char *hx_table(const char *model) {
     static char found[PATH_MAX]; char dir[PATH_MAX], p[PATH_MAX], err[300]; struct sc3_ple_table t; int n = 0;
-    if (!sc3_ple_open(&t, model, model, err)) { sc3_ple_close(&t); return model; }
+    const int own = sc3_ple_open(&t, model, model, err); if (!own) { sc3_ple_close(&t); return model; } /* in the model's file or another part of its set: that one counts */
+    if (own == -2) { refuse("the engram table of this model cannot be used: %s", err); return NULL; }
+    struct stat had = {0}, st;
     if (snprintf(dir, sizeof dir, "%s", model) >= (int)sizeof dir) return NULL;
     char *cut = strrchr(dir, '/'); if (cut) cut[cut == dir] = 0; else strcpy(dir, ".");
     DIR *d = opendir(dir); if (!d) return NULL;
     for (struct dirent *e; (e = readdir(d));) { const size_t k = strlen(e->d_name); if (k < 6 || strcasecmp(e->d_name + k - 5, ".gguf") || snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p) continue;
-        if (!sc3_ple_open(&t, p, model, err)) { sc3_ple_close(&t); if (n++) { closedir(d); refuse("this model needs an engram table, and more than one in its folder fits: %s and %s. Name one with --table", found, p); return NULL; } strcpy(found, p); } }
+        if (!sc3_ple_open(&t, p, model, err)) { const int known = !fstat(t.fd, &st) && n && st.st_dev == had.st_dev && st.st_ino == had.st_ino; sc3_ple_close(&t); if (known) continue; /* the same table by another name or part */ had = st; if (n++) { closedir(d); refuse("this model needs an engram table, and more than one in its folder fits: %s and %s. Name one with --table", found, p); return NULL; } strcpy(found, p); } }
     closedir(d); if (!n) refuse("this model needs an engram table, and there is none in its folder (%s). Name one with --table", dir);
     return n ? found : NULL;
 }

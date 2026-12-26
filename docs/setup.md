@@ -106,7 +106,7 @@ Look at the model first, if you like; this does not use the NPU:
 hexed describe MODEL.gguf
 ```
 
-`MODEL.gguf` stands for the path of your model; of a model in several parts, name the first.
+`MODEL.gguf` stands for the path of your model; of a model in several parts, name any of them.
 
 **Chat and coding agent**, in the folder of a project. Not in your home folder, and not in a folder that contains hexed itself:
 

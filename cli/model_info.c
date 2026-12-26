@@ -49,12 +49,12 @@ static void decide(struct model_info *m) {
     if (all == q3 && any == q3) { /* plain attention and dense feed-forward */
         want(m, "layers:", m->layers, 28); want(m, "width:", m->dim, 2048); want(m, "attention heads:", m->heads, 16); want(m, "key/value heads:", m->kv_heads, 8); want(m, "head size:", m->key_len, 128);
         want(m, "feed-forward width:", m->ffn, 6144); want(m, "vocabulary:", m->vocab, 151936); if (m->eps_bits != 0x358637bdu) add(m->why, sizeof m->why, "another normalization epsilon"); if (m->theta != 1e6) add(m->why, sizeof m->why, "rope base %g, the engine has only 1e+06", m->theta);
-        if (m->split > 1) add(m->why, sizeof m->why, "it is split into %u files", m->split); if (strcmp(m->arch, "qwen3")) add(m->why, sizeof m->why, "architecture %s: the tensors match Qwen3, but its rules may differ", m->arch);
+        if (m->tensors < m->tensors_all) add(m->why, sizeof m->why, "a part of the model is missing: %s", m->gone[0] ? m->gone : "the names of its files do not show which"); if (strcmp(m->arch, "qwen3")) add(m->why, sizeof m->why, "architecture %s: the tensors match Qwen3, but its rules may differ", m->arch);
         if (!m->why[0]) m->run = MI_QWEN3;
     } else if ((all & q4) == q4 && mixed && !(any & (MI_FFN | MI_MIXER)) && (any & (MI_GDN | MI_ATTN)) == (MI_GDN | MI_ATTN)) { /* GDN and attention layers, experts, hyper-connections */
         want(m, "layers:", m->layers, 40); want(m, "width:", m->dim, 2048); want(m, "attention heads:", m->heads, 16); want(m, "key/value heads:", m->kv_heads, 2); want(m, "head size:", m->key_len, 256); want(m, "experts:", m->experts, 256); want(m, "experts per token:", m->experts_used, 8);
         want(m, "expert width:", m->moe_ffn, 512); want(m, "shared expert width:", m->shexp_ffn, 512); want(m, "residual streams:", m->hc, 4); want(m, "vocabulary:", m->vocab, 248320); if (m->theta != 1e7) add(m->why, sizeof m->why, "rope base %g, the engine has only 1e+07", m->theta);
-        if (m->here + 1 < m->tensors_all) add(m->why, sizeof m->why, "its weights are spread over several files, and the loader reads one (only the engram table may be apart)");
+        if (m->tensors + 1 < m->tensors_all) add(m->why, sizeof m->why, "a part of the model is missing: %s (only the engram table may lie elsewhere)", m->gone[0] ? m->gone : "the names of its files do not show which");
         if (strcmp(m->arch, "qwen4exp")) add(m->why, sizeof m->why, "architecture %s: the tensors match Qwen4, but its rules may differ", m->arch);
         if (!m->why[0]) m->run = MI_QWEN4;
     } else {
@@ -77,7 +77,8 @@ static int read_one(const char *gguf, struct model_info *m, char *err, size_t ca
             if (!strcmp(q, "rope.freq_base")) m->theta = d; if (!strcmp(q, "attention.layer_norm_rms_epsilon")) { const float f = (float)d; memcpy(&m->eps_bits, &f, 4); } } }
     if (!why[0] && !r.bad && (blocks > 256 || m->extra > blocks)) snprintf(why, sizeof why, "%u layers", blocks);
     m->layers = blocks - m->extra; uint8_t bad[256] = {0};
-    if (!why[0]) for (uint64_t i = 0; i < nt && !r.bad; i++) { str(&r, k, sizeof k); const uint32_t nd = u32(&r); uint64_t dim[4] = {1, 1, 1, 1}; if (nd > 4) { r.bad = 1; break; } for (uint32_t j = 0; j < nd; j++) dim[j] = u64(&r); (void)u32(&r); (void)u64(&r);
+    if (!why[0]) for (uint64_t i = 0; i < nt && !r.bad; i++) { str(&r, k, sizeof k); const uint32_t nd = u32(&r); uint64_t dim[4] = {1, 1, 1, 1}; if (nd > 4) { r.bad = 1; break; } for (uint32_t j = 0; j < nd; j++) dim[j] = u64(&r); const uint32_t ty = u32(&r); (void)u64(&r);
+        if (!strcmp(k, "per_layer_token_embd.weight") && nd == 2 && dim[0] < 65536 && dim[1] < 1ull << 40) m->table = dim[0] * dim[1] / 32u * (ty == 20 ? 18u : ty == 30 || ty == 1 ? 64u : 0u);
         unsigned L; int at = 0; if (sscanf(k, "blk.%u.%n", &L, &at) == 1 && at) { if (!blocks && m->split > 1 && L < 256) { m->part[L] |= (uint16_t)part_of(k + at); continue; } if (L >= blocks) { snprintf(why, sizeof why, "a tensor of layer %u, but it says %u layers", L, blocks); break; } if (L >= m->layers) continue; const int p = part_of(k + at); m->part[L] |= (uint16_t)p; if (!p && !bad[L]) { bad[L] = 1; if (!m->odd++) snprintf(m->odd_name, sizeof m->odd_name, "%.*s", (int)sizeof m->odd_name - 1, k); } }
         else if (!strcmp(k, "token_embd.weight")) m->vocab = (uint32_t)dim[1]; }
     m->weights = r.size; fclose(r.f); if (!why[0] && r.bad) snprintf(why, sizeof why, "it is cut short or damaged"); if (why[0]) { snprintf(err, cap, "%s: %s", gguf, why); return -1; }
@@ -86,14 +87,14 @@ static int read_one(const char *gguf, struct model_info *m, char *err, size_t ca
 /* Reads the file, and with "-00001-of-00007" in its name the other parts lying next to it. A missing part shows as missing tensors. */
 int mi_read(const char *gguf, struct model_info *m, char *err, size_t cap) {
     if (read_one(gguf, m, err, cap)) return -1;
-    m->here = m->tensors; const size_t n = strlen(gguf); unsigned a, of; int at = 0; const char *t = n > 20 ? gguf + n - 20 : "";
+    char gone[128] = ""; uint64_t table = m->table; m->here = m->tensors; const size_t n = strlen(gguf); unsigned a, of; int at = 0; const char *t = n > 20 ? gguf + n - 20 : "";
     if (m->split > 1 && m->split < 1000 && sscanf(t, "-%5u-of-%5u.gguf%n", &a, &of, &at) == 2 && at == 20 && of == m->split && n < 4000) {
         for (unsigned k = 1; k <= of; k++) { char q[4096]; struct model_info o; if (k == a) continue; snprintf(q, sizeof q, "%.*s-%05u-of-%05u.gguf", (int)(n - 20), gguf, k, of);
-            FILE *f = fopen(q, "rb"); if (!f) continue; fclose(f); if (read_one(q, &o, err, cap)) return -1;
-            if (o.split != m->split) { snprintf(err, cap, "%s: it belongs to another model", q); return -1; }
-            m->tensors += o.tensors; m->weights += o.weights; if (!m->arch[0]) { const uint32_t he = m->here, tn = m->tensors, sp = m->split, ta = m->tensors_all, vo = m->vocab; const uint64_t w = m->weights; uint16_t pt[256]; memcpy(pt, m->part, sizeof pt); const int od = m->odd; char on[96]; memcpy(on, m->odd_name, 96); *m = o; m->here = he; m->tensors = tn; m->split = sp; m->tensors_all = ta; m->weights = w; if (vo) m->vocab = vo; for (int i = 0; i < 256; i++) m->part[i] |= pt[i]; m->odd += od; if (od) memcpy(m->odd_name, on, 96); }
+            FILE *f = fopen(q, "rb"); if (!f) { if (!gone[0]) { const char *b = strrchr(q, '/'); snprintf(gone, sizeof gone, "%.120s", b ? b + 1 : q); } continue; } fclose(f); if (read_one(q, &o, err, cap)) return -1;
+            if (o.split != m->split || o.tensors_all != m->tensors_all) { snprintf(err, cap, "%s: it belongs to another model", q); return -1; }
+            table += o.table; m->tensors += o.tensors; m->weights += o.weights; if (!m->arch[0]) { const uint32_t he = m->here, tn = m->tensors, sp = m->split, ta = m->tensors_all, vo = m->vocab; const uint64_t w = m->weights; uint16_t pt[256]; memcpy(pt, m->part, sizeof pt); const int od = m->odd; char on[96]; memcpy(on, m->odd_name, 96); *m = o; m->here = he; m->tensors = tn; m->split = sp; m->tensors_all = ta; m->weights = w; if (vo) m->vocab = vo; for (int i = 0; i < 256; i++) m->part[i] |= pt[i]; m->odd += od; if (od) memcpy(m->odd_name, on, 96); }
             else { if (o.vocab) m->vocab = o.vocab; for (int i = 0; i < 256; i++) m->part[i] |= o.part[i]; if (o.odd && !m->odd) memcpy(m->odd_name, o.odd_name, sizeof o.odd_name); m->odd += o.odd; } } }
-    decide(m); return 0;
+    m->table = table; memcpy(m->gone, gone, sizeof gone); decide(m); return 0;
 }
 void mi_print(const struct model_info *m, void *file) {
     FILE *f = file; int n[9] = {0}; for (uint32_t i = 0; i < m->layers; i++) for (int b = 0; b < 9; b++) n[b] += m->part[i] >> b & 1;
@@ -101,7 +102,7 @@ void mi_print(const struct model_info *m, void *file) {
     fprintf(f, "shape      %u layers, width %u, vocabulary %u\n", m->layers, m->dim, m->vocab); if (m->extra) fprintf(f, "not used   %u draft layer%s\n", m->extra, m->extra > 1 ? "s" : "");
     if (n[1]) fprintf(f, "attention  %d layers, %u heads, %u for keys and values%s\n", n[1], m->heads, m->kv_heads, n[6] ? "; sparse in long contexts" : ""); if (n[0]) fprintf(f, "GDN        %d layers\n", n[0]);
     if (n[3]) fprintf(f, "dense      %d layers, width %u\n", n[3], m->ffn); if (n[2]) fprintf(f, "experts    %d layers, %u experts, %u per token\n", n[2], m->experts, m->experts_used);
-    if (n[4]) fprintf(f, "hyper-connections  %d layers, %u streams\n", n[4], m->hc); if (n[5]) fprintf(f, "engram     %d layer%s, needs its table file\n", n[5], n[5] > 1 ? "s" : "");
+    if (n[4]) fprintf(f, "hyper-connections  %d layers, %u streams\n", n[4], m->hc); if (n[5]) { fprintf(f, "engram     %d layer%s, ", n[5], n[5] > 1 ? "s" : ""); if (m->table) fprintf(f, "with its table (%.1f of the %.1f GB)\n", (double)m->table / 1e9, (double)m->weights / 1e9); else fputs("needs its table file\n", f); }
     if (m->run) fprintf(f, "runs with  the %s layer sequence%s\n", m->run == MI_QWEN3 ? "Qwen3" : "Qwen4", m->run == MI_QWEN3 ? ", 8-bit cache corrected for Qwen3-1.7B" : ", plain 8-bit cache, extended memory"); else fprintf(f, "cannot run: %s\n", m->why);
 }
 #ifdef MI_MAIN

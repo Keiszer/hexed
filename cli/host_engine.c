@@ -5,12 +5,14 @@ static void he_exit(int rc) __attribute__((noreturn));
 #define SC3_HOST_ENGINE 1
 #define main sc3_probe_main
 #define _exit he_exit
+#include "gguf_part.h"
 #include "sc3_session_main.c"
 #ifndef SC3_HOST_ENGINE_HOOKS
 #error "sc3_session_main.c lacks the text-interface hooks (lost in a merge?): the program would generate but show nothing"
 #endif
 #undef main
 #undef _exit
+#include <limits.h>
 #include <pthread.h>
 #include <arm_neon.h>
 #include <stdarg.h>
@@ -161,6 +163,7 @@ int main(int argc, char **argv) {
     if ((prompt != NULL) + (file != NULL) + (csv != NULL) != 1) return refuse("give exactly one of --prompt, --prompt-file and --prompt-ids (see --help)");
     if (!have_power && sc3_power_pick(NULL)) return refuse(SC3_POWER_ENV " takes one of " SC3_POWER_HELP);
     if (!gguf) return refuse("--gguf is required");
+    { static char first[PATH_MAX]; gguf = gguf_first_part(gguf, first, sizeof first); } /* whichever part of a split model is named */
 #ifdef SC3_ALL_FORMATS
     if (!blobs) blobs = ""; /* the weights come from the GGUF */
 #endif

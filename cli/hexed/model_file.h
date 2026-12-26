@@ -19,6 +19,7 @@ ModelFile read_model_file(const std::string & path);
 // A flag or a "models" entry that does not fit is refused; a value meant for all models is adapted, with a note.
 // family: MI_QWEN3 or MI_QWEN4 of model_info.h; anything else changes nothing.
 // Whether the model has layers that need an engram table. false also for a file that cannot be read.
+std::string first_part(const std::string & path); // of a split model, whichever part is named: the first holds the settings
 bool needs_table(const std::string & model);
 long long usual_context(const std::string & model); // what a new config file says; 0: unknown
 

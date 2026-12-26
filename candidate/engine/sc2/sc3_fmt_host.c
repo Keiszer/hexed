@@ -15,10 +15,11 @@
 #include "ggml-impl.h"
 #include "sc3_fmt_pack.h"
 #include "sc3_fmt_host.h"
+#include "sc3_gguf_set.h"
 #define HDR_BYTES 131072u
 #define SCALED(m) ((m) == 685 || (m) == 719) /* SC3_QK_ROW_SCALED */
 #define CHUNK 1024u /* rows per packing step, a multiple of 32 */
-static struct { sc3_gguf_t g; const uint8_t *map; const sc3_tensor_t *t[SC3_N_DESC], *nt[SC3_N_LAYER][4], *outn, *emb, *sc[SC3_N_DESC]; place p[SC3_N_DESC]; struct sc3_desc d[SC3_N_DESC]; uint32_t noff[SC3_N_LAYER][4], outoff; uint64_t bytes; } F;
+static struct { struct sc3_gset set; sc3_gguf_t g; const uint8_t *map; /* g and map: those of set */ const sc3_tensor_t *t[SC3_N_DESC], *nt[SC3_N_LAYER][4], *outn, *emb, *sc[SC3_N_DESC]; place p[SC3_N_DESC]; struct sc3_desc d[SC3_N_DESC]; uint32_t noff[SC3_N_LAYER][4], outoff; uint64_t bytes; } F;
 static const char *const kind[SC3_DK_NKIND] = { "attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up", "ffn_down" }, *const norm[4] = { "attn_norm", "ffn_norm", "attn_q_norm", "attn_k_norm" };
 static const uint32_t want_r[SC3_DK_NKIND] = { SC3_N_HEAD * SC3_HEAD_DIM, SC3_N_KV_HEAD * SC3_HEAD_DIM, SC3_N_KV_HEAD * SC3_HEAD_DIM, SC3_D_MODEL, SC3_FFN_DIM, SC3_FFN_DIM, SC3_D_MODEL };
 static const sc3_tensor_t *find(const char *n) { for (uint64_t i = 0; i < F.g.n_tensors; i++) if (!strcmp(F.g.tensors[i].name, n)) return F.g.tensors + i; return NULL; }
@@ -26,10 +27,8 @@ static int no(const char *n, const char *why) { printf("SC3FMT_REFUSE %s: %s\n",
 static uint32_t take(uint64_t n) { const uint64_t o = F.bytes; F.bytes = (F.bytes + n + 127u) & ~127ull; return (uint32_t)o; }
 int sc3_fmt_open(const char *gguf, int compact) {
     char e[400], n[96]; int nsc = 0; memset(&F, 0, sizeof F); g_compact = compact; F.bytes = HDR_BYTES;
-    if (sc3_parse_gguf_q1b(gguf, &F.g, e, sizeof e)) return no(gguf, e);
-    if (F.g.has_split && F.g.split_count > 1) return no(gguf, "split into several files");
-    const int fd = open(gguf, O_RDONLY); if (fd < 0) return no(gguf, "cannot open");
-    F.map = mmap(NULL, F.g.file_size, PROT_READ, MAP_PRIVATE, fd, 0); close(fd); if (F.map == MAP_FAILED) { F.map = NULL; return no(gguf, "cannot map"); }
+    if (sc3_gset_open(&F.set, gguf, 1, e, sizeof e)) return no("model", e);
+    F.g = F.set.g; F.map = F.set.map;
     for (uint64_t i = 0; i < F.g.n_tensors; i++) { const sc3_tensor_t *t = F.g.tensors + i; const size_t l = strlen(t->name); if (l > 6 && !strcmp(t->name + l - 6, ".scale")) nsc++; }
     F.emb = find("token_embd.weight"); F.outn = find("output_norm.weight");
     if (!F.emb || F.emb->ndims != 2 || F.emb->dims[0] != SC3_D_MODEL || F.emb->dims[1] != SC3_VOCAB || kp(F.emb->type_id) < 0 || F.emb->type_id == 40 || F.emb->type_id == 43) return no("token_embd.weight", "missing, not Qwen3-1.7B's shape, or in a format without row lookup");
@@ -84,4 +83,4 @@ int sc3_fmt_fill(uint8_t *a) {
     pthread_t t[8]; int n = 0; while (n < 7 && !pthread_create(t + n, NULL, worker, NULL)) n++; worker(NULL); for (int i = 0; i < n; i++) pthread_join(t[i], NULL);
     return atomic_load(&P.bad) ? -1 : 0;
 }
-void sc3_fmt_close(void) { if (F.map) munmap((void *)(uintptr_t)F.map, F.g.file_size); sc3_free_gguf(&F.g); memset(&F, 0, sizeof F); }
+void sc3_fmt_close(void) { sc3_gset_close(&F.set); memset(&F, 0, sizeof F); }

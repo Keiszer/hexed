@@ -37,9 +37,10 @@ Tokens per second. Prompts are read in batches; the batch size is the number of 
 
 Means of 6 to 10 passes each, runs `2026-12-25-a1-five-short` and `-five-long`. The same engine varies by about 1 % between passes.
 
-**A real chat is slower: about 37 tokens per second**, at 5,000 as at 26,000 tokens of context (`hexed here`, laptop on battery in a
-power-saving profile). These tables repeat the same text without choosing tokens by temperature. In a chat every token also needs new
-entries of the engram table from the SSD, and the processor has more to do. We are looking for the rest of the difference.
+**A real chat is a little slower.** hexed wrote new text with temperature at 40 to 41 tokens per second at short context, on battery, with
+nothing else running. While a browser, a file indexer and compilers were busy beside it, chats ran at about 37: the other programs
+probably compete for memory and processor. These tables repeat the same text without temperature; a chat needs new entries of the
+engram table from the SSD for every token.
 
 ## How the speed developed
 

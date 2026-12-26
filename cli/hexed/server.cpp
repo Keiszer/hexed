@@ -181,6 +181,7 @@ int run_server(Command mode, const std::vector<std::string> & args) {
     if (!c.has("model")) throw Refusal("no model to load.\n  Give one with -m FILE,\n  or set \"model\" in " + printable(c.file.empty() ? default_config_path() : c.file));
     PiBolt pi; if (mode == HERE) { pi = find_pi_bolt(); check_pi_arguments(c.rest); if (c.harness.contains("args")) { std::vector<std::string> a; for (const auto & x : c.harness["args"]) a.push_back(x.get<std::string>()); check_pi_arguments(a); } }
     else if (!c.rest.empty()) throw Refusal("only \"hexed here\" takes options after --");
+    c.values["model"].value = first_part(c.text("model"));
     const std::string model = c.text("model"), name = mode == HERE ? "here" : "everywhere"; const ModelFile m = read_model_file(model);
     static struct model_info mi; char err[4400]; if (mi_read(model.c_str(), &mi, err, sizeof err)) throw Refusal(printable(err, 1000));
     if (!mi.run) throw Refusal("cannot run this model: " + printable(mi.why) + ". See: hexed describe " + printable(model), UNSUPPORTED);

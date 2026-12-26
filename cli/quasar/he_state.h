@@ -135,8 +135,11 @@ static const char *hs_why(int e) { return e == HS_NO_ROOM ? "not enough memory" 
 
 static uint64_t hs_model, hs_table, hs_engine; static uint32_t hs_kind[HS_LAYERS + 1]; static int hs_n_layer;
 static int hs_open(void) { hs = mmap(NULL, sizeof *hs, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); if (hs == MAP_FAILED) { hs = NULL; return 1; } return 0; } /* before the other sessions are started */
-static int hs_keys(const char *model, const char *table, const char *lib, int compact) { /* before anything touches the DSP */
-    uint64_t e = 0; if (hs_file_key(model, 0, &hs_model) || hs_file_key(table, 0, &hs_table) || hs_file_key(lib, 1, &e)) return 1;
+static int hs_keys(const struct sc3_gset *model, int table, const char *lib, int compact) { /* before anything touches the DSP */
+    uint64_t e = 0, k; char p[40]; int n = 0; hs_model = 0;
+    for (int i = 0; i < model->n; i++) { if (model->n > 1 && model->part[i].table_only) continue; /* the table has its own key */
+        snprintf(p, sizeof p, "/proc/self/fd/%d", model->part[i].fd); if (hs_file_key(p, 0, &k)) return 1; hs_model = n++ ? hs_sum(&k, sizeof k, hs_model) : k; }
+    snprintf(p, sizeof p, "/proc/self/fd/%d", table); if (hs_file_key(p, 0, &hs_table) || hs_file_key(lib, 1, &e)) return 1;
     hs_engine = hs_sum(&compact, sizeof compact, e); return 0;
 }
 /* looks at the file and the prompt only. The number of tokens it brings, or 0 with the reason said */
