@@ -1216,7 +1216,7 @@ static int sc3_pp_hc_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid);
 static int sc3_pp_fa_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid);
 #endif
 static int sc3_pp_mat_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid);
-static int sc3_pp_ie_share(struct sc3_ctx *c, uint32_t tid);
+static int sc3_pp_ie_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid);
 static int sc3_pp_gdn_run(struct sc3_ctx *c, uint32_t layer, uint32_t M, uint32_t cap);
 static void sc3_pp_chain_request(struct sc3_ctx *c, const struct sc3_req *req, struct sc3_rsp *rsp);
 #endif
@@ -1245,7 +1245,7 @@ static int sc3_tok_share(struct sc3_ctx *c, uint32_t kind, dma_ring *r, uint32_t
     if (kind == 51u) return sc3_pp_fa_share(c, r, tid);
 #endif
     if (kind == 52u) return sc3_pp_mat_share(c, r, tid);
-    if (kind == 53u) return sc3_pp_ie_share(c, tid);
+    if (kind == 53u) return sc3_pp_ie_share(c, r, tid);
 #endif
     if (kind == 33u) return sc3_moe2_run(&c->moe2, r, tid);
     if (kind == 31u) return sc3_gdn_tokens_share(c->gdn_tokens, r, c->vtcm_base + (uint64_t)tid * SC3_GDN_OPT_VTCM_T, tid, c->nth);
@@ -8351,6 +8351,14 @@ static int sc3_qsa_pool_phase(struct sc3_ctx *c, uint32_t kind) {
 #else
 #define SC3_QSA_PF(s) ((void)0)
 #endif
+#ifdef SC3_QWEN4_QSA_Q8
+/* the pools that may be chosen, by all threads. A function of its own: shorter texts don't need it and should not have to fetch it */
+static __attribute__((noinline)) int sc3_qsa_search(struct sc3_ctx *c) {
+    struct sc3_qsa_job *j = &c->qsa_job; int rc = 0;
+    for (uint32_t e; rc == 0 && (e = sc3_qsa_blk_look(j)) != 0u; j->exact = 0u) { j->exact = e; rc = sc3_qsa_pool_phase(c, 24u); }
+    return rc;
+}
+#endif
 static int sc3_qsa_decode_step_pool(struct sc3_ctx *c) {
 #ifdef SC3_QK_PROF
     uint64_t pf_at = sc3_pf_cycles();
@@ -8377,6 +8385,9 @@ static int sc3_qsa_decode_step_pool(struct sc3_ctx *c) {
     rc = sc3_qsa_pool_phase(c, 23u);
     SC3_QSA_PF(1);
     if (rc == 0) rc = sc3_qsa_hvx_commit(j);
+#ifdef SC3_QWEN4_QSA_Q8
+    if (j->n_pools <= SC3_QSA_SHARE) j->mark = NULL; /* known only now */
+#endif
     SC3_QSA_PF(2);
 #ifdef SC3_QWEN4_QSA_OPT
     if (rc == 0 && j->keys_only) ;
@@ -8390,6 +8401,7 @@ static int sc3_qsa_decode_step_pool(struct sc3_ctx *c) {
     else if (rc == 0) rc = sc3_qsa_pool_phase(c, 24u);
     SC3_QSA_PF(3);
 #ifdef SC3_QWEN4_QSA_Q8
+    if (j->mark && rc == 0) rc = sc3_qsa_search(c);
     if (rc == 0 && (rc = sc3_qsa_blk_list(j)) == 1) { j->exact = 1u; rc = sc3_qsa_pool_phase(c, 24u); j->exact = 0u; } /* exact scores by all threads */
 #endif
     if (!was_awake) atomic_store_explicit(&c->pool_active, 0u, memory_order_release);
@@ -8624,6 +8636,10 @@ static int sc3_qsa_run_token(struct sc3_ctx *c, const struct sc3_qsa_layer *ql, 
                 .scores = scores, .q_out = qnorm, .kproj = kproj, .q_deal = q_deal };
 #if defined(SC3_QWEN4_AHEAD) && defined(SC3_QWEN4_QSA_ATTN)
             if (li < SC3_QSA_ATTN_LAYERS) c->qsa_job.plain = &c->qsa_plain[li];
+#ifdef SC3_QWEN4_QSA_Q8
+            static uint32_t mark[SC3_QSA_ATTN_LAYERS] __attribute__((aligned(128)));
+            if (li < SC3_QSA_ATTN_LAYERS) c->qsa_job.mark = &mark[li];
+#endif
 #endif
             qrc = sc3_qsa_decode_step_pool(c);
 #else

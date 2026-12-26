@@ -37,7 +37,7 @@
 #else
 #define SC3_PPA_VTCM  0x680A80u
 #endif
-#define SC3_PPA_NEAR_B 8192u /* a thread's own scratch in cached memory */
+#define SC3_PPA_NEAR_B 32768u /* a thread's own scratch in cached memory: a vector for every tile of a block */
 #define SC3_PPA_WORK(cap) ((uint64_t)(cap) * 34816ull) /* bytes of scratch; the indexer's lists lie right behind it (SC3_PPE_LIST_AT) */
 enum { SC3_PPA_Q, SC3_PPA_K, SC3_PPA_V, SC3_PPA_NORM, SC3_PPA_TILES, SC3_PPA_ATT, SC3_PPA_OUT, SC3_PPA_N };
 /* Times of a layer with SC3_PP_PROF, ticks of 19.2 MHz: 0 the whole layer. For the ten steps below the seven vector threads summed: from 1 work, from 11 waiting inside the step
@@ -92,9 +92,16 @@ struct sc3_ppa {
 #ifndef SC3_PPA_ALL
 #define SC3_PPA_ALL   512u    /* pools in a list */
 #define SC3_PPA_SLOTS 1536u   /* pools a block may read together */
+#ifdef SC3_PP_INT
+#define SC3_PPA_SLOTS_I 2048u /* with integers, whose tiles are smaller */
+#endif
+#endif
+#ifndef SC3_PPA_SLOTS_I
+#define SC3_PPA_SLOTS_I SC3_PPA_SLOTS
 #endif
 #define SC3_PPA_POOLS 262144u /* 1,048,576 tokens */
 #define SC3_PPL_ST    192u    /* tiles of 32 rows, 8 slots */
+#define SC3_PPL_ST_I  (SC3_PPA_SLOTS_I > 1536u ? 256u : 192u) /* with integers */
 #define SC3_PPL_ST_B  0x60000u
 #define SC3_PPL_KEY   0u        /* [192][8] tiles */
 #define SC3_PPL_VAL   0x300000u /* [8][192] tiles */
@@ -111,8 +118,9 @@ struct sc3_ppa {
 #define SC3_PPL_GATE_T 0x7FF500u /* sc3_pp_gate.h */
 #define SC3_PPL_TAB_B 0x82000u  /* PLAN: a segment's table, when the segment has too few tokens for it at o->gated */
 #define SC3_PPL_SEGS  14u
+#define SC3_PPA_OPEN  320u      /* pools a segment's tokens may have open, PLAN */
 _Static_assert(SC3_PPL_LDS + SC3_PPA_HVX * SC3_PPL_LD * SC3_PPL_LDS_B <= SC3_PPL_BIAS && SC3_PPL_FAC + 1024u <= SC3_PPL_GATE_T && SC3_PPL_GATE_T + 384u <= SC3_PPA_VTCM && SC3_PPA_VTCM <= 0x800000u && SC3_PPL_SEGS * SC3_PPL_TAB_B <= SC3_PPL_BIAS, "attention over lists");
-_Static_assert(SC3_PPL_RING > SC3_PPL_LAG && SC3_PPA_SLOTS <= SC3_PPL_ST * 8u && SC3_PPA_SLOTS % 8u == 0u && SC3_PPA_ALL < SC3_PPA_SLOTS && SC3_PPA_SLOTS * 4u + SC3_PPA_POOLS * 2u <= SC3_PPL_TAB_B, "attention over lists");
+_Static_assert(SC3_PPL_RING > SC3_PPL_LAG && SC3_PPA_SLOTS <= SC3_PPL_ST * 8u && SC3_PPA_SLOTS % 8u == 0u && SC3_PPA_ALL < SC3_PPA_SLOTS && SC3_PPA_SLOTS_I >= SC3_PPA_SLOTS && SC3_PPA_SLOTS_I <= SC3_PPL_ST_I * 8u && SC3_PPA_SLOTS_I <= 2048u && SC3_PPA_SLOTS_I % 8u == 0u && SC3_PPA_SLOTS_I * 4u + SC3_PPA_POOLS * 2u <= SC3_PPL_TAB_B, "attention over lists");
 enum { SC3_PPL_PLAN = 16, SC3_PPL_ROWS, SC3_PPL_HEADS };
 #ifndef SC3_PPA_CTL
 int sc3_ppa_poll_lists(struct sc3_ppa *o, dma_ring *r, uint32_t tid); /* what sc3_ppa_poll does with a list */

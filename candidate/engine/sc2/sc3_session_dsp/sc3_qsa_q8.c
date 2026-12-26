@@ -97,10 +97,12 @@ int sc3_qsa8_list(const float *scores, uint32_t np, uint32_t *near, struct sc3_q
 }
 void sc3_qsa8_exact(const struct sc3_qsa8_choice *ch, const uint16_t *rows, const uint32_t *map, uint32_t had, uint32_t base, const float *q, uint32_t *near, uint32_t from, uint32_t to) {
     HVX_Vector qv[16]; float *x = (float *)X_OF(near); const uint32_t *todo = TODO(near); if (to > ch->k) to = ch->k; uint32_t ask = from; if (from >= to) return; memcpy(qv, q, sizeof qv);
-    for (uint32_t k = from; k < to; k += 4u) { const uint16_t *r[4]; for (; ask < to && ask < k + 20u; ask++) L2F(ROW(todo[ask]), 2u); /* sixteen rows ahead */
+    for (uint32_t k = from; k < to; k += 4u) { const uint16_t *r[4]; for (; ask < to && ask < k + 20u; ask++) { const uint8_t *z = (const uint8_t *)ROW(todo[ask]); Q6_dcfetch_A((void *)z); Q6_dcfetch_A((void *)(z + 128)); } /* sixteen rows ahead; a line each, as l2fetches in a row replace one another */
         for (uint32_t i = 0; i < 4u; i++) r[i] = ROW(todo[k + i < to ? k + i : k]);
         exact4(r, qv, x + k); } /* there is room for three more */
 }
+void sc3_qsa8_exact_rows(const uint16_t *rows, uint32_t n, const float *q, float *x) {
+    HVX_Vector qv[16]; memcpy(qv, q, sizeof qv); for (uint32_t k = 0; k < n; k += 4u) { const uint16_t *r[4]; for (uint32_t i = 0; i < 4u; i++) r[i] = rows + (size_t)(k + i < n ? k + i : k) * 128u; exact4(r, qv, x + k); } }
 int sc3_qsa8_end(const struct sc3_qsa8_choice *ch, float *scores, const uint16_t *rows, const uint32_t *map, uint32_t had, uint32_t base, const float *q, const uint32_t *near, uint32_t *at, uint32_t *exact) {
     const HVX_Vector *v = (const HVX_Vector *)scores; const uint32_t np = ch->np, want = 512u - ch->sure; uint32_t g = 0, ties = 0, k = 0; *exact = ch->k;
     if (ch->all) { HVX_Vector qv[16]; memcpy(qv, q, sizeof qv);

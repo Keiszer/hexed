@@ -212,37 +212,95 @@ int sc3_ppa_poll(struct sc3_ppa *o, dma_ring *r, uint32_t tid) {
 #ifdef SC3_QWEN4_QSA_BLOCKS
 /* ---- over lists ---- */
 #ifndef SC3_PPA_CTL
-struct plan { uint32_t n, words, news, groups, bits; uint16_t group[SC3_PPL_ST + 1u]; }; /* group g: the new pools group[g] to group[g + 1] - 1, all of one tile */
-_Static_assert(sizeof(struct plan) <= 512u, "plan");
+struct plan { uint32_t n, words, news, groups, bits; uint16_t group[SC3_PPL_ST_I + 1u], tok[32]; }; /* tok: the block's tokens, by their place in the batch; group g: the new pools group[g] to group[g + 1] - 1, all of one tile */
+#define PLAN_HEAD ((uint32_t)(sizeof(struct plan) + 127u) & ~127u)
+_Static_assert(PLAN_HEAD <= 640u, "plan"); /* a block of one token: 520 new pools and 256 words of bits must fit into 4,096 bytes with it */
 INL struct plan *plan_at(const struct sc3_ppa *o, uint32_t t) { return (struct plan *)(o->y + (size_t)t * 2048u); }
-INL uint32_t *plan_news(struct plan *p) { return (uint32_t *)((uint8_t *)p + 512u); }
+INL uint32_t *plan_news(struct plan *p) { return (uint32_t *)((uint8_t *)p + PLAN_HEAD); }
 INL uint32_t *plan_bits(struct plan *p, uint32_t i) { return (uint32_t *)((uint8_t *)p + p->bits) + i * p->words; }
 #define PLAN_ZERO 0x80000000u
 #define PLAN_SLOT(e) ((e) >> 18 & 2047u)
 #define PLAN_POOL(e) ((e) & 0x3FFFFu)
+/* how many pools a block may read */
+#ifdef SC3_PP_INT
+INL uint32_t plan_slots(const struct sc3_ppa *o) { return o->ints ? SC3_PPA_SLOTS_I : SC3_PPA_SLOTS; }
+#else
+INL uint32_t plan_slots(const struct sc3_ppa *o) { (void)o; return SC3_PPA_SLOTS; }
+#endif
 /* tokens a segment: for one or two rounds of the seven threads, but not many starts with empty slots */
 INL uint32_t plan_seg(const struct sc3_ppa *o) { const uint32_t n = o->blocks > 70u ? SC3_PPL_SEGS : SC3_PPL_SEGS / 2u, b = (o->blocks + n - 1u) / n; return (b < 4u ? 4u : b) * 32u; }
-#define EACH(i) const uint32_t v = o->pos + t + (i) + 1u, np = v / 4u, all = np <= SC3_PPA_ALL, m = all ? np : SC3_PPA_ALL; const uint32_t *l = o->list + (size_t)(t + (i)) * 512u
+/* The order of a segment's tokens. In text order only 11 tokens fit a block far into a text, as neighbours read different pools; so a block takes, one after the other, the token that adds
+ * fewest pools to it, and the next block starts near the last one's pools: 16 tokens a block, a third fewer pools to load and tiles to score (lists of a text at token 73,728). A token's pools
+ * are compared by a mark of 1,024 bits, bit q % 1024 for pool q, as good as the whole sets; whether a token fits is still decided by its list. The results do not depend on the order but for
+ * rounding. Before every token has a list the order is the text's.
+ * The search runs one token ahead, so that the next list is on its way from memory while this one is worked on. A token that does not fit opens the next block.
+ * row: [tokens][32 words]; mark: the same as [groups of 32 tokens][32 words][32 tokens]; skip: ORDER_NO for a token that is taken or does not exist, else 0; tmp: a group's room */
+struct order { uint32_t n, text, next, *row, *mark, *skip, *tmp; uint32_t u[32] __attribute__((aligned(128))); }; /* u: the marks of the block, or of the last one */
+#define ORDER_NO 0x7FFFFFFFu
+#define ORDER_G(n) (((n) + 31u) / 32u)
+#define ORDER_B(n) (ORDER_G(n) * 8320u + 4096u)
+INL void order_open(struct order *r, uint8_t *mem, uint32_t n, uint32_t text) { const uint32_t g = ORDER_G(n); r->n = n; r->text = text; r->next = 0; r->row = (uint32_t *)mem; r->mark = r->row + g * 1024u; r->skip = r->mark + g * 1024u; r->tmp = r->skip + g * 32u; if (text) return;
+    memset(r->u, 0xFF, sizeof r->u); for (uint32_t i = 0; i < g * 32u; i++) r->skip[i] = i < n ? 0u : ORDER_NO; } /* the first token: all add nothing, so the lowest */
+/* all rows are there: mark from row */
+static void order_turn(struct order *r) {
+    for (uint32_t g = 0; g < ORDER_G(r->n); g++) { const uint32_t *a = r->row + g * 1024u; uint32_t *m = r->mark + g * 1024u;
+#ifdef __hexagon__
+        for (uint32_t k = 0; k < 5u; k++) { const HVX_Vector *x = (const HVX_Vector *)(k == 0u ? a : k % 2u ? m : r->tmp); HVX_Vector *y = (HVX_Vector *)(k % 2u ? r->tmp : m); /* five perfect shuffles of 1,024 words turn rows into columns */
+            for (uint32_t j = 0; j < 16u; j++) { const HVX_VectorPair w = Q6_W_vshuff_VVR(x[j + 16u], x[j], -4); y[2u * j] = Q6_V_lo_W(w); y[2u * j + 1u] = Q6_V_hi_W(w); } }
+#else
+        for (uint32_t i = 0; i < 32u && g * 32u + i < r->n; i++) for (uint32_t k = 0; k < 32u; k++) m[k * 32u + i] = a[i * 32u + k];
+#endif
+    } }
+/* the token that adds fewest marks to u, the lowest of equals; not below n if none is left */
+static uint32_t order_pick(const struct order *r) {
+    if (r->text) return r->next;
+#ifdef __hexagon__
+    static const uint32_t low[32] __attribute__((aligned(128))) = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31 };
+    const HVX_Vector *m = (const HVX_Vector *)r->mark, *s = (const HVX_Vector *)r->skip, high = Q6_V_vsplat_R((int)0xFFFF0000u), step = Q6_V_vsplat_R(32); HVX_Vector best = Q6_V_vsplat_R((int)ORDER_NO), id = *(const HVX_Vector *)low;
+    for (uint32_t g = 0; g < ORDER_G(r->n); g++, m += 32, id = Q6_Vw_vadd_VwVw(id, step)) { if (r->next > g * 32u + 31u) continue; HVX_Vector c = Q6_V_vzero(), d = c;
+        #pragma unroll_count(4)
+        for (uint32_t k = 0; k < 32u; k += 2u) { c = Q6_Vh_vadd_VhVh(c, Q6_Vh_vpopcount_Vh(Q6_V_vand_VV(m[k], Q6_V_vsplat_R((int)~r->u[k])))); d = Q6_Vh_vadd_VhVh(d, Q6_Vh_vpopcount_Vh(Q6_V_vand_VV(m[k + 1u], Q6_V_vsplat_R((int)~r->u[k + 1u])))); }
+        c = Q6_Vh_vadd_VhVh(c, d); c = Q6_Vw_vadd_VwVw(Q6_Vw_vasl_VwR(c, 16), Q6_V_vand_VV(c, high)); /* the two halves' counts, in the upper half */
+        best = Q6_Vw_vmin_VwVw(best, Q6_V_vor_VV(Q6_V_vor_VV(c, id), s[g])); } /* at most 1,024 marks: positive numbers */
+    for (int z = 64; z >= 4; z >>= 1) best = Q6_Vw_vmin_VwVw(best, Q6_V_vror_VR(best, z));
+    return (uint32_t)Q6_R_vextract_VR(best, 0) & 0xFFFFu;
+#else
+    uint32_t x = ORDER_NO; for (uint32_t i = 0; i < r->n; i++) if (!r->skip[i]) { uint32_t c = 0; for (uint32_t k = 0; k < 32u; k++) c += (uint32_t)__builtin_popcount(r->mark[i / 32u * 1024u + k * 32u + i % 32u] & ~r->u[k]); if ((c << 16 | i) < x) x = c << 16 | i; } return x & 0xFFFFu;
+#endif
+}
+/* token i becomes the block's k-th; again, as the first of the next block, if it does not fit */
+INL void order_take(struct order *r, uint32_t i, uint32_t k) { if (r->text) { r->next = i + 1u; return; } r->skip[i] = ORDER_NO; if (i == r->next) while (r->next < r->n && r->skip[r->next]) r->next++;
+#ifdef __hexagon__
+    HVX_Vector *u = (HVX_Vector *)r->u; const HVX_Vector m = ((const HVX_Vector *)r->row)[i]; *u = k ? Q6_V_vor_VV(*u, m) : m;
+#else
+    for (uint32_t w = 0; w < 32u; w++) r->u[w] = (k ? r->u[w] : 0u) | r->row[i * 32u + w];
+#endif
+}
+#define EACH(i) const uint32_t v = o->pos + (i) + 1u, np = v / 4u, all = np <= SC3_PPA_ALL, m = all ? np : SC3_PPA_ALL; const uint32_t *l = o->list + (size_t)(i) * 512u /* i: a token of the batch */
 #if defined __hexagon__ && SC3_PPA_SLOTS == 1536 && SC3_PPA_ALL == 512
 #include "sc3_pp_fa_plan.inc"
 #endif
 static __attribute__((noinline)) void plan_blocks(const struct sc3_ppa *o, uint32_t k) { /* segment k */
-    const uint32_t a = k * plan_seg(o), e = le(o->M, a + plan_seg(o)), np1 = (o->pos + e) / 4u + 1u, NONE = 0xFFFFu, NEW = 0x8000u; const size_t need = SC3_PPA_SLOTS * 4u + (size_t)np1 * 2u;
+    const uint32_t a = k * plan_seg(o), e = le(o->M, a + plan_seg(o)), np1 = (o->pos + e) / 4u + 1u, NONE = 0xFFFFu, NEW = 0x8000u; const size_t need = SC3_PPA_SLOTS_I * 4u + (size_t)np1 * 2u;
     uint8_t *tab = need <= (size_t)(e - a) * 8192u ? (uint8_t *)o->gated + (size_t)a * 8192u : o->vtcm + (size_t)k * SC3_PPL_TAB_B;
 #ifdef PB_POOLS
 #ifndef PLAN_OLD
-    if (np1 <= PB_POOLS && (size_t)(e - a) * 8192u >= 2u * (np1 / 1024u + 2u) * 128u + SC3_PPA_SLOTS * 8u) { plan_sets(o, k, (uint8_t *)o->gated + (size_t)a * 8192u, np1); return; }
+    if (np1 <= PB_POOLS && (size_t)(e - a) * 8192u >= 2u * (np1 / 1024u + 2u) * 128u + SC3_PPA_SLOTS_I * 8u) { plan_sets(o, k, (uint8_t *)o->gated + (size_t)a * 8192u, np1); return; }
 #endif
 #endif
-    uint32_t *pool = (uint32_t *)tab, used[(SC3_PPA_SLOTS + 31u) / 32u], was[(SC3_PPA_SLOTS + 31u) / 32u], filled = 0; uint16_t *where = (uint16_t *)(tab + SC3_PPA_SLOTS * 4u); /* the pool of a slot; the slot of a pool, or NEW + its place among the new ones */
-    memset(tab, 0xFF, need);
+    uint32_t *pool = (uint32_t *)tab, used[(SC3_PPA_SLOTS_I + 31u) / 32u], was[(SC3_PPA_SLOTS_I + 31u) / 32u], filled = 0; uint16_t *where = (uint16_t *)(tab + SC3_PPA_SLOTS_I * 4u); /* the pool of a slot; the slot of a pool, or NEW + its place among the new ones */
+    memset(tab, 0xFF, need); struct order r; const uint32_t text = (o->pos + a + 1u) / 4u <= SC3_PPA_ALL; order_open(&r, (uint8_t *)o->gated + (size_t)a * 8192u + (tab == (uint8_t *)o->gated + (size_t)a * 8192u ? (need + 127u) & ~(size_t)127 : 0u), e - a, text || (tab == (uint8_t *)o->gated + (size_t)a * 8192u ? need + 127u : 0u) + ORDER_B(e - a) > (size_t)(e - a) * 8192u);
+    if (!r.text) for (uint32_t i = a; i < e; i++) { EACH(i); (void)all; uint32_t w[32] = { 0 }; for (uint32_t j = 0; j < m; j++) w[l[j] % 1024u / 32u] |= 1u << (l[j] % 32u); if (v % 4u) w[np % 1024u / 32u] |= 1u << (np % 32u); memcpy(r.row + (i - a) * 32u, w, sizeof w); }
+    if (!r.text) order_turn(&r);
+    uint32_t i0 = order_pick(&r);
     for (uint32_t t = a; t < e;) {
         struct plan *p = plan_at(o, t); uint32_t *news = plan_news(p), n = 0, count = 0, nn = 0, top = 0; memset(used, 0, sizeof used);
-        for (; n < 32u && t + n < e; n++) { const uint32_t c0 = count, n0 = nn; EACH(n); memcpy(was, used, sizeof used);
+        for (; n < 32u && t + n < e; n++) { const uint32_t c0 = count, n0 = nn; order_take(&r, i0, n); const uint32_t i1 = order_pick(&r); EACH(a + i0); memcpy(was, used, sizeof used);
 #define SEE(q) do { const uint32_t q_ = (q), s_ = where[q_]; if (s_ < NEW) { const uint32_t b_ = 1u << (s_ % 32u), w_ = used[s_ / 32u]; count += !(w_ & b_); used[s_ / 32u] = w_ | b_; } else if (s_ == NONE) { where[q_] = (uint16_t)(NEW + nn); news[nn++] = q_; count++; } } while (0)
             if (all) for (uint32_t j = 0; j < m; j++) SEE(j); else for (uint32_t j = 0; j < m; j++) SEE(l[j]);
             if (v % 4u) SEE(np);
-            if (count > SC3_PPA_SLOTS) { while (nn > n0) where[news[--nn]] = (uint16_t)NONE; count = c0; memcpy(used, was, sizeof used); break; } } /* the first always fits */
+            if (count > plan_slots(o)) { while (nn > n0) where[news[--nn]] = (uint16_t)NONE; count = c0; memcpy(used, was, sizeof used); break; } /* the first always fits */
+            p->tok[n] = (uint16_t)(a + i0); i0 = i1; }
         p->n = n; p->groups = 0;
         for (uint32_t j = 0, s = 0; j < nn; j++, s++) { while (used[s / 32u] >> (s % 32u) & 1u) s++;
             const uint32_t q = news[j], old = pool[s]; if (old != ~0u) where[old] = (uint16_t)NONE;
@@ -250,8 +308,8 @@ static __attribute__((noinline)) void plan_blocks(const struct sc3_ppa *o, uint3
         for (uint32_t w = 0; w < sizeof used / 4u; w++) if (used[w]) top = w * 32u + 32u - (uint32_t)__builtin_clz(used[w]);
         p->words = (top + 7u) / 8u; if (top > filled) { for (uint32_t s = top; s < p->words * 8u; s++) news[nn++] = PLAN_ZERO | s << 18; filled = p->words * 8u; } /* below top every slot had a pool before */
         for (uint32_t j = 0; j < nn; j++) if (!j || PLAN_SLOT(news[j]) / 8u != PLAN_SLOT(news[j - 1u]) / 8u) p->group[p->groups++] = (uint16_t)j;
-        p->group[p->groups] = (uint16_t)nn; p->news = nn; p->bits = 512u + ((nn * 4u + 127u) & ~127u); memset(plan_bits(p, 0), 0, (size_t)n * p->words * 4u);
-        for (uint32_t i = 0; i < n; i++) { EACH(i); uint32_t *b = plan_bits(p, i);
+        p->group[p->groups] = (uint16_t)nn; p->news = nn; p->bits = PLAN_HEAD + ((nn * 4u + 127u) & ~127u); memset(plan_bits(p, 0), 0, (size_t)n * p->words * 4u);
+        for (uint32_t i = 0; i < n; i++) { EACH(p->tok[i]); uint32_t *b = plan_bits(p, i);
             for (uint32_t j = 0; j < m; j++) { const uint32_t c = where[all ? j : l[j]]; b[c / 8u] |= 15u << (c % 8u * 4u); }
             if (v % 4u) { const uint32_t c = where[np]; b[c / 8u] |= ((1u << (v % 4u)) - 1u) << (c % 8u * 4u); } }
         t += n;
@@ -315,9 +373,13 @@ static void list_tile(const struct sc3_ppa *o, uint32_t tid, uint32_t s_, uint32
                 for (uint32_t j = 4u * h, e = j + 4u; j < e; j += 2u) { const HVX_VectorPair y = Q6_Wh_vunpack_Vb(j % 4u ? Q6_V_hi_W(b) : Q6_V_lo_W(b));
                     *(HVX_Vector *)(d + (size_t)j * SC3_PPL_ST_B) = scaled(Q6_V_lo_W(y), Q6_V_vdelta_VV(sc, at[j])); *(HVX_Vector *)(d + (size_t)(j + 1u) * SC3_PPL_ST_B) = scaled(Q6_V_hi_W(y), Q6_V_vdelta_VV(sc, at[j + 1u])); } } } }
 }
+/* 512 bytes each of rows a to b - 1 of a block on their way to the cache: scattered, so line by line, as an l2fetch replaces the one before it */
+INL void near_rows(const __fp16 *x, uint32_t step, const uint16_t *tok, uint32_t a, uint32_t b) { for (; a < b; a++) { const uint8_t *p = (const uint8_t *)(x + (size_t)tok[a] * step); Q6_dcfetch_A((void *)p); Q6_dcfetch_A((void *)(p + 128)); Q6_dcfetch_A((void *)(p + 256)); Q6_dcfetch_A((void *)(p + 384)); } }
+/* rows a to b - 1 at once: with one box while the tokens are those of the text in order (1), otherwise line by line, only the first few (0) */
+INL uint32_t rows_ahead(const __fp16 *x, uint32_t step, const uint16_t *tok, uint32_t a, uint32_t b, uint32_t few) { if ((uint32_t)tok[b - 1u] - tok[a] == b - 1u - a) { l2f(x + (size_t)tok[a] * step, 512u, step * 2u, b - a); return 1u; } near_rows(x, step, tok, a, le(b, a + few)); return 0u; }
 static void list_query(const struct sc3_ppa *o, uint32_t h) { /* as unit_in */
-    HVX_Vector *t = (HVX_Vector *)(o->vtcm + SC3_PPL_QT + h * 8u * TILE); const uint32_t n = plan_at(o, o->bt)->n, hh = o->kv * 8u + h; const HVX_Vector z = Q6_V_vzero(); const __fp16 *qn = o->qn + (size_t)o->bt * 4096u + hh * 256u;
-    for (uint32_t r = 0; r < 32u; r += 2u) { const HVX_Vector *a = r < n ? (const HVX_Vector *)(qn + (size_t)r * 4096u) : 0, *b = r + 1u < n ? (const HVX_Vector *)(qn + (size_t)(r + 1u) * 4096u) : 0;
+    HVX_Vector *t = (HVX_Vector *)(o->vtcm + SC3_PPL_QT + h * 8u * TILE); const uint32_t n = plan_at(o, o->bt)->n, hh = o->kv * 8u + h; const HVX_Vector z = Q6_V_vzero(); const uint16_t *tok = plan_at(o, o->bt)->tok; const __fp16 *qn = o->qn + hh * 256u; const uint32_t box = rows_ahead(qn, 4096u, tok, 0u, n, 6u);
+    for (uint32_t r = 0; r < 32u; r += 2u) { const HVX_Vector *a = r < n ? (const HVX_Vector *)(qn + (size_t)tok[r] * 4096u) : 0, *b = r + 1u < n ? (const HVX_Vector *)(qn + (size_t)tok[r + 1u] * 4096u) : 0; if (!box && r + 6u < n) near_rows(qn, 4096u, tok, r + 6u, le(n, r + 8u));
         for (uint32_t j = 0; j < 4u; j++) { const HVX_VectorPair w = Q6_W_vshuff_VVR(b ? b[j] : z, a ? a[j] : z, -2); t[32u * j + r / 2u] = Q6_V_lo_W(w); t[32u * j + 16u + r / 2u] = Q6_V_hi_W(w); } }
 }
 INL uint8_t *list_sc(const struct sc3_ppa *o, uint32_t h) { return o->vtcm + SC3_PPL_SC + (size_t)(h % SC3_PPL_RING) * SC3_PPL_ST_B; }
@@ -328,7 +390,8 @@ static int list_soft(const struct sc3_ppa *o, uint32_t h, uint32_t q) {
 }
 static void list_gate(const struct sc3_ppa *o, uint32_t h, uint32_t r, uint32_t e) { /* as unit_out, rows r to e - 1 */
     const uint32_t hh = o->kv * 8u + h; const HVX_Vector *t = (const HVX_Vector *)(o->vtcm + SC3_PPL_OT + h * 8u * TILE); const float *fac = (const float *)(o->vtcm + SC3_PPL_FAC) + h * 32u;
-    for (; r < e; r++) gated_row(t, r, (const HVX_Vector *)(o->qg + (size_t)(o->bt + r) * 8192u + hh * 512u + 256u), fac[r], (const HVX_Vector *)(o->vtcm + SC3_PPL_GATE_T), (HVX_Vector *)(o->gated + (size_t)(o->bt + r) * 4096u + hh * 256u));
+    const uint16_t *tok = plan_at(o, o->bt)->tok; if (r < e) rows_ahead(o->qg + hh * 512u + 256u, 8192u, tok, r, e, 32u);
+    for (; r < e; r++) gated_row(t, r, (const HVX_Vector *)(o->qg + (size_t)tok[r] * 8192u + hh * 512u + 256u), fac[r], (const HVX_Vector *)(o->vtcm + SC3_PPL_GATE_T), (HVX_Vector *)(o->gated + (size_t)tok[r] * 4096u + hh * 256u));
 }
 static void list_scores(const struct sc3_ppa *o, uint32_t h) { hmx_mul(list_sc(o, h), o->vtcm + SC3_PPL_QT + h * 8u * TILE, o->vtcm + SC3_PPL_KEY, o->vtcm + SC3_PPL_BIAS, 1u, plan_at(o, o->bt)->words, 8u); }
 static void list_sums(const struct sc3_ppa *o, uint32_t h) { for (uint32_t d = 0; d < 8u; d++) hmx_mul(o->vtcm + SC3_PPL_OT + (h * 8u + d) * TILE, list_sc(o, h), o->vtcm + SC3_PPL_VAL + d * SC3_PPL_ST_B, o->vtcm + SC3_PPL_BIAS, 1u, 1u, plan_at(o, o->bt)->words); }
@@ -370,12 +433,12 @@ static int ai_rows(struct sc3_ppa *o, dma_ring *r, uint32_t tid) {
 }
 #define SCORES(o, h) do { if (INTS(o)) ai_scores(o, h); else list_scores(o, h); } while (0)
 #define SUMS_OF(o, h) do { if (INTS(o)) ai_sums(o, h); else list_sums(o, h); } while (0)
-#define SOFT(o, h, q) (INTS(o) ? ai_soft(o, h, q) : list_soft(o, h, q))
+#define SOFT(o, tid, h, q) (INTS(o) ? ai_soft(o, tid, h, q) : list_soft(o, h, q))
 #define GATE(o, h, r, e) do { if (INTS(o)) ai_gate(o, h, r, e); else list_gate(o, h, r, e); } while (0)
 #else
 #define SCORES list_scores
 #define SUMS_OF list_sums
-#define SOFT list_soft
+#define SOFT(o, tid, h, q) list_soft(o, h, q)
 #define GATE list_gate
 #endif
 /* HEADS: as attend, with one list of tasks in the order of the heads: 16 parts of the softmax of head u, 4 of the gate of head u - SC3_PPL_LAG. Every wait is for an earlier task */
@@ -389,7 +452,7 @@ static int list_heads(struct sc3_ppa *o, uint32_t tid) {
     if (!*have) { *q = take(o); *have = 1u; }
     const uint32_t u = *q / 20u, k = *q % 20u, n = plan_at(o, o->bt)->n;
     if (u >= 8u + L) return 2;
-    if (k < 16u) { PROF_STEP(o, tid, SC3_PPA_P_SOFT); if (u < 8u) { if (get(&o->scored) <= u) return 0; if ((rc = SOFT(o, u, k)) < 0) return rc; SYNC(); atomic_fetch_add_explicit(&o->soft[u].v, 1u, memory_order_release); } }
+    if (k < 16u) { PROF_STEP(o, tid, SC3_PPA_P_SOFT); if (u < 8u) { if (get(&o->scored) <= u) return 0; if ((rc = SOFT(o, tid, u, k)) < 0) return rc; SYNC(); atomic_fetch_add_explicit(&o->soft[u].v, 1u, memory_order_release); } }
     else if (u >= L) { const uint32_t h = u - L, e = (k - 16u) * 8u; PROF_STEP(o, tid, SC3_PPA_P_GATE); if (get(&o->summed) <= h) return 0; if (e < n) GATE(o, h, e, le(n, e + 8u)); }
     *have = 0u; return 1;
 }

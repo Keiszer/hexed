@@ -24,7 +24,7 @@ int main(void) { SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; static uint8_t near_[
     printf("PART softmax %.1f cycles a tile (rc %d), gate %.0f a row\nDONE\n", (double)(b - a) / W, rc, (double)(d - c) / 2);
 #ifdef SC3_PP_INT
     ai_banks(o); uint16_t *z = (uint16_t *)ai_sc(o, 0); for (uint32_t i = 0; i < W * 1024; i++) { x = x * 1664525u + 1013904223u; z[i] = 30000 + (x >> 19); } uint16_t *e = (uint16_t *)AI(o, AI_OT); for (int i = 0; i < 20 * 1024; i++) e[i] = 32768 + (i * 5 % 8900 - 4400); o->qn = (__fp16 *)y;
-    ai_masks(o, 0); a = hexagon_sim_read_pcycles(); ai_masks(o, 0); b = hexagon_sim_read_pcycles(); rc = ai_soft(o, 0, 0); c = hexagon_sim_read_pcycles(); ai_gate(o, 0, 0, 2); d = hexagon_sim_read_pcycles(); ai_gate(o, 0, 0, 2); const unsigned long long f = hexagon_sim_read_pcycles(); ai_query(o, 0); const unsigned long long g = hexagon_sim_read_pcycles(); ai_query(o, 0);
+    ai_masks(o, 0); a = hexagon_sim_read_pcycles(); ai_masks(o, 0); b = hexagon_sim_read_pcycles(); rc = ai_soft(o, 0, 0, 0); c = hexagon_sim_read_pcycles(); ai_gate(o, 0, 0, 2); d = hexagon_sim_read_pcycles(); ai_gate(o, 0, 0, 2); const unsigned long long f = hexagon_sim_read_pcycles(); ai_query(o, 0); const unsigned long long g = hexagon_sim_read_pcycles(); ai_query(o, 0);
     printf("PART integers: mask %.1f and softmax %.1f cycles a tile (rc %d), gate %.0f a row, query %.0f a row\nDONE\n", (double)(b - a) / W, (double)(c - b) / W, rc, (double)(f - d) / 2, (double)(hexagon_sim_read_pcycles() - g) / 2);
 #endif
     return 0;

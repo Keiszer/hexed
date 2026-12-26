@@ -114,9 +114,10 @@ static int packet_fast(uint32_t op, uint32_t token, uint32_t pos, uint32_t flags
     last_host = us() - t0; est_put(est, last_host, late && est_sleep(m) > 0); last_dsp = (double)rsp->dsp_ticks / 19.2; if (last_dsp > 50 && n_clk < 8192) { hand_us[0][n_clk] = (double)rsp->reserved[1] / 19.2; hand_us[1][n_clk] = (double)rsp->reserved[2] / 19.2; clk_mhz[n_clk++] = (double)rsp->reserved[0] / last_dsp; n_hand = n_clk; }
     return rsp->status;
 }
+static uint32_t g_batch; /* 0 without batches */
 #ifdef SC3_PP_BATCH
 /* QUASAR_BATCH: a whole batch of prompt tokens in one request per session; residuals pass through g_bres */
-static float *g_bres; static uint32_t g_batch;
+static float *g_bres;
 static int packet_batch(uint32_t pos, uint32_t m, struct sc3_rsp *rsp) {
     struct sc3_req q = { .seq = S.seq++, .op = SC3_OP_QWEN4_CHAIN_BATCH, .flags = (uint32_t)NL, .magic = SC3_MAGIC_PKT, .token = 0, .pos = pos, .mode = m, .R = g_batch }; { const char *e = getenv("QUASAR_INT_OFF"); if (e) q.R |= (uint32_t)strtoul(e, NULL, 10) << 16; } /* tests, engines with SC3_PP_INT and SC3_PP_PROF: parts without integers (sc3_pp_int.h) */
     uint32_t fl = 0, nb = 0, len = 0; memset(rsp, 0, sizeof *rsp); const double t0 = us();

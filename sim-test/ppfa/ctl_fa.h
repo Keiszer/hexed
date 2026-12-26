@@ -52,7 +52,7 @@ static void ai_banks(const struct sc3_ppa *o) { fresh(o); nap(); if (atomic_fetc
 static int ai_load(const struct sc3_ppa *o, dma_ring *r, uint32_t tid, uint32_t s, uint32_t g) { return list_load(o, r, list_slot(o, tid, s), g, 2); }
 static void ai_group(const struct sc3_ppa *o, uint32_t tid, uint32_t s, uint32_t g) { list_tile(o, tid, s, g, 2); atomic_fetch_add(&E[o->bt][o->kv].val[g], 1); }
 static void ai_scores(const struct sc3_ppa *o, uint32_t h) { if (banked != 1) BAD("no banks"); list_scores(o, h); }
-static int ai_soft(const struct sc3_ppa *o, uint32_t h, uint32_t q) { if (masked[o->bt][o->kv] != 0xFFFF) BAD("softmax without masks"); return list_soft(o, h, q); }
+static int ai_soft(const struct sc3_ppa *o, uint32_t tid, uint32_t h, uint32_t q) { (void)tid; if (masked[o->bt][o->kv] != 0xFFFF) BAD("softmax without masks"); return list_soft(o, h, q); }
 static void ai_sums(const struct sc3_ppa *o, uint32_t h) { if (banked != 1) BAD("no banks"); list_sums(o, h); }
 static void ai_gate(const struct sc3_ppa *o, uint32_t h, uint32_t r, uint32_t e) { list_gate(o, h, r, e); }
 #endif

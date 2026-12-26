@@ -35,7 +35,8 @@ struct sc3_qsa_job {
     uint32_t *plain;               /* if not NULL: so many leading rows are known to have their own number as cell; brought up to date */
 #endif
 #ifdef SC3_QWEN4_QSA_Q8
-    uint32_t exact;                /* the score phase again, now for the exact scores near the limit */
+    uint32_t exact;                /* the score phase again: 1 for the exact scores near the limit; 2, 3: what sc3_qsa_blk_look asks for */
+    uint32_t *mark;                /* if not NULL, for more than SC3_QSA_SHARE pools: bits of about the limit of this layer's last choice, 0: not known; brought up to date. Only the time depends on it */
 #endif
 #endif
 };
@@ -59,6 +60,10 @@ int  sc3_qsa_hvx_finish(const struct sc3_qsa_job *j);
 #define SC3_QSA_OPT_VTCM (SC3_QSA_BLK_Q + 32768u)
 int  sc3_qsa_blk_score_worker(const struct sc3_qsa_job *j, dma_ring *r, uint32_t tid, uint32_t nth); /* in place of sc3_qsa_hvx_score_worker */
 #ifdef SC3_QWEN4_QSA_Q8
+#ifndef SC3_QSA_SHARE /* above so many pools set j->mark: the shared search makes up for its two hand-offs more; with 2,048 the step got 20 us a token slower on the DSP */
+#define SC3_QSA_SHARE 4096u
+#endif
+uint32_t sc3_qsa_blk_look(const struct sc3_qsa_job *j); /* only with j->mark, after the scores and before sc3_qsa_blk_list, until it returns 0. Else: set exact to that, run sc3_qsa_blk_score_worker on every thread again, clear it */
 int  sc3_qsa_blk_list(const struct sc3_qsa_job *j); /* optional, after the scores. 1: set exact, run sc3_qsa_blk_score_worker on every thread again, clear it; 0: not needed; below 0: failed */
 #endif
 void sc3_qsa_blk_clean(const uint16_t *pools, uint32_t p0, uint32_t p1); /* after pools p0 to p1 - 1 were written: blocks they filled go to memory */

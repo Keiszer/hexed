@@ -24,6 +24,7 @@ int  sc3_qsa8_pick(float *scores, uint32_t n, const uint16_t *rows, const uint32
 /* the same in three parts, for more than 512 candidates: list; exact scores of candidates from .. to of c->k (from: a multiple of 4), by any threads; end */
 struct sc3_qsa8_choice { uint32_t np, n, sure, k, all; };
 int  sc3_qsa8_list(const float *scores, uint32_t n, uint32_t *near, struct sc3_qsa8_choice *c); /* 0, or below 0 */
+void sc3_qsa8_exact_rows(const uint16_t *rows, uint32_t n, const float *q, float *x); /* of n rows side by side; x has room for three more */
 void sc3_qsa8_exact(const struct sc3_qsa8_choice *c, const uint16_t *rows, const uint32_t *map, uint32_t had, uint32_t base, const float *q, uint32_t *near, uint32_t from, uint32_t to);
 uint32_t sc3_qsa8_rank(const float *x, uint32_t n, uint32_t want, uint32_t *ties); /* bits of the score of rank want among n exact ones (aligned, >= +0); *ties: how many of its equals belong to the best */
 int  sc3_qsa8_end(const struct sc3_qsa8_choice *c, float *scores, const uint16_t *rows, const uint32_t *map, uint32_t had, uint32_t base, const float *q, const uint32_t *near, uint32_t *at, uint32_t *exact);

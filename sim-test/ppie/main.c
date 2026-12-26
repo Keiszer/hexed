@@ -35,11 +35,11 @@ int sim_pop(dma_ring *r, uint64_t us) { if (r->push_idx == r->pop_idx) return 0;
 static __fp16 pat[2][8192] A; /* a result block of 64 is another block of the input times a pattern */
 static void mat(uint32_t id, const __fp16 *x, __fp16 *y, uint32_t R) { for (uint32_t b = 0; b < R / 64; b++) { const HVX_Vector v = ((const HVX_Vector *)x)[(b * 7 + id * 5 + b / 32) % 32]; /* like HMX, infinities and NaN are not handed on */
     const HVX_VectorPred q = Q6_Q_vcmp_gt_VhVh(Q6_Vh_vsplat_R(0x7C00), Q6_V_vand_VV(v, Q6_Vh_vsplat_R(0x7FFF))); ((HVX_Vector *)y)[b] = Q6_Vhf_vmpy_VhfVhf(Q6_V_vand_QV(q, v), ((const HVX_Vector *)pat[id - 1])[b]); } }
-static int back; static unsigned long long worst; static int sc3_pp_ie_share(struct sc3_ctx *c, uint32_t tid); static int sc3_pp_mat_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid);
+static int back; static unsigned long long worst; static int sc3_pp_ie_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid); static int sc3_pp_mat_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid);
 static int sc3_tok_phase(struct sc3_ctx *c, uint32_t kind) { int bad = 0;
     if (kind == 52u) { const struct sc3_ppx *o = &c->ppx; if (!o->check || o->K != 2048 || o->xs != 2048 || o->ys != o->R || o->M > 64) return -98; for (uint32_t t = 0; t < o->M; t++) mat((uint32_t)o->w, o->x + t * 2048, o->y + t * o->ys, o->R); return 0; }
     if (kind != 53u) return -97; unsigned long long m = 0;
-    for (int i = 0; i < 8; i++) { const unsigned long long t0 = hexagon_sim_read_pcycles(); const int rc = sc3_pp_ie_share(c, back ? 7 - i : i); const unsigned long long d = hexagon_sim_read_pcycles() - t0; if (rc) bad = rc; m += d; } worst += m; return bad; }
+    for (int i = 0; i < 8; i++) { const unsigned long long t0 = hexagon_sim_read_pcycles(); const int rc = sc3_pp_ie_share(c, 0, back ? 7 - i : i); const unsigned long long d = hexagon_sim_read_pcycles() - t0; if (rc) bad = rc; m += d; } worst += m; return bad; }
 #include "sc3_pp_ie.inc"
 #define N 20
 #define CAP 64u

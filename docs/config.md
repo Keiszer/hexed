@@ -107,12 +107,13 @@ A flag given twice is an error.
 | `--top-p` | `top-p` | above 0 to 1 | today 1; planned: the model's own | sample only from the likeliest tokens holding this share; today refused unless `--temp` is above 0 | today |
 | `--top-k` | `top-k` | 0 (off) or more | planned: the model's own, else 20 | sample only from this many of the likeliest tokens | planned |
 | `--min-p` | `min-p` | 0 (off) to 1 | planned: the model's own, else 0 | drop tokens less likely than this share of the likeliest one | planned |
+| `--presence-penalty` | `presence-penalty` | -2 to 2 | planned: the maker's value, else 0 | makes words that already occurred less likely | planned |
 | `--repeat-penalty`, `--repeat-last-n` | same names | numbers | planned: the model's own, else off | makes repetitions less likely, looking back this many tokens | planned |
 | `-s`, `--seed` | `seed` | whole number | random, printed | repeatable sampling | today (`--seed`) |
 
 **Where the sampling values are to come from (planned),** first one found, for each value by itself: the request; a flag;
 the config file; the GGUF (`general.sampling.*`, the same keys that llama.cpp reads); a `generation_config.json` beside
-it; what the maker recommends for this kind of model; and at last temperature 0.6, top-p 0.95, top-k 20. Quasar's GGUF,
+it; what the maker recommends for this kind of model; and at last temperature 1.0, top-p 0.95, top-k 20. Quasar's GGUF,
 for example, holds temperature 1.0, top-p 0.95, top-k 20. Today the internal programs ignore these keys.
 
 ### Chat and reasoning
@@ -287,5 +288,4 @@ combination, which is **planned** to become what a Quasar build does by itself. 
 | `SC3_LIVE_SEQ1024` | context of 1,024 tokens for Qwen3 | (set, not the Quasar limit) | | on | |
 | `SC3_LIVE_SEQ32768` | 32,768 instead; not tested as a normal build | - | - | off | not with `SEQ1024` |
 
-Batches need the host program built to match: `TWO_TOK=1 PP_BATCH=1 bash cli/quasar/build-quasar.sh ...`. At present
-`quasar_gen` compiles only with `PP_BATCH`; see [building.md](building.md).
+Batches need the host program built to match: `TWO_TOK=1 PP_BATCH=1 bash cli/quasar/build-quasar.sh ...`.

@@ -1,6 +1,7 @@
 /* See sc3_pp_ie.h. */
 #include "sc3_pp_ie.h"
 #include "sc3_pp_hvx.h"
+#include "sc3_pp_dma.h"
 #include "sc3_pp_gdn_layer.h"
 #include "sc3_qwen4_indexer_hvx.h"
 #include "elem_hvx.h"
@@ -139,7 +140,7 @@ int sc3_ppe_share(struct sc3_ppe *o, uint32_t tid) {
 #endif
 #if SC3_PPE_PICK_HMX
     case SC3_PPE_IDX_HW: while ((t = take(o)) < (o->list ? 160u : 32u)) hm_weights(o, t); break;
-    case SC3_PPE_IDX_HK: { const uint32_t n = p0 + np - o->base < SC3_PPE_HP_POOLS ? p0 + np - o->base : SC3_PPE_HP_POOLS; while ((t = take(o)) < (n + 31u) / 32u) hk_keys(o, t, n); break; }
+    case SC3_PPE_IDX_HK: { const uint32_t n = portion(o, p0 + np); while ((t = take(o)) < (n + 31u) / 32u) hk_keys(o, t, n); break; }
 #endif
     default: rc = -77;
     }

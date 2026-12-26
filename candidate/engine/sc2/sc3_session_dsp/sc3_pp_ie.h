@@ -13,6 +13,7 @@
  *   IDX_PW     its keys to VTCM           IDX_PICK scores of those a token may see; the best 512 of these and of its best so far, as pool numbers in order.
  *              Ties go to the lower pool as in the one-token step: the best so far come first and are in order */
 #include <stdatomic.h>
+#include "gemv_kernels.h"
 #include <stdint.h>
 #ifdef SC3_QWEN4_QSA_Q8
 #include "sc3_qsa_q8.h"
@@ -52,10 +53,19 @@ enum { SC3_PPE_ENG_IN, SC3_PPE_ENG_GATE, SC3_PPE_ENG_APPLY, SC3_PPE_IDX_W, SC3_P
 #define SC3_PPE_HP_BIAS   0x7A0000u
 #define SC3_PPE_HM_UNIT   0x280000u  /* IDX_HMAT: [4 and 16 strips][64] tiles of the key and query matrices, then a ring of units: 64 tiles of inputs, 20 of results */
 #define SC3_PPE_HM_UNIT_B 0x30000u
-#define SC3_PPE_HP_VTCM   0x7A0100u
+#ifndef SC3_PPE_HP_GOT
+#define SC3_PPE_HP_GOT    0x7A0100u  /* a thread: scores of new candidates, gathered; vgather needs both in one page of memory, and the DSP's VTCM is one */
+#endif
+#define SC3_PPE_HP_GOT_B  0x1C00u
+#define SC3_PPE_HP_ROWS   0x7AE100u  /* a thread: rows for the exact scores of a pair of tokens */
+#define SC3_PPE_HP_ROWS_N 64u        /* a token; more come through the cache */
+#define SC3_PPE_HP_VTCM   0x7E6100u
 #define SC3_PPE_HP_CAND   2560u      /* candidates of a token, with their pools */
 #define SC3_PPE_HP_CAND_B 15488u
 #define SC3_PPE_HP_AT(M)  ((uint64_t)(M) * 4096u) /* the candidates, in the work area behind q */
+#ifndef SC3_PPE_HP_AIM
+#define SC3_PPE_HP_AIM    900u       /* pools the first limit should let through, when it comes from one portion of several */
+#endif
 #ifndef SC3_PPE_HP_BAND
 #define SC3_PPE_HP_BAND   0.02f      /* of the score, and 0.25% of the limit: scored exactly */
 #endif
@@ -73,11 +83,12 @@ struct sc3_ppe {
     const uint16_t *wq; const float *q_norm; float *q; uint32_t *list, t0, base; uint8_t *k8 /* SC3_QWEN4_QSA_Q8: the 8-bit blocks; pools then has the rows */; /* q: [M][512], and [M][512] scores of the list after it; base: the portion's first pool */
 #if SC3_PPE_PICK_HMX
     uint8_t (*cand)[SC3_PPE_HP_CAND_B]; struct { _Alignas(128) atomic_uint at, done, in; } hp[SC3_PPE_HP_RING]; struct { _Alignas(128) uint32_t have, k; } hth[SC3_PPE_NT]; _Alignas(128) atomic_uint scored;
+    uint32_t ways, round; atomic_uint again; uint8_t lost[8192]; /* IDX_HSCORE: portions; 1: only the tokens in lost, again of them, whose first limit was too high */
 #endif
 };
 #if SC3_PPE_PICK_HMX
 void sc3_ppe_score_reset(struct sc3_ppe *o);              /* before IDX_HSCORE and IDX_HMAT */
-int sc3_ppe_score_poll(struct sc3_ppe *o, uint32_t tid);  /* IDX_HSCORE, step by step: 1, 0 waiting, 2 done; -65: the candidates of a token do not fit */
+int sc3_ppe_score_poll(struct sc3_ppe *o, dma_ring *r, uint32_t tid);  /* IDX_HSCORE, step by step: 1, 0 waiting, 2 done; -65: the candidates of a token do not fit */
 int sc3_ppe_mat_poll(struct sc3_ppe *o, uint32_t tid);    /* IDX_HMAT, the same: raw keys of all tokens, and from t0 on (list set) queries, normed and turned; -55 */
 #endif
 int sc3_ppe_share(struct sc3_ppe *o, uint32_t tid); /* the thread's part of o->phase: 0, or -55: a value is not finite */

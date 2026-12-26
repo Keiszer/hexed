@@ -10,7 +10,7 @@ will not be installed for users later:
 
 ## What you need
 
-- Hexagon SDK 6.7.0.0 with Hexagon Tools 21.0.04, from Qualcomm, under Qualcomm's terms. It is not included.
+- Hexagon SDK 6.7.0.0 with Hexagon Tools 21.0.04, from Qualcomm, under Qualcomm's terms. It is not included. See [sdk.md](sdk.md).
 - On an ARM64 host: FEX (the SDK tools are x86-64) and its root file system mounted at `$XDG_RUNTIME_DIR/llama-x86root`.
 - llama.cpp build b12977: ggml headers and `libggml-cpu`, `libggml-base`.
 - `libcdsprpc` from fastrpc 1.0.10 (the build checks its hash).
@@ -30,8 +30,14 @@ KEEP_MNT=1 SC3_QWEN4_QUASAR=1 SC3_TWO_TOK=1 SC3_PP_BATCH=1 \
 TWO_TOK=1 PP_BATCH=1 bash cli/quasar/build-quasar.sh out candidate/engine/sc2/build-sc3-session-quasar
 ```
 
-Note: at this snapshot `quasar_gen` does not compile without `PP_BATCH` (`g_batch` is declared only with it), so
-both steps turn batches on. The pair of commands above has not been run from a fresh clone.
+For the speeds in [benchmarks.md](benchmarks.md), add these to step 1; they are not the default yet:
+
+```sh
+SC3_QWEN4_QSA_BLOCKS=1 SC3_QWEN4_QSA_Q8=1 SC3_QWEN4_FA_ROWS=1 SC3_QWEN4_MOE_LEAN=1 SC3_QWEN4_GDN_LAZY=1 \
+  SC3_QWEN4_MOE_STREAM=1 SC3_QWEN4_AHEAD=1 SC3_PP_INT=1
+```
+
+The commands above have not been run from a fresh clone yet.
 
 ## Run
 

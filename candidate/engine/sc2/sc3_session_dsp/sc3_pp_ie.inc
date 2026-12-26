@@ -19,17 +19,18 @@ static int sc3_pp_mat_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) {
     return rc < 0 ? rc : 0;
 }
 #if SC3_PPE_PICK_HMX
-static int sc3_pp_score_share(struct sc3_ctx *c, uint32_t tid) { /* IDX_HSCORE and IDX_HMAT: thread 7 has HMX, the others wait for it and it for them */
+static int sc3_pp_score_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) { /* IDX_HSCORE and IDX_HMAT: thread 7 has HMX, the others wait for it and it for them */
     struct sc3_ppe *o = &c->ppe; uint64_t last = HAP_perf_get_qtimer_count(); int rc; const int hmx = tid == SC3_PPE_NT - 1u; int z = 0;
     if (hmx && HAP_compute_res_hmx_lock(c->vtcm_rctx) != 0) { atomic_compare_exchange_strong(&o->err, &z, -42); return -42; }
-    while ((rc = o->phase == SC3_PPE_IDX_HMAT ? sc3_ppe_mat_poll(o, tid) : sc3_ppe_score_poll(o, tid)) == 0 || rc == 1) { const uint64_t n = HAP_perf_get_qtimer_count(); if (rc) { last = n; continue; } if (n - last > SC3_PP_STALL) { z = 0; atomic_compare_exchange_strong(&o->err, &z, -38); } asm volatile("pause(#64)"); }
+    while ((rc = o->phase == SC3_PPE_IDX_HMAT ? sc3_ppe_mat_poll(o, tid) : sc3_ppe_score_poll(o, r, tid)) == 0 || rc == 1) { const uint64_t n = HAP_perf_get_qtimer_count(); if (rc) { last = n; continue; } if (n - last > SC3_PP_STALL) { z = 0; atomic_compare_exchange_strong(&o->err, &z, -38); } asm volatile("pause(#64)"); }
     if (hmx) HAP_compute_res_hmx_unlock(c->vtcm_rctx);
+    if (rc < 0 && !hmx && sc3_moeo_drain(r)) return -41;
     return rc < 0 && rc != -65 ? rc : 0;
 }
 #endif
-static int sc3_pp_ie_share(struct sc3_ctx *c, uint32_t tid) { const uint64_t t = HAP_perf_get_qtimer_count(); const int rc
+static int sc3_pp_ie_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) { const uint64_t t = HAP_perf_get_qtimer_count(); const int rc
 #if SC3_PPE_PICK_HMX
-        = c->ppe.phase == SC3_PPE_IDX_HSCORE || c->ppe.phase == SC3_PPE_IDX_HMAT ? sc3_pp_score_share(c, tid) : sc3_ppe_share(&c->ppe, tid);
+        = c->ppe.phase == SC3_PPE_IDX_HSCORE || c->ppe.phase == SC3_PPE_IDX_HMAT ? sc3_pp_score_share(c, r, tid) : sc3_ppe_share(&c->ppe, tid);
 #else
         = sc3_ppe_share(&c->ppe, tid);
 #endif
@@ -111,6 +112,9 @@ __attribute__((noinline)) static int sc3_pp_idx_run(struct sc3_ctx *c, uint32_t 
     if (!both && ((rc = sc3_pp_ie_phase(c, SC3_PPE_IDX_W)) != 0 || (rc = sc3_pp_ie_phase(c, SC3_PPE_IDX_KEY)) != 0)) return rc;
     for (uint32_t i = pos; i < pos + M; i++) meta[2u * i] = meta[2u * i + 1u] = i;
     if ((rc = sc3_pp_ie_phase(c, SC3_PPE_IDX_POOL)) != 0) return rc;
+#if SC3_PPE_PICK_HMX
+    if (pick) qurt_mem_cache_clean((qurt_addr_t)((uintptr_t)o->pools + (size_t)(pos / 4u) * 256u), (qurt_size_t)((np - pos / 4u) * 256u), QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE); /* the new rows, for the transfers; the older ones are in memory since the batch before (sc3_pp_hc_run) */
+#endif
 #ifdef SC3_QWEN4_QSA_BLOCKS
 #ifdef SC3_QWEN4_QSA_Q8
     sc3_qsa_blk_clean((const uint16_t *)o->k8, pos / 4u, (pos + M) / 4u);
@@ -124,11 +128,14 @@ __attribute__((noinline)) static int sc3_pp_idx_run(struct sc3_ctx *c, uint32_t 
         rc = -65;
 #if SC3_PPE_PICK_HMX
         if ((uint64_t)c->vtcm_size >= SC3_PPE_HP_VTCM) { o->cand = (uint8_t (*)[SC3_PPE_HP_CAND_B])(wa + SC3_PPE_HP_AT(cap)); rc = 0;
-            for (o->base = 0; !rc && o->base < np; o->base += SC3_PPE_HP_POOLS) if (!(rc = sc3_pp_ie_phase(c, SC3_PPE_IDX_HK))) { sc3_ppe_score_reset(o); rc = sc3_pp_ie_phase(c, SC3_PPE_IDX_HSCORE); }
+            o->ways = (np + SC3_PPE_HP_POOLS - 1u) / SC3_PPE_HP_POOLS; atomic_store(&o->again, 0u);
+            for (o->round = 0; !rc && (!o->round || (o->round == 1u && atomic_load(&o->again))); o->round++)
+                for (o->base = 0; !rc && o->base < np; o->base += SC3_PPE_HP_POOLS) if (!(rc = sc3_pp_ie_phase(c, SC3_PPE_IDX_HK))) { sc3_ppe_score_reset(o); rc = sc3_pp_ie_phase(c, SC3_PPE_IDX_HSCORE); }
             if (rc && rc != -65) return rc; }
 #endif
         if (rc) for (o->base = 0; o->base < np; o->base += SC3_PPE_PICK_POOLS) for (uint32_t p = SC3_PPE_IDX_PW; p <= SC3_PPE_IDX_PICK; p++) if ((rc = sc3_pp_ie_phase(c, p)) != 0) return rc;
-        const uint32_t *l = o->list + (size_t)(M - 1u) * 512u; uint32_t n = 0;
+        uint32_t *l = o->list + (size_t)(M - 1u) * 512u, n = 0;
+        for (uint32_t gap = 256u; gap; gap /= 2u) for (uint32_t i = gap; i < 512u; i++) { const uint32_t v = l[i]; uint32_t k = i; for (; k >= gap && l[k - gap] > v; k -= gap) l[k] = l[k - gap]; l[k] = v; } /* the next single tokens want it in order */
         for (uint32_t k = 0; k < 512u; k++) for (uint32_t i = 0; i < 4u; i++) sel[n++] = l[k] * 4u + i;
         for (uint32_t i = np * 4u; i < pos + M; i++) sel[n++] = i;
         st->sel_count = n;

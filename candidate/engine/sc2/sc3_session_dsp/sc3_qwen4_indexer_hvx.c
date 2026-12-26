@@ -487,7 +487,88 @@ void sc3_qsa_blk_clean(const uint16_t *pools, uint32_t p0, uint32_t p1) {
 #ifdef SC3_QWEN4_QSA_Q8
 static struct sc3_qsa8_choice blk_choice; /* of the one-token step, between sc3_qsa_blk_list and sc3_qsa_opt_finish */
 static uint32_t blk_listed;
+/* The search for the limit, the list of what lies above it and the exact scores near it, shared out (one-token step, more than SC3_QSA_SHARE pools; j->mark). The limit moves less than an octave
+ * from one token to the next (3 to 10 on real inputs, 99.95 % of 2,000 steps), so:
+ *   behind its own scores every thread counts them against 16 marks, an eighth of an octave apart, around the last token's limit; the limit lies between two of them;
+ *   every thread counts against 16 marks between those two, which leaves less than 0.1;
+ *   every thread lists its pools above that, less the band, and scores its own within the band exactly. Its list, exact scores and what they belong to go into its own room;
+ *   sc3_qsa_blk_list puts the lists together, sc3_qsa8_end chooses.
+ * Whatever goes wrong with the marks, sc3_qsa8_list does it as before. The choice is the same either way: the best 512 by exact score, and every score within the band is an exact one. */
+#define MARKS  16u
+#define MARK_STEP 0x100000 /* of a float's bits: an eighth of an octave */
+#define MARK_FROM(j) ((int32_t)*(j)->mark - (int32_t)(MARKS / 2u) * MARK_STEP)
+static uint32_t blk_above[8][32] __attribute__((aligned(128))); /* by thread and mark */
+static struct { uint32_t n, sure, k, pad[29]; } blk_part[8] __attribute__((aligned(128))); /* of each thread's list */
+static uint32_t blk_counted; /* 1, 2: the last scores were counted against the first, the second marks; 3: listed */
+static int32_t blk_low;      /* bits of the mark the limit is above; the next one is at blk_low + MARK_STEP / 16 when listed */
+static inline int32_t fbits(float f) { int32_t b; memcpy(&b, &f, 4); return b; }
+static inline float ffrom(int32_t b) { float f; memcpy(&f, &b, 4); return f; }
+static inline uint32_t lanes(HVX_Vector v) { for (int r = 64; r >= 4; r >>= 1) v = Q6_Vw_vadd_VwVw(v, Q6_V_vror_VR(v, r)); return (uint32_t)Q6_R_vextract_VR(v, 0); }
+_Static_assert(SC3_QSA_SHARE >= 512u, "up to 512 pools nothing is chosen");
+/* What only j->mark needs stays out of the way of the tokens without it: as part of the common functions it cost them 24 us a token (more code to fetch, a counter to clear in every thread). */
+#define ASIDE __attribute__((noinline)) /* not cold, which would compile for size */
+/* Is there a mark to count against? Its lowest neighbour has to be a positive number, its highest a finite one. */
+static inline int blk_marks(const struct sc3_qsa_job *j) { return j->n_pools > SC3_QSA_SHARE && *j->mark > MARKS * (uint32_t)MARK_STEP && *j->mark < 0x7F800000u - MARKS * (uint32_t)MARK_STEP; }
+/* how many of scores p0 .. p1 (p0 a multiple of 32) lie above each mark, added to to. Scores are finite and >= +0: their bits order like whole numbers */
+static ASIDE void blk_count(const struct sc3_qsa_job *j, uint32_t p0, uint32_t p1, int32_t from, int32_t step, uint32_t *to) {
+    const HVX_Vector *v = (const HVX_Vector *)j->scores, one = Q6_V_vsplat_R(1);
+    for (uint32_t h = 0; h < MARKS && p0 < p1; h += 8u) {
+        HVX_Vector a[8], t[8];
+        #pragma unroll
+        for (uint32_t i = 0; i < 8u; i++) { a[i] = Q6_V_vzero(); t[i] = Q6_V_vsplat_R(from + (int32_t)(h + i) * step); }
+        for (uint32_t p = p0; p < p1; p += 32u) { HVX_Vector s = v[p / 32u]; if (p1 - p < 32u) s = Q6_V_vand_QV(Q6_Q_vsetq_R((int)((p1 - p) * 4u)), s); /* 0 lies above none */
+            #pragma unroll
+            for (uint32_t i = 0; i < 8u; i++) a[i] = Q6_Vw_condacc_QVwVw(Q6_Q_vcmp_gt_VwVw(s, t[i]), a[i], one); }
+        for (uint32_t i = 0; i < 8u; i++) to[h + i] += lanes(a[i]);
+    }
+}
+ASIDE uint32_t sc3_qsa_blk_look(const struct sc3_qsa_job *j) {
+    const uint32_t was = blk_counted; uint32_t i = MARKS; blk_counted = 0u;
+    if ((was != 1u && was != 2u) || j->keys_only || !blk_marks(j)) { if (was == 3u) blk_counted = 3u; return 0u; }
+    while (i > 0u) { uint32_t n = 0; for (uint32_t t = 0; t < 8u; t++) n += blk_above[t][i - 1u]; if (n >= 512u) break; i--; }
+    if (i == 0u || (i == MARKS && was == 1u)) return 0u; /* the limit is not between two marks */
+    blk_low = was == 1u ? MARK_FROM(j) + (int32_t)(i - 1u) * MARK_STEP : blk_low + (int32_t)(i - 1u) * (MARK_STEP / 16); blk_counted = was + 1u; return was + 1u;
+}
+static ASIDE void blk_share(const struct sc3_qsa_job *j, uint32_t tid, uint32_t nth) {
+    static const uint32_t one_bit[32] __attribute__((aligned(128))) = { 1u, 1u << 1, 1u << 2, 1u << 3, 1u << 4, 1u << 5, 1u << 6, 1u << 7, 1u << 8, 1u << 9, 1u << 10, 1u << 11, 1u << 12, 1u << 13, 1u << 14, 1u << 15,
+        1u << 16, 1u << 17, 1u << 18, 1u << 19, 1u << 20, 1u << 21, 1u << 22, 1u << 23, 1u << 24, 1u << 25, 1u << 26, 1u << 27, 1u << 28, 1u << 29, 1u << 30, 1u << 31 };
+    const uint32_t np = j->n_pools, nb = (np + 31u) / 32u, b0 = nb * tid / nth, b1 = nb * (tid + 1u) / nth;
+    if (j->exact == 2u) { memset(blk_above[tid], 0, sizeof blk_above[0]); blk_count(j, b0 * 32u, b1 * 32u < np ? b1 * 32u : np, blk_low, MARK_STEP / 16, blk_above[tid]); return; }
+    const float down = ffrom(blk_low) - SC3_QSA8_BAND, up = ffrom(blk_low + MARK_STEP / 16) + SC3_QSA8_BAND; uint32_t *const near = sc3_qsa8_room[tid], *const todo = near + 2u * (SC3_QSA8_NEAR + 32u), n = 0, sure = 0, k = 0; /* TODO of sc3_qsa_q8.c */
+    const HVX_Vector *v = (const HVX_Vector *)j->scores, vd = Q6_V_vsplat_R(down > 0 ? fbits(down) : -1), vu = Q6_V_vsplat_R(fbits(up)), bit = *(const HVX_Vector *)one_bit;
+    for (uint32_t b = b0; b < b1; b++) { /* as sc3_qsa8_list */
+        const HVX_Vector s = v[b]; HVX_VectorPred y = Q6_Q_vcmp_gt_VwVw(s, vd); if (np - b * 32u < 32u) y = Q6_Q_and_QQ(y, Q6_Q_vsetq_R((int)((np - b * 32u) * 4u)));
+        const HVX_VectorPair o = Q6_W_vdeal_VVR(Q6_V_vand_QV(Q6_Q_vcmp_gt_VwVw(s, vu), bit), Q6_V_vand_QV(y, bit), -4); HVX_Vector w = Q6_V_vor_VV(Q6_V_lo_W(o), Q6_V_hi_W(o));
+        for (int r = 32; r >= 4; r >>= 1) w = Q6_V_vor_VV(w, Q6_V_vror_VR(w, r));
+        uint32_t c = (uint32_t)Q6_R_vextract_VR(w, 0); if (!c) continue;
+        const uint32_t e = (uint32_t)Q6_R_vextract_VR(w, 64) & c; if (n + 32u > SC3_QSA8_NEAR) { n = SC3_QSA8_NEAR + 1u; k = 0u; break; } /* no room */
+        for (; c; c &= c - 1u) { const uint32_t i = (uint32_t)__builtin_ctz(c), yes = e >> i & 1u; near[n++] = (b * 32u + i) | yes << 31; todo[k] = b * 32u + i; k += yes ^ 1u; sure += yes; }
+    }
+    const struct sc3_qsa8_choice mine = { .np = np, .n = n, .sure = sure, .k = k };
+    if (k) sc3_qsa8_exact(&mine, j->pools, 0, 0u, 0u, j->q_out, near, 0u, k);
+    blk_part[tid].n = n; blk_part[tid].sure = sure; blk_part[tid].k = k;
+}
+/* the lists one after another in the first room, their exact scores too. 1: there was no room */
+static int blk_join(const struct sc3_qsa_job *j, struct sc3_qsa8_choice *ch) {
+    uint32_t *const near = sc3_qsa8_room[0], *const x = near + SC3_QSA8_NEAR + 32u, n = 0, sure = 0, k = 0; /* X_OF of sc3_qsa_q8.c */
+    for (uint32_t t = 0; t < 8u; t++) { const uint32_t m = blk_part[t].n, e = blk_part[t].k; if (n + m > SC3_QSA8_NEAR) return 1;
+        if (t) { memcpy(near + n, sc3_qsa8_room[t], m * 4u); memcpy(x + k, sc3_qsa8_room[t] + SC3_QSA8_NEAR + 32u, e * 4u); }
+        n += m; k += e; sure += blk_part[t].sure; }
+    if (sure > 512u || n < 512u) return -64;
+    *ch = (struct sc3_qsa8_choice){ .np = j->n_pools, .n = n, .sure = sure, .k = sure < 512u ? k : 0u }; *j->mark = (uint32_t)blk_low;
+    return ch->k < 512u - sure ? -64 : 0;
+}
+static ASIDE int blk_list_marks(const struct sc3_qsa_job *j) { /* sc3_qsa_blk_list with j->mark */
+    const uint32_t shared = blk_counted == 3u; int rc = 1; blk_listed = blk_counted = 0u; if (j->keys_only || j->n_pools <= 512u) return 0;
+    if (shared) { if ((rc = blk_join(j, &blk_choice)) < 0) return rc; if (rc == 0) { blk_listed = 1u; return 0; } } /* its exact scores are there */
+    {
+        if ((rc = sc3_qsa8_list(j->scores, j->n_pools, sc3_qsa8_room[0], &blk_choice)) != 0) return rc;
+        *j->mark = blk_choice.all || !blk_choice.k ? 0u : (uint32_t)fbits(j->scores[sc3_qsa8_room[0][2u * (SC3_QSA8_NEAR + 32u)]]); /* the first one within the band: near enough */
+    }
+    blk_listed = 1u; return blk_choice.k != 0u;
+}
 int sc3_qsa_blk_list(const struct sc3_qsa_job *j) { /* past 512 pools, after the scores: 1: every thread then calls sc3_qsa_blk_exact_worker; 0: nothing to share; below 0: failed */
+    if (j->mark) return blk_list_marks(j);
     blk_listed = 0u; if (j->keys_only || j->n_pools <= 512u) return 0;
     const int rc = sc3_qsa8_list(j->scores, j->n_pools, sc3_qsa8_room[0], &blk_choice); if (rc) return rc;
     blk_listed = 1u; return blk_choice.k != 0u;
@@ -496,17 +577,22 @@ void sc3_qsa_blk_exact_worker(const struct sc3_qsa_job *j, uint32_t tid, uint32_
     const uint32_t g = (blk_choice.k + 3u) / 4u; sc3_qsa8_exact(&blk_choice, j->pools, 0, 0u, 0u, j->q_out, sc3_qsa8_room[0], g * tid / nth * 4u, g * (tid + 1u) / nth * 4u);
 }
 #endif
-int sc3_qsa_blk_score_worker(const struct sc3_qsa_job *j, dma_ring *r, uint32_t tid, uint32_t nth) {
+/* marks, a constant: count the scores against j->mark's marks, too */
+static inline __attribute__((always_inline)) int blk_score(const struct sc3_qsa_job *j, dma_ring *r, uint32_t tid, uint32_t nth, const int marks) {
 #ifdef SC3_QWEN4_QSA_Q8
-    if (j->exact) { sc3_qsa_blk_exact_worker(j, tid, nth); return 0; }
+#define BLK_COUNT(p0, p1) do { const uint32_t e_ = (p1); if (marks) blk_count(j, p0, e_ < j->n_pools ? e_ : j->n_pools, MARK_FROM(j), MARK_STEP, blk_above[tid & 7u]); } while (0)
+#else
+    (void)marks;
+#define BLK_COUNT(p0, p1) do { } while (0)
 #endif
     const uint32_t nb = (j->n_pools + 31u) / 32u, full = j->n_pools / 32u, b0 = nb * tid / nth, b1 = nb * (tid + 1u) / nth, end = b1 < full ? b1 : full;
     uint8_t *slots = j->vtcm + 8192u + tid * 4u * SC3_QSA_OPT_SLOT; const uint8_t *q = j->vtcm + SC3_QSA_BLK_Q, *k = BLK_KEYS(j); int rc = 0;
 #ifdef SC3_QWEN4_AHEAD
     if (j->n_ahead) { /* they are there; what this token has changed comes through the cache */
         const uint32_t a0 = j->n_ahead * tid / nth, a1 = j->n_ahead * (tid + 1u) / nth;
-        if (a1 > a0) { if (gg_pop_timeout(r, 20000000ull) <= 0) return -41; rc |= BLK_SCORE(j->ahead + tid * SC3_QSA_AHEAD_T, a1 - a0, (a1 - a0) * 32u, q, j->scores + (size_t)a0 * 32u); }
+        if (a1 > a0) { if (gg_pop_timeout(r, 20000000ull) <= 0) return -41; rc |= BLK_SCORE(j->ahead + tid * SC3_QSA_AHEAD_T, a1 - a0, (a1 - a0) * 32u, q, j->scores + (size_t)a0 * 32u); BLK_COUNT(a0 * 32u, a1 * 32u); }
         if (tid == 0u) for (uint32_t b = j->n_ahead; b < nb; b++) rc |= BLK_SCORE(k + (size_t)b * BLK_BYTES, 1u, j->n_pools - b * 32u < 32u ? j->n_pools - b * 32u : 32u, q, j->scores + (size_t)b * 32u);
+        if (tid == 0u) BLK_COUNT(j->n_ahead * 32u, nb * 32u);
         return rc ? -55 : 0;
     }
 #endif
@@ -524,10 +610,26 @@ int sc3_qsa_blk_score_worker(const struct sc3_qsa_job *j, dma_ring *r, uint32_t 
     if (b0 >= end && j->then && j->then(j->then_arg, r, tid) != 0) goto lost;
 #endif
     if (b1 > full) rc |= BLK_SCORE(k + (size_t)full * BLK_BYTES, 1u, j->n_pools % 32u, q, j->scores + (size_t)full * 32u);
+    BLK_COUNT(b0 * 32u, b1 * 32u);
     return rc ? -55 : 0;
 lost: /* leave no transfer behind for the next user of the ring */
     while (r->push_idx != r->pop_idx) if (gg_pop_timeout(r, 20000000ull) <= 0) break;
     return -41;
+}
+#ifdef SC3_QWEN4_QSA_Q8
+static ASIDE int blk_score_marks(const struct sc3_qsa_job *j, dma_ring *r, uint32_t tid, uint32_t nth) { /* sc3_qsa_blk_score_worker with j->mark */
+    if (j->exact > 1u) { blk_share(j, tid, nth); return 0; }
+    if (j->exact) { sc3_qsa_blk_exact_worker(j, tid, nth); return 0; }
+    const int marks = nth == 8u && blk_marks(j); memset(blk_above[tid & 7u], 0, sizeof blk_above[0]); if (tid == 0u) blk_counted = (uint32_t)marks;
+    return marks ? blk_score(j, r, tid, nth, 1) : blk_score(j, r, tid, nth, 0);
+}
+#endif
+int sc3_qsa_blk_score_worker(const struct sc3_qsa_job *j, dma_ring *r, uint32_t tid, uint32_t nth) {
+#ifdef SC3_QWEN4_QSA_Q8
+    if (j->mark) return blk_score_marks(j, r, tid, nth);
+    if (j->exact) { sc3_qsa_blk_exact_worker(j, tid, nth); return 0; }
+#endif
+    return blk_score(j, r, tid, nth, 0);
 }
 #endif
 #ifdef SC3_QWEN4_QSA_Q8

@@ -42,8 +42,8 @@ hexed everywhere --config my-model.json --port 9000   # or serve it
 |---|---|
 | Hardware | Snapdragon X2 Elite (Hexagon v81). Other DSP versions are not supported or tested. |
 | Operating system | Linux with FastRPC (`libcdsprpc`) |
-| Models | Qwen4 35B-A3B "Quasar" layout in IQ3_S (main target); Qwen3-1.7B |
-| Other models | Refused, with the reason. More are planned. |
+| Models | Quasar, a fine-tuned Qwen4 35B-A3B, in IQ3_S. The engine also has Qwen3-1.7B, but it cannot be run from this repository yet. |
+| Other models | Refused, with the reason. The aim is a wide variety: see [docs/models.md](docs/models.md). |
 
 Models are not included. Check the licence of each model you download.
 
@@ -61,23 +61,28 @@ Missing:
 
 ## Measured speed
 
-One laptop, Quasar IQ3_S. Not promises: speed depends on the options, the context and the clocks.
+One laptop, Quasar IQ3_S, with the fastest tested build options, which are not the default yet. Not promises: speed
+depends on the options, the context and the clocks. More in [docs/benchmarks.md](docs/benchmarks.md).
 
-| What | Figure | Conditions |
+| What | Tokens per second | Conditions |
 |---|---|---|
-| Answering, default options | about 38 tokens/s | short text |
-| Answering, fastest options | about 41 tokens/s | after 8,192 tokens |
-| Same | about 39 tokens/s | after 86,845 tokens |
-| Reading a prompt, batches of 4,096 | 1,527 tokens/s | 8,320 tokens |
-| Same | 1,140 tokens/s | 87,095 tokens |
+| Answering | about 41 | after 8,192 tokens |
+| Answering | about 39 | after 86,845 tokens |
+| Reading a prompt | 2,116 | 16,000 tokens, batches of 4,096 |
+| Reading a prompt | 1,850 | 87,095 tokens, batches of 4,096 |
 
-One DSP means one model and one request at a time. Where the figures come from: `docs/development.md`.
+One DSP means one model and one request at a time.
 
 ## Documentation
 
+- [docs/setup.md](docs/setup.md): from a new laptop to the first answer.
+- [docs/models.md](docs/models.md): what runs, weight formats, where to get models.
+- [docs/benchmarks.md](docs/benchmarks.md): speed and accuracy, and how they were measured.
 - [docs/building.md](docs/building.md): what you need, how to build the engine and try it.
+- [docs/sdk.md](docs/sdk.md): getting and installing Qualcomm's Hexagon SDK, which the build needs.
 - [docs/config.md](docs/config.md): config file, all flags, environment variables and build switches.
 - [docs/development.md](docs/development.md): design rules, build switches, measurements, tests.
+- [docs/security.md](docs/security.md): using hexed safely. Reporting a problem: [SECURITY.md](SECURITY.md).
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to change things.
 
 ## Licence
