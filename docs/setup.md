@@ -89,6 +89,12 @@ gives that group access to `/dev/dma_heap/system`. If you are not in the group:
 sudo usermod -aG fastrpc "$USER"     # then log out and in again
 ```
 
+Without such a group, for yourself and until the next restart:
+
+```sh
+sudo setfacl -m "u:$USER:rw" /dev/fastrpc-cdsp /dev/dma_heap/system
+```
+
 **FastRPC shell for unsigned programs.** The engine is loaded as an unsigned module and needs this file:
 
 ```sh
