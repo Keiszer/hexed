@@ -1,13 +1,34 @@
 # hexed
 
-An inference engine for the Hexagon v81 DSP of the Snapdragon X2 Elite, on Linux. It loads GGUF models and runs
-their matrix work on the DSP with its own HVX and HMX kernels; the host program drives it over FastRPC.
+Runs large language models on the Hexagon DSP of the Snapdragon X2 Elite, on Linux. It loads GGUF files and does the
+matrix work on the DSP with its own HVX and HMX kernels.
 
-**Status: experimental research code, developed and tested on one laptop.** There is no server, no chat interface
-and no `hexed` command yet. Today's programs are `hexrun` and `quasar_gen`, which take a prompt and print text.
-Building needs Qualcomm's SDK and has only been done on that laptop.
+> **Status: experimental, and the `hexed` command does not exist yet.** This repository holds the engine it will be
+> built on, developed and tested on one laptop. The commands below are the plan. To try the engine as it is, see
+> [docs/building.md](docs/building.md).
 
 Not affiliated with or endorsed by Qualcomm. Snapdragon and Hexagon are trademarks of their owners.
+
+## The command (planned)
+
+| Command | What it will do |
+|---|---|
+| `hexed here` | Starts a server on this machine only and opens a chat and coding agent (Pi-Bolt) in the terminal. Closing it stops the server. Needs Pi-Bolt installed. |
+| `hexed everywhere` | Starts the server for other machines on the network, with an API key. |
+| `hexed simmer` | Tries settings on this machine for a given model, context size and cache format, and writes the best ones as a config file. |
+| `hexed describe` | Says what a GGUF holds, how much memory it needs and whether the engine can run it. |
+
+```sh
+hexed simmer MODEL.gguf -c 65536 -o my-model.json     # find good settings once
+hexed here --config my-model.json                     # chat with it
+hexed everywhere --config my-model.json --port 9000   # or serve it
+```
+
+- The server is to speak the OpenAI API, including tool calls.
+- Settings come from a config file, which holds the path to the model, too. Every setting is also a flag, named as in
+  llama.cpp, and flags win.
+- `simmer` aims for the fastest answers, or with `--mode efficient` for the least energy.
+- Models with an engram table find it by themselves: in the GGUF itself, in another part of it, or next to it.
 
 ## Supported
 
@@ -16,101 +37,41 @@ Not affiliated with or endorsed by Qualcomm. Snapdragon and Hexagon are trademar
 | Hardware | Snapdragon X2 Elite (Hexagon v81). Other DSP versions are not supported or tested. |
 | Operating system | Linux with FastRPC (`libcdsprpc`) |
 | Models | Qwen4 35B-A3B "Quasar" layout in IQ3_S (main target); Qwen3-1.7B |
-| Other shapes | Refused. The engine has only these two layer sequences. |
+| Other models | Refused, with the reason. More are planned. |
 
 Models are not included. Check the licence of each model you download.
 
-## State
+## The engine today
 
-Works today:
-- Text in, text out for Quasar (`quasar_gen`), with chat templates, sampling by temperature and top-p, and a seed.
-- Packing weights from the GGUF into DSP memory at load time.
-- Contexts chosen at start (16,384 tokens by default, about 15 KB per token).
+Works:
+- Text in, text out for Quasar, with the model's chat template, temperature, top-p and a seed.
+- Weights go from the GGUF straight into DSP memory while loading (8 to 10 s).
+- Contexts chosen at start (16,384 tokens by default, about 15 KB per token), tested up to 87,000 tokens.
 
-Not yet:
-- Planned: `hexed here` (local server plus a terminal harness), `hexed everywhere` (server on the network),
-  a config file, an OpenAI-style API, tool calls.
-- Planned: an engine that stays loaded between requests.
-- Prompt batches exist but are off by default and used only for tests.
-- Qwen3 holds 1,024 tokens (prompt and answer) and needs setup files that are not in the repository.
-- Output past 2,048 tokens has had only limited checking against a reference.
-
-## Build
-
-You need:
-- Hexagon SDK 6.7.0.0 with Hexagon Tools 21.0.04, from Qualcomm, under Qualcomm's terms. It is not included.
-- On an ARM64 host: FEX (the SDK tools are x86-64) and its root file system mounted at `$XDG_RUNTIME_DIR/llama-x86root`.
-- llama.cpp build b12977: ggml headers and `libggml-cpu`, `libggml-base`.
-- `libcdsprpc` from fastrpc 1.0.10 (the build checks its hash).
-- gcc, g++, CMake, Python 3, bash.
-
-Machine paths come from the environment or from `local.env`:
-
-```sh
-cp local.env.example local.env    # then fill in HEXAGON_SDK_ROOT, CDSPRPC_DIR, LLAMA_BUILD, GGML_SRC
-# 1. DSP library for Quasar, with prompt batches (see the note below)
-KEEP_MNT=1 SC3_QWEN4_QUASAR=1 SC3_TWO_TOK=1 SC3_PP_BATCH=1 \
-  SC3_SESSION_BUILD_DIR="$PWD/candidate/engine/sc2/build-sc3-session-quasar" \
-  bash candidate/engine/sc2/build_sc3_session.sh
-# 2. host program
-TWO_TOK=1 PP_BATCH=1 bash cli/quasar/build-quasar.sh out candidate/engine/sc2/build-sc3-session-quasar
-```
-
-Note: at this snapshot `quasar_gen` does not compile without `PP_BATCH` (`g_batch` is declared only with it), so
-both steps turn batches on. The pair of commands above has not been run from a fresh clone.
-
-## First run
-
-Building does not need the DSP; running does.
-
-```sh
-out/quasar_gen --help
-out/quasar_gen --model MODEL.gguf --tokenize --prompt "Hello"   # does not use the DSP, needs no table
-out/quasar_gen --model MODEL.gguf --table TABLE.gguf --chat --prompt "What is a DSP?"
-```
-
-`--table` is the model's engram table (11.5 GB in IQ4_NL), a second GGUF. The weights and the context live in
-ordinary memory; the development laptop has about 30 GB of RAM.
-
-`hexrun` says what a GGUF needs and whether this engine can run it; it builds without the SDK:
-
-```sh
-gcc -O2 -Wall -Wno-misleading-indentation -o hexrun cli/hexrun.c cli/model_info.c
-./hexrun --model MODEL.gguf --describe
-```
-
-Running a model through `hexrun` needs the folder `cli/build-universal.sh` makes, which needs Qwen3 setup data that
-is not published.
+Missing:
+- Everything under "The command": server, config file, tool calls, an engine that stays loaded between requests.
+- The fastest options, prompt batches among them, exist but are off by default.
+- Qwen3 holds 1,024 tokens, prompt and answer together.
 
 ## Measured speed
 
-One laptop, Quasar IQ3_S. All figures come from `docs/development.md`; the run name is given. They are not
-promises: they depend on the build switches, the context and the machine's clocks.
+One laptop, Quasar IQ3_S. Not promises: speed depends on the options, the context and the clocks.
 
-| What | Figure | Conditions | Run |
-|---|---|---|---|
-| Generation, default build | 26.00 ms per token (about 38 tokens/s) | 284-token text | 2026-12-23-a1-hc-decode-r4-dev |
-| Generation, optional switches | 24.4 ms per token (about 41 tokens/s) | after 8,192 tokens; `FA_ROWS`, `MOE_LEAN`, `GDN_LAZY`, `MOE_STREAM`, `AHEAD` (off by default) | 2026-12-25-a1-newdma-dev |
-| Same | 25.4 ms per token | after 86,845 tokens | 2026-12-25-a1-newdma-dev |
-| Prompt reading, batches (off by default) | 1,527 tokens/s | 8,320-token text, batches of 4,096 | 2026-12-25-a1-ppnoclear-r2-dev, -r3-dev |
-| Same | 1,140 tokens/s | 87,095 tokens, batches of 4,096 | 2026-12-25-a1-hmx-clear-dev |
-| Loading | 8 to 10 s | packing from the GGUF | 2026-12-23-a1-quasar-iq3s-load-dev |
+| What | Figure | Conditions |
+|---|---|---|
+| Answering, default options | about 38 tokens/s | short text |
+| Answering, fastest options | about 41 tokens/s | after 8,192 tokens |
+| Same | about 39 tokens/s | after 86,845 tokens |
+| Reading a prompt, batches of 4,096 | 1,527 tokens/s | 8,320 tokens |
+| Same | 1,140 tokens/s | 87,095 tokens |
 
-## Limits
-
-One DSP, so one model and one run at a time. Weights packed for one kernel set do not work with another.
-Results are not bit for bit the same between some build switches; see `docs/development.md`.
+One DSP means one model and one request at a time. Where the figures come from: `docs/development.md`.
 
 ## Documentation
 
-- `docs/development.md`: design rules, build switches, measurements, tests.
-- `CONTRIBUTING.md`: how to change things.
-
-## Known gaps
-
-- The build has only been run on the development laptop.
-- Qwen3 needs setup data, and several simulator and kernel tests need reference builds or packed weights (`HEXED_REFS`,
-  `QUASAR_DATA`) that are not published. `test/kern_pairs.py` checks against sources that are not in this repository.
+- [docs/building.md](docs/building.md): what you need, how to build the engine and try it.
+- [docs/development.md](docs/development.md): design rules, build switches, measurements, tests.
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to change things.
 
 ## Licence
 
