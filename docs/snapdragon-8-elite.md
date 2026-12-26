@@ -18,6 +18,8 @@ It takes about 2 GB more than on an X2: there the weights can lie beyond 4 GB, h
 
 ## 2. Packages
 
+On an immutable Fedora these, the access rights and the NPU's files are handled differently: [immutable-fedora.md](immutable-fedora.md).
+
 Fedora:
 
 ```sh

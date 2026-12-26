@@ -19,6 +19,8 @@ You do **not** need the Hexagon SDK to run hexed, only to build it.
 
 ## 2. Install
 
+On an immutable Fedora (Silverblue, Kinoite, Bazzite) follow [this guide](immutable-fedora.md) instead: a container, no `rpm-ostree`.
+
 **Packages.** Fedora 39 or later:
 
 ```sh
