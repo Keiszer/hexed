@@ -8,4 +8,4 @@ First public snapshot. Earlier history is not published.
 - Internal programs to try the engine: see `docs/building.md`.
 - Off by default: prompt batches, several single-token speed switches.
 
-Planned: the `hexed` command (`here`, `everywhere`, `simmer`, `scry`), a server, a config file.
+Planned: the `hexed` command (`here`, `everywhere`, `simmer`, `scry` and others), a server, a config file.
