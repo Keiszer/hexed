@@ -62,8 +62,8 @@ sudo ln -s ~/hexagon-dsp /usr/lib/dsp
 ## 4. hexed
 
 ```sh
-curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.1/hexed-v0.1.0-pre.1-linux-arm64.tar.gz
-tar -xzf hexed-v0.1.0-pre.1-linux-arm64.tar.gz -C ~
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.2/hexed-v0.1.0-pre.2-linux-arm64.tar.gz
+tar -xzf hexed-v0.1.0-pre.2-linux-arm64.tar.gz -C ~
 ~/hexed/hexed-engine --npu
 ```
 

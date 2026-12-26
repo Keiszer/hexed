@@ -46,10 +46,10 @@ The package names were checked on Fedora only.
 **hexed.** Download it, check it, unpack it:
 
 ```sh
-curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.1/hexed-v0.1.0-pre.1-linux-arm64.tar.gz
-curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.1/hexed-v0.1.0-pre.1-linux-arm64.tar.gz.sha256
-sha256sum -c hexed-v0.1.0-pre.1-linux-arm64.tar.gz.sha256
-tar -xzf hexed-v0.1.0-pre.1-linux-arm64.tar.gz -C ~
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.2/hexed-v0.1.0-pre.2-linux-arm64.tar.gz
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.2/hexed-v0.1.0-pre.2-linux-arm64.tar.gz.sha256
+sha256sum -c hexed-v0.1.0-pre.2-linux-arm64.tar.gz.sha256
+tar -xzf hexed-v0.1.0-pre.2-linux-arm64.tar.gz -C ~
 ```
 
 You then have `~/hexed`; keep the folder where it is. It holds one version for Hexagon v81 (the X2) and one for v79, takes the one that fits, and says so if none does:
