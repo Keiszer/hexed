@@ -18,5 +18,5 @@ for f in json unicode jinja/lexer jinja/parser jinja/runtime jinja/string jinja/
 for x in "${p[@]}"; do wait "$x"; done
 VO=("$O"/{he_vocab,v-llama-vocab,v-unicode,v-unicode-data}.o); JO=("$O"/j-{json,unicode,jinja-lexer,jinja-parser,jinja-runtime,jinja-string,jinja-value}.o)
 g++ "${L[@]}" -o "$O/hexed" "$O"/{settings,model_file,sampler,answer,http,service,api,sandbox,sidebar,harness,server,main,model_info,he_chat}.o "${VO[@]}" "${JO[@]}" -lpthread
-g++ "${L[@]}" -o "$O/hexed-summon" "$O"/{summon,hub,settings,sandbox,model_info}.o -lcurl -lcrypto -lpthread # hexed-brew: build-brew.sh
+g++ "${L[@]}" -o "$O/hexed-summon" "$O"/{summon,hub,settings,sandbox,model_info}.o -lcurl -lpthread # hexed-brew: build-brew.sh
 g++ "${L[@]}" -o "$O/fake_engine" "$O/fake_engine.o" "${VO[@]}" -lpthread

@@ -9,6 +9,7 @@ Earlier history is not published.
 - Prompts are read in batches, 4,096 tokens by default; conversations can be kept and gone back to.
 - Models split into several files load, with the engram table in any of them or in a file of its own.
 - A version of the engine for the Hexagon v79 of the Snapdragon 8 Elite; not tried on such a device. `hexed-engine --npu` asks the NPU what it is.
+- `hexed download` no longer needs OpenSSL.
 - The first tokens are no longer slow when a model is spread over many NPU sessions.
 - The fast options for single tokens are on by default for Quasar.
 - Repaired: some loops could crash the NPU, depending on where they lay in memory.

@@ -33,7 +33,7 @@ WORK="$PWD/out/work" bash cli/hexed/dist.sh "$PWD/out/hexed" candidate/engine/sc
 `out/hexed` can then be used as described in [setup.md](setup.md#4-start). Building does not need the NPU.
 
 Both commands were run from a fresh clone on the development laptop, with the outside parts already there; installing those from scratch
-has not been tried. **Do not pass the folder on**: it holds paths of your machine, and what
+has not been tried. **Do not pass the folder on**: it holds paths of your machine (`PORTABLE=1`, below, refuses such a folder), and what
 Qualcomm's terms say about built files is not clear to us ([sdk.md](sdk.md)).
 
 ## For other devices

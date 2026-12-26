@@ -21,13 +21,13 @@ It takes about 2 GB more than on an X2: there the weights can lie beyond 4 GB, h
 Fedora:
 
 ```sh
-sudo dnf install libyaml libbsd libgomp libstdc++ acl bubblewrap tmux
+sudo dnf install libyaml libbsd libgomp libstdc++ acl curl bubblewrap tmux
 ```
 
 Debian and Ubuntu:
 
 ```sh
-sudo apt install libyaml-0-2 libbsd0 libgomp1 libstdc++6 acl bubblewrap tmux
+sudo apt install libyaml-0-2 libbsd0 libgomp1 libstdc++6 acl curl bubblewrap tmux
 ```
 
 `bubblewrap` and `tmux` are only for `hexed here`, which also needs Pi-Bolt for linux-arm64 in `~/.pi-bolt/pi-bolt-linux-arm64`.
@@ -76,11 +76,12 @@ machines:
 
 ## 4. hexed
 
-There is no download: the folder is built once on a Snapdragon X2 laptop, see [building.md](building.md#for-other-devices), and copied over. Then, on the device:
+The [pre-release](https://github.com/Keiszer/hexed/releases/) holds the version for this chip:
 
 ```sh
-tar -xf hexed-portable.tar.zst -C ~
-cd ~/hexed-portable
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.1/hexed-v0.1.0-pre.1-linux-arm64.tar.gz
+tar -xzf hexed-v0.1.0-pre.1-linux-arm64.tar.gz -C ~
+cd ~/hexed
 sha256sum -c --quiet SHA256SUMS && echo complete
 ./hexed-engine --npu
 ```
@@ -99,7 +100,7 @@ hexed everywhere --host 127.0.0.1 --ctx-size 8192 -m Swift-Qwen4-35B-A3B-QUASAR-
 ```
 
 With 8,192 tokens of context first; go up once it works. IQ2_XXS itself has passed only the simulator, format by format; the whole model has only run as IQ3_S.
-All the rest is as on a laptop: [setup.md](setup.md#4-start).
+All the rest is as on a laptop: [setup.md](setup.md#5-start).
 
 ## 6. When it fails
 

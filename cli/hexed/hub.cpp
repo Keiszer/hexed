@@ -9,7 +9,7 @@
 #include <fstream>
 #include <linux/fs.h>
 #include <map>
-#include <openssl/evp.h>
+#include "sha.h"
 #include <regex>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -209,13 +209,13 @@ Repo Hub::look(const std::string & id, const std::string & revision) {
 // ---- files ----
 
 namespace {
-struct Digest {
-    EVP_MD_CTX * c = EVP_MD_CTX_new(); const RepoFile & f;
-    explicit Digest(const RepoFile & x) : f(x) { start(); }
-    ~Digest() { EVP_MD_CTX_free(c); }
-    void start() { EVP_DigestInit_ex(c, f.sha256.empty() ? EVP_sha1() : EVP_sha256(), nullptr); if (f.sha256.empty()) { const std::string h = "blob " + std::to_string(f.size); EVP_DigestUpdate(c, h.c_str(), h.size() + 1); } }
-    void add(const void * p, size_t n) { EVP_DigestUpdate(c, p, n); }
-    bool right() { unsigned char d[EVP_MAX_MD_SIZE]; unsigned n = 0; EVP_DigestFinal_ex(c, d, &n); std::string s; char b[3]; for (unsigned i = 0; i < n; i++) { snprintf(b, sizeof b, "%02x", d[i]); s += b; } return s == (f.sha256.empty() ? f.git : f.sha256); }
+struct Digest { // Hugging Face gives SHA-256 for large files, git's SHA-1 for small ones
+    const RepoFile & f; Sha c;
+    explicit Digest(const RepoFile & x) : f(x), c(kind()) { start(); }
+    Sha::Kind kind() const { return f.sha256.empty() ? Sha::SHA1 : Sha::SHA256; }
+    void start() { c = Sha(kind()); if (f.sha256.empty()) { const std::string h = "blob " + std::to_string(f.size); c.add(h.c_str(), h.size() + 1); } }
+    void add(const void * p, size_t n) { c.add(p, n); }
+    bool right() { return c.hex() == (f.sha256.empty() ? f.git : f.sha256); }
 };
 struct Fd { int fd = -1; ~Fd() { if (fd >= 0) close(fd); } };
 struct Bar { // one line that is written over on a terminal, else a line now and then

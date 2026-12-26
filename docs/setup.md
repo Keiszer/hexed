@@ -13,11 +13,52 @@ please report them.
 | Memory | about 20 GB **free** for Quasar at 32,768 tokens of context, about 21 GB at 131,072. The development laptop has 32 GB |
 | Disk | about 28 GB for Quasar IQ3_S with its engram table, on an SSD |
 | For `hexed here` | Pi-Bolt for linux-arm64, unpacked to `~/.pi-bolt/pi-bolt-linux-arm64` (tried with 1.4.0); `bubblewrap` for its sandbox, `tmux` for the sidebar |
-| hexed itself | a folder with the finished program. There is no download yet: [build it](building.md) once |
+| hexed itself | a [pre-release](https://github.com/Keiszer/hexed/releases/) for ARM64 Linux with glibc 2.38 or newer, or [built by yourself](building.md) |
 
 You do **not** need the Hexagon SDK to run hexed, only to build it.
 
-## 2. Check the machine
+## 2. Install
+
+**Packages.** Fedora 39 or later:
+
+```sh
+sudo dnf install libyaml libbsd libgomp libstdc++ acl curl bubblewrap tmux
+```
+
+Debian 13, Ubuntu 24.04 or later:
+
+```sh
+sudo apt install libyaml-0-2 libbsd0 libgomp1 libstdc++6 acl curl bubblewrap tmux
+```
+
+| Package | Needed for |
+|---|---|
+| libyaml, libbsd | the library that talks to the NPU; hexed brings that library itself |
+| libgomp, libstdc++ | hexed's own programs |
+| acl | `setfacl`, to give yourself access to the NPU (section 3) |
+| bubblewrap, tmux | only `hexed here`: its sandbox and its sidebar |
+
+The NPU's driver and firmware are not among them: they come with the kernel and from the maker of the device, see section 3.
+The package names were checked on Fedora only.
+
+**hexed.** Download it, check it, unpack it:
+
+```sh
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.1/hexed-v0.1.0-pre.1-linux-arm64.tar.gz
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.1/hexed-v0.1.0-pre.1-linux-arm64.tar.gz.sha256
+sha256sum -c hexed-v0.1.0-pre.1-linux-arm64.tar.gz.sha256
+tar -xzf hexed-v0.1.0-pre.1-linux-arm64.tar.gz -C ~
+```
+
+You then have `~/hexed`; keep the folder where it is. It holds one version for the X2 and one for the Snapdragon 8 Elite and takes the one that fits:
+
+```sh
+~/hexed/hexed-engine --npu
+```
+
+**Pi-Bolt**, only for `hexed here`: its release for linux-arm64, unpacked to `~/.pi-bolt/pi-bolt-linux-arm64`.
+
+## 3. Check the machine
 
 **Chip.** The output should contain `glymur`:
 
@@ -72,7 +113,7 @@ free -h     # look at "available"
 df -h .
 ```
 
-## 3. Get a model
+## 4. Get a model
 
 Take a GGUF from Hugging Face, ModelScope or anywhere else. Whether it runs depends on its layout and weight formats:
 see [models.md](models.md). The models are not ours. **Read the licence on the model's page** before you download or use
@@ -92,7 +133,7 @@ Files from other sites work as well: download them with the browser and compare 
 second part of a two-part model, or a file of its own. hexed looks into the model file and its folder; if it lies elsewhere, name it with `--table`. See
 [models.md](models.md#the-engram-table) for formats and public sources.
 
-## 4. Start
+## 5. Start
 
 In the hexed folder. The very first start only puts `hexed` on your PATH and writes `configs/config.json` in the hexed folder:
 
@@ -153,15 +194,15 @@ script says so and changes nothing. We have only seen it on the development lapt
 
 While the counter is locked, the monitor shows a hint. A click on the hint hides it for good.
 
-## 5. When it fails
+## 6. When it fails
 
 | What you see | Meaning and what to do |
 |---|---|
 | `not enough free memory: X GB needed, Y GB available` | close programs or use a smaller `--ctx-size` |
-| `engram table does not belong to this model`, `needs an engram table` | wrong or missing table: see section 3 |
+| `engram table does not belong to this model`, `needs an engram table` | wrong or missing table: see section 4 |
 | `The engine stopped while answering. It is being started again.` | the NPU reported an error. Ask again, and please report it with the two outputs below |
 | `the engine has failed three times within five minutes` | hexed gives up. Look at the log for the reason, then start it again; if that does not help, restart the laptop |
-| in the log: `no effective domain` | no compute DSP was found: see section 2 |
+| in the log: `no effective domain` | no compute DSP was found: see section 3 |
 | in the log: `the first DSP session did not start` | check device access, the shell file and `dmesg` |
 
 The log stands at the bottom of the monitor; **Alt+L** or a click makes it larger. For every stop of the engine it notes the position, the checksum of the engine

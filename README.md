@@ -3,8 +3,8 @@
 Runs large language models on the NPU of **Snapdragon X laptops with Linux**: a chat and coding agent in the terminal, or a
 server with the OpenAI API. It loads GGUF files and does the matrix work on the NPU (Hexagon DSP) with its own kernels.
 
-> **Status: experimental.** Developed and tested on one laptop, a Snapdragon X2 Elite with 32 GB. There is no ready-made
-> download yet, so for now you have to [build it](docs/building.md) once before you can run it.
+> **Status: experimental.** Developed and tested on one laptop, a Snapdragon X2 Elite with 32 GB. Ready-made
+> [pre-releases](https://github.com/Keiszer/hexed/releases/) exist; what to install first: [docs/setup.md](docs/setup.md#2-install).
 
 Not affiliated with or endorsed by Qualcomm. Snapdragon and Hexagon are trademarks of their owners.
 

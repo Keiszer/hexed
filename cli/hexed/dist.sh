@@ -1,7 +1,7 @@
 #!/bin/bash
 # dist.sh OUT ENGINE_BUILD [ENGINE_BUILD...]: puts together the folder with everything hexed needs to run, and nothing else: no source, tests or models.
 # ENGINE_BUILD: a build of the shared engine library (SC3_UNIVERSAL=1); more of them for other NPUs (SC3_DSP=v79): the engine takes the one that fits. PORTABLE=1: refuse processor instructions that not every
-# Snapdragon since the 8 Elite and X1 has, and system functions newer than glibc 2.38; needs LLAMA_BUILD and LLAMA_STATIC built with GGML_NATIVE=OFF (docs/development.md). WORK: where to compile. Folders of outside parts, in local.env or the environment:
+# Snapdragon since the 8 Elite and X1 has, system functions newer than glibc 2.38, and paths of your home folder (PRIVATE_PATHS=1 lets those pass); needs LLAMA_BUILD and LLAMA_STATIC built with GGML_NATIVE=OFF (docs/development.md). WORK: where to compile. Folders of outside parts, in local.env or the environment:
 # CDSPRPC_DIR (libcdsprpc), LLAMA_BUILD (llama.cpp b12977 installed, with lib/), LLAMA_SRC (its source), LLAMA_STATIC (a static build folder of it), FASTRPC_LICENSE (its licence file). Refuses an OUT that this script has not made.
 # For this machine only: before giving it to others, read the terms of the Hexagon SDK; the libraries also hold paths of this machine.
 set -euo pipefail; O=$(realpath -m "${1:?folder for the result}"); B=$(realpath "${2:?engine build}"); BUILDS=("$B"); for x in "${@:3}"; do BUILDS+=("$(realpath "$x")"); done; cd "$(dirname "$0")/../.."; : "${WORK:?folder to compile in}"
@@ -18,14 +18,17 @@ bash cli/hexed/build.sh "$WORK/hexed" & a=$!; HEXED=1 RUN_LIBS='$ORIGIN/lib' bas
 bash cli/hexed/build-brew.sh "$WORK/hexed" "$LLAMA_SRC" "$LLAMA_STATIC"
 N=$(mktemp -d "$(dirname "$O")/.hexed-dist.XXXXXX"); trap 'rm -rf -- "${N:?}"' EXIT; mkdir "$N"/{lib,docs,licences,extras}; install -m 755 cli/hexed/extras/npu-power.sh "$N/extras/"; mkdir -m 700 "$N/configs" # hexed keeps its settings there
 install -m 755 "$WORK/hexed"/hexed{,-summon,-brew} "$WORK/engine/hexed-engine" "$N/"; strip --strip-debug "$N"/hexed{,-summon,-brew,-engine}; install -m 644 "${SO[@]}" "$N/"
-for f in "$RPC/libcdsprpc.so.1" "$G/libggml-cpu.so.1" "$G/libggml-base.so.1"; do install -m 644 "$(realpath "$f")" "$N/lib/$(basename "$f")"; done
+for f in "$RPC/libcdsprpc.so.1" "$G/libggml-cpu.so.1" "$G/libggml-base.so.1"; do install -m 644 "$(realpath "$f")" "$N/lib/$(basename "$f")"; strip --strip-debug "$N/lib/$(basename "$f")"; done
 install -m 644 docs/config.md docs/here.md "$N/docs/"; install -m 644 cli/hexed/dist-README.md "$N/README.md"; install -m 644 "$LICENSE_FILE" "$N/licences/hexed.txt"
 install -m 644 cli/vendor/LICENSE.llama.cpp "$N/licences/llama.cpp.txt"; install -m 644 "$LLAMA_SRC/licenses/LICENSE-jsonhpp" "$N/licences/json.txt"
 install -m 644 "$FASTRPC_LICENSE" "$N/licences/fastrpc.txt"
 chmod 755 "$N" "$N"/{lib,docs,licences,extras}
 # every library must be found inside the folder or in the system
 bad=$(ldd "$N"/hexed{,-summon,-brew,-engine} | grep -E 'not found|/home/' | grep -v "$N/" || true); [[ -z $bad ]] || { echo "dist: libraries from outside:"; echo "$bad"; exit 1; }
-if [[ ${PORTABLE:-} == 1 ]]; then for f in "$N"/hexed{,-summon,-brew,-engine} "$N"/lib/*; do
+if [[ ${PORTABLE:-} == 1 ]]; then
+  own=$(grep -rlaF -e "$HOME" -e "/home/$(id -un)" -- "$N" || true); [[ -z $own ]] || { echo "dist: these files name your home folder; build under another path before you pass them on:"; echo "$own"; [[ ${PRIVATE_PATHS:-} == 1 ]] || exit 1; }
+  for f in "$N"/hexed{,-summon,-brew,-engine} "$N"/lib/*; do
+    odd=$(readelf -d "$f" | grep NEEDED | grep -oE '\[.*\]' | tr -d '[]' | grep -vxE 'ld-linux-aarch64\.so\.1|lib(c|m|gcc_s|stdc\+\+|gomp|curl|yaml-0|bsd|cdsprpc|ggml-(cpu|base))\.so\.[0-9]+' | tr '\n' ' ' || true); [[ -z $odd ]] || { echo "dist: ${f##*/} needs $odd: not in the list of packages in docs/setup.md"; exit 1; }
     new=$(objdump -T "$f" | grep -oE 'GLIBC_2\.[0-9]+' | sort -Vu | awk -F. '$2 > 38' | tr '\n' ' '); sve=$(objdump -d --no-show-raw-insn "$f" | grep -cE '\b(z[0-9]+\.[bhsd]|smstart|[su]mmla|usmmla|bfdot|bfmmla)\b' || true)
     [[ -z $new && $sve == 0 ]] || { echo "dist: ${f##*/} is not portable: $sve special instructions, system functions of ${new:-none}"; exit 1; }; done; fi
 { "$N/hexed" version | head -1; echo "source: $(git rev-parse HEAD)"; for x in "${SO[@]}"; do echo "engine library ${x##*/}: $(sha256sum < "$x" | cut -c1-64)"; done; echo "made: $(date '+%F %T')"; } > "$N/VERSION"
