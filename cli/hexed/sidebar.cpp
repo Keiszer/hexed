@@ -85,7 +85,7 @@ int run_pane(const std::vector<std::string> & args) {
 static std::string grouped(double x) { char b[40]; snprintf(b, sizeof b, "%.0f", x); std::string s = b; for (int i = (int) s.size() - 3; i > 0; i -= 3) s.insert((size_t) i, ","); return s; }
 static std::string speed(double x) { if (!(x > 0)) return "--"; char b[40]; snprintf(b, sizeof b, x < 100 ? "%.1f tok/s" : "%.0f tok/s", x); return x < 100 ? b : grouped(x) + " tok/s"; }
 static std::string bar(double part, int width) { std::string s; const int k = (int) std::lround(std::clamp(part, 0.0, 1.0) * width); for (int i = 0; i < width; i++) s += i < k ? "█" : "░"; return s; }
-static const char * const GREEN = "\x1b[38;5;78m", * const FRAME = "\x1b[38;5;242m", * const PLAIN = "\x1b[0m";
+static const char * const GREEN = "\x1b[38;5;78m", * const AMBER = "\x1b[38;5;221m", * const FRAME = "\x1b[38;5;242m", * const PLAIN = "\x1b[0m";
 static std::string fitted(const std::string & s, size_t width) { std::string o; size_t n = 0; for (size_t i = 0; i < s.size(); i++) { if (((unsigned char) s[i] & 0xC0) != 0x80 && n++ == width) break; o += s[i]; } return o; }
 
 // Watts of the battery and the NPU, from the kernel. What cannot be read is left out: other laptops lack these files, and the NPU's counter needs a right of its own.
@@ -117,43 +117,40 @@ struct Power {
     }
 };
 
-// Name, value, and on the right a bar: a part of a whole (0 to 1), or how a value went on over time.
-struct Row { std::string name, value; double part = -1; const std::deque<double> * over = nullptr; bool hint = false; };
+// One value in a box of its own: large, with a remark below it and a graph of how it went, or with some lines of text instead.
+struct Tile {
+    std::string title, value, detail; const std::deque<double> * over = nullptr; double top = 0; // top: what fills the graph; 0: the largest value to be seen
+    bool warn = false, hint = false; std::vector<std::string> text;
+};
+struct Sheet { std::string model, state; double progress = -1; std::vector<Tile> tiles; };
 // The hint about the NPU's watts, until somebody hides it: then for good.
 static std::string hint_file() { const char * x = getenv("XDG_STATE_HOME"); return (x && *x == '/' ? std::string(x) : expand_home("~/.local/state")) + "/hexed/no-npu-hint"; }
 static void hide_hint() { const std::string f = hint_file(); std::error_code none; std::filesystem::create_directories(f.substr(0, f.rfind('/')), none); const int fd = open(f.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600); if (fd >= 0) close(fd); }
 struct Figures {
     bool hidden = access(hint_file().c_str(), F_OK) == 0;
-    Power power; std::deque<double> writing, reading, npu, load, battery; std::chrono::steady_clock::time_point last;
-    std::vector<Row> rows(const json & r);
+    Power power; std::deque<double> writing, reading, npu, load, battery, context, memory; std::chrono::steady_clock::time_point last;
+    Sheet sheet(const json & r);
 };
-static std::string history(const std::deque<double> & h, int w) {
-    static const char * steps[] = { " ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" }; std::string o; const size_t n = std::min(h.size(), (size_t) w); double top = 1e-9; for (size_t i = h.size() - n; i < h.size(); i++) top = std::max(top, h[i]);
-    for (size_t i = n; i < (size_t) w; i++) o += " ";
-    for (size_t i = h.size() - n; i < h.size(); i++) o += h[i] > 0 ? steps[std::max(1, (int) std::lround(h[i] / top * 8))] : " ";
+// A graph h lines high with eight steps in each line, one column for each second, the newest on the right. Seconds in which nothing went on leave a thin line.
+static std::vector<std::string> graph(const std::deque<double> & v, size_t w, size_t h, double top, const char * color) {
+    static const char * steps[] = { " ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" }; const size_t n = std::min(v.size(), w), from = v.size() - n;
+    if (top <= 0) for (size_t i = from; i < v.size(); i++) top = std::max(top, v[i]);
+    std::vector<std::string> o; const int most = (int) h * 8;
+    for (size_t line = 0; line < h; line++) {
+        std::string l(w - n, ' '); const char * now = nullptr; const int below = (int) (h - 1 - line) * 8;
+        for (size_t i = from; i < v.size(); i++) {
+            const int full = v[i] > 0 && top > 0 ? std::clamp((int) std::lround(v[i] / top * most), 1, most) : 0, here = std::clamp(full - below, 0, 8); const bool idle = !full && line + 1 == h;
+            const char * c = idle ? FRAME : color; if (c != now) { l += c; now = c; } l += idle ? steps[1] : steps[here];
+        }
+        o.push_back(l + PLAIN);
+    }
     return o;
 }
 static size_t letters(const std::string & s) { size_t n = 0; for (unsigned char c : s) n += (c & 0xC0) != 0x80; return n; }
-// One line, exactly w wide: the value whole if it fits at all, the bar at the right edge. All bars are equally wide; where a long value leaves less, its bar gets
-// shorter, then goes.
-static std::string drawn(const Row & r, size_t w) {
-    if (r.hint || r.name.empty()) { const std::string v = fitted(printable(r.value, 400), w); return "\x1b[2m" + v + PLAIN + std::string(w - letters(v), ' '); }
-    std::string name = r.name; name.resize(10, ' '); if (w < 12) return std::string(w, ' ');
-    const size_t room = w - 10; const std::string v = fitted(printable(r.value, 400), room), left = "\x1b[2m" + name + PLAIN + "\x1b[1m" + v + PLAIN; const size_t used = letters(v);
-    const int usual = std::clamp((int) room - 19, 0, 40), b = std::min(usual, (int) room - (int) used - 1); if ((r.part < 0 && !r.over) || b < 4) return left + std::string(room - used, ' ');
-    return left + std::string(room - used - (size_t) b, ' ') + GREEN + (r.over ? history(*r.over, b) : bar(r.part, b)) + PLAIN;
-}
+static std::string padded(const std::string & text, size_t w, const char * style = "") { const std::string v = fitted(printable(text, 400), w); return style + v + PLAIN + std::string(w - letters(v), ' '); }
 
 // ---- boxes ----
 
-struct Box2 { const char * title; std::vector<Row> rows; };
-// The figures by what they belong to. The later a box, the sooner it goes when there is no room.
-static std::vector<Box2> boxed(const std::vector<Row> & rows) {
-    static const std::vector<std::pair<const char *, std::vector<std::string>>> plan = { { "Model", { "model", "state", "failed" } }, { "Speed", { "writing", "reading" } }, { "Context", { "context", "reused" } }, { "System", { "NPU", "NPU load", "battery", "memory" } }, { "Server", { "waiting", "running", "requests", "written" } } };
-    std::vector<Box2> o; for (const auto & x : plan) o.push_back({ x.first, {} });
-    for (const Row & r : rows) { if (r.hint) { o[3].rows.push_back(r); continue; } if (r.name.empty()) { if (!r.value.empty()) o[0].rows.push_back(r); continue; } for (size_t i = 0; i < plan.size(); i++) if (std::count(plan[i].second.begin(), plan[i].second.end(), r.name)) o[i].rows.push_back(r); }
-    o.erase(std::remove_if(o.begin(), o.end(), [](const Box2 & b) { return b.rows.empty(); }), o.end()); return o;
-}
 // The upper edge with the title on the left and, if it fits, a remark on the right.
 static std::string edge(const std::string & title, const std::string & remark, size_t width) {
     std::string o = std::string(FRAME) + "╭─ " + PLAIN + "\x1b[1m" + title + PLAIN + FRAME + " "; size_t used = 4 + letters(title); const bool both = !remark.empty() && used + letters(remark) + 6 <= width;
@@ -163,40 +160,51 @@ static std::string edge(const std::string & title, const std::string & remark, s
 static std::string floor_of(size_t width) { std::string o = std::string(FRAME) + "╰"; for (size_t i = 0; i + 2 < width; i++) o += "─"; return o + "╯" + PLAIN; }
 static std::string side_by(const std::string & inside) { return std::string(FRAME) + "│ " + PLAIN + inside + FRAME + " │" + PLAIN; }
 
-std::vector<Row> Figures::rows(const json & r) {
+// h: lines of the graph. The box is h + 4 lines high.
+static std::vector<std::string> tile(const Tile & t, size_t width, size_t h) {
+    const size_t w = width - 4; std::vector<std::string> in;
+    if (!t.text.empty()) for (const auto & x : t.text) in.push_back(padded(x, w)); else { in.push_back(padded(t.value, w, "\x1b[1m")); in.push_back(padded(t.detail, w, "\x1b[2m")); if (t.over) for (const auto & l : graph(*t.over, w, h, t.top, t.warn ? AMBER : GREEN)) in.push_back(l); }
+    in.resize(h + 2, std::string(w, ' ')); std::vector<std::string> o = { edge(t.title, "", width) }; for (const auto & l : in) o.push_back(side_by(l)); o.push_back(floor_of(width)); return o;
+}
+
+Sheet Figures::sheet(const json & r) {
     const auto t0 = std::chrono::steady_clock::now(); const bool tick = std::chrono::duration<double>(t0 - last).count() > 0.9; if (tick) { last = t0; power.look(); } // a redraw in between is no new point in time
-    const auto add = [&](std::deque<double> & h, double v) { if (!tick) return; h.push_back(v); while (h.size() > 60) h.pop_front(); };
-    if (!r.value("running", false)) return { { "", "no server is running" } };
-    const json s = r["status"]; if (!s.is_object()) return { { "", "the server does not answer" } };
+    const auto add = [&](std::deque<double> & h, double v) { if (!tick) return; h.push_back(v); while (h.size() > 200) h.pop_front(); };
+    const auto text = [](const char * f, auto... x) { char b[120]; snprintf(b, sizeof b, f, x...); return std::string(b); };
+    const auto peak = [](const std::deque<double> & h) { double m = 0; for (double v : h) m = std::max(m, v); return m; };
+    Sheet o; if (!r.value("running", false)) { o.state = "no server is running"; return o; }
+    const json s = r["status"]; if (!s.is_object()) { o.state = "the server does not answer"; return o; }
     const json & l = s["live"], & a = s["last"], & t = s["totals"]; const std::string state = s.value("state", "?"), phase = l.value("phase", "?"); const bool reads = phase == "reading", writes = phase == "answering", busy = phase != "idle" && state == "ready";
-    const double prompt = l.value("prompt_tokens", 0.0), read = l.value("read_tokens", 0.0), made = l.value("answer_tokens", 0.0), most = l.value("answer_limit", 0.0), now = l.value("tokens_per_second", 0.0), pace = l.value("read_tokens_per_second", 0.0), context = s.value("context", 0.0);
+    const double prompt = l.value("prompt_tokens", 0.0), read = l.value("read_tokens", 0.0), made = l.value("answer_tokens", 0.0), most = l.value("answer_limit", 0.0), now = l.value("tokens_per_second", 0.0), pace = l.value("read_tokens_per_second", 0.0), room = s.value("context", 0.0);
     double held = 0, idle = 1e18; for (const auto & c : s["conversations"]) if (c.value("idle_seconds", 0.0) < idle) { idle = c.value("idle_seconds", 0.0); held = c.value("tokens", 0.0); }
-    const double used = busy ? prompt + made : held; add(writing, writes ? now : 0); add(reading, reads ? pace : 0); const double share = l.value("npu_load", busy ? -1.0 : 0.0); add(npu, std::max(0.0, power.npu_watts)); add(load, std::max(0.0, share)); add(battery, power.discharging ? power.watts : 0);
-    char b[80]; std::vector<Row> o = { { "model", s.value("model", "?") } };
-    if (state == "loading" && l.value("load_total", 0.0) > 0) o.push_back({ "state", state, l.value("loaded", 0.0) / l.value("load_total", 1.0) });
-    else if (state != "ready") o.push_back({ "state", state });
-    else if (reads && prompt > 0) o.push_back({ "state", "reading " + grouped(read) + " of " + grouped(prompt), read / prompt });
-    else if (writes && most > 0) o.push_back({ "state", "answering " + grouped(made) + " of " + grouped(most), made / most });
-    else o.push_back({ "state", phase });
-    o.push_back({ "", "" }); o.push_back({ "writing", speed(writes ? now : a.value("answer_tokens_per_second", 0.0)), -1, &writing }); o.push_back({ "reading", speed(busy ? pace : a.value("prompt_tokens_per_second", 0.0)), -1, &reading });
-    o.push_back({ "context", grouped(used) + " of " + grouped(context), context > 0 ? used / context : 0 }); o.push_back({ "reused", grouped(busy ? l.value("reused_tokens", 0.0) : a.value("reused_tokens", 0.0)) + " tokens" });
-    o.push_back({ "", "" }); const std::string mode = s.value("power_mode", "?");
-    if (power.npu_watts >= 0) { snprintf(b, sizeof b, ", %.1f W", power.npu_watts); o.push_back({ "NPU", mode + b, -1, &npu }); } else o.push_back({ "NPU", mode });
-    if (share < 0) o.push_back({ "NPU load", "--", -1, &load }); else { snprintf(b, sizeof b, "%.0f%%", share * 100); o.push_back({ "NPU load", b, -1, &load }); } // the time it works for hexed; the system has no counter for all programs
-    if (power.locked && !hidden) { o.push_back({ "", "NPU watts: docs/setup.md (click or h hides)" }); o.back().hint = true; }
-    if (power.percent >= 0) { if (power.discharging) snprintf(b, sizeof b, "%.1f W, %d%%", power.watts, power.percent); else if (power.charging) snprintf(b, sizeof b, "charging %.1f W, %d%%", power.watts, power.percent); else snprintf(b, sizeof b, "plugged in, %d%%", power.percent); o.push_back({ "battery", b, -1, power.discharging ? &battery : nullptr }); }
     double all = 0, free = 0; std::ifstream m("/proc/meminfo"); std::string k; double v; std::string rest; while (m >> k >> v) { std::getline(m, rest); if (k == "MemTotal:") all = v / 1048576; if (k == "MemAvailable:") free = v / 1048576; }
-    snprintf(b, sizeof b, "%.1f of %.1f GiB", all - free, all); o.push_back({ "memory", b, all > 0 ? (all - free) / all : 0 });
-    o.push_back({ "", "" }); o.push_back({ "waiting", grouped(s.value("waiting", 0.0)) + " of " + grouped(s.value("queue", 0.0)) });
-    const long long up = s.value("uptime_seconds", 0LL); snprintf(b, sizeof b, "%lld:%02lld:%02lld", up / 3600, up / 60 % 60, up % 60); o.push_back({ "running", b });
-    o.push_back({ "requests", grouped(t.value("requests", 0.0)) }); o.push_back({ "written", grouped(t.value("answer_tokens", 0.0)) + " tokens" }); if (t.value("failed", 0.0) + t.value("restarts", 0.0) > 0) o.push_back({ "failed", grouped(t.value("failed", 0.0)) + ", restarts " + grouped(t.value("restarts", 0.0)) });
-    return o;
+    const double used = busy ? prompt + made : held, share = l.value("npu_load", busy ? -1.0 : 0.0), full = all > 0 ? (all - free) / all : 0;
+    add(writing, writes ? now : 0); add(reading, reads ? pace : 0); add(npu, std::max(0.0, power.npu_watts)); add(load, std::max(0.0, share)); add(battery, power.discharging ? power.watts : 0); add(context, room > 0 ? used / room : 0); add(memory, full);
+
+    o.model = s.value("model", "?"); o.state = state == "ready" ? phase : state;
+    if (state == "loading" && l.value("load_total", 0.0) > 0) { o.progress = l.value("loaded", 0.0) / l.value("load_total", 1.0); o.state += text(" %.0f %%", o.progress * 100); }
+    else if (reads && prompt > 0) { o.progress = read / prompt; o.state = "reading " + grouped(read) + " of " + grouped(prompt); }
+    else if (writes && most > 0) { o.progress = made / most; o.state = "answering " + grouped(made) + " of " + grouped(most); }
+
+    const auto tile = [&](const char * title, const std::string & value, const std::string & detail, const std::deque<double> * h, double top = 0, bool warn = false) { Tile x; x.title = title; x.value = value; x.detail = detail; x.over = h; x.top = top; x.warn = warn; o.tiles.push_back(x); };
+    const double wrote = peak(writing);
+    tile("Writing", speed(writes ? now : a.value("answer_tokens_per_second", 0.0)), writes ? "now, peak " + text("%.1f", wrote) : wrote > 0 ? "last answer, peak " + text("%.1f", wrote) : "last answer", &writing);
+    tile("Reading", speed(busy ? pace : a.value("prompt_tokens_per_second", 0.0)), grouped(busy ? l.value("reused_tokens", 0.0) : a.value("reused_tokens", 0.0)) + " tokens reused", &reading);
+    tile("Context", grouped(used), "of " + grouped(room) + text(", %.0f %%", room > 0 ? used / room * 100 : 0.0), &context, 1, room > 0 && used / room > 0.9);
+    tile("NPU load", share < 0 ? "--" : text("%.0f %%", share * 100), "mode " + s.value("power_mode", std::string("?")), &load, 1); // the time it works for hexed; the system has no counter for all programs
+    if (power.npu_watts >= 0) tile("NPU power", text("%.1f W", power.npu_watts), "peak " + text("%.1f W", peak(npu)), &npu);
+    else if (power.locked && !hidden) { Tile x; x.title = "NPU power"; x.hint = true; x.text = { "not allowed yet", "see docs/setup.md", "click or h hides" }; o.tiles.push_back(x); }
+    tile("Memory", text("%.1f GiB", all - free), text("of %.1f, %.1f free", all, free), &memory, 1, full > 0.93);
+    if (power.percent >= 0) { const std::string part = text("%d %%", power.percent); if (power.discharging) tile("Battery", text("%.1f W", power.watts), part + " left, peak " + text("%.0f W", peak(battery)), &battery, 0, power.percent <= 20); else tile("Battery", part, power.charging ? "charging " + text("%.1f W", power.watts) : "plugged in", nullptr); }
+    const long long up = s.value("uptime_seconds", 0LL); Tile x; x.title = "Server"; x.text = { "running  " + text("%lld:%02lld:%02lld", up / 3600, up / 60 % 60, up % 60), "requests " + grouped(t.value("requests", 0.0)), "written  " + grouped(t.value("answer_tokens", 0.0)), "waiting  " + grouped(s.value("waiting", 0.0)) + " of " + grouped(s.value("queue", 0.0)) };
+    if (t.value("failed", 0.0) + t.value("restarts", 0.0) > 0) x.text.insert(x.text.begin() + 1, "failed   " + grouped(t.value("failed", 0.0)) + ", restarts " + grouped(t.value("restarts", 0.0)));
+    o.tiles.push_back(x); return o;
 }
 
 // ---- the log: always visible at the bottom, a few lines or as much as fits; it gets large by itself when an engine has stopped ----
 
 struct LogView {
-    std::string path; std::vector<std::string> lines; off_t size = -1; bool open = false; size_t back = 0; int row = 0, hint = 0; bool hide = false; double trouble = -1; // row: where the line to click is
+    std::string path; std::vector<std::string> lines; off_t size = -1; bool open = false; size_t back = 0; int row = 0, hint = 0, hint_end = 0, hint_left = 0, hint_right = 0; bool hide = false; double trouble = -1; // row: where the line to click is
     void look(const json & r) {
         if (r.contains("log") && r["log"].is_string()) path = r["log"].get<std::string>();
         if (r.contains("status") && r["status"].is_object()) { const json & t = r["status"]["totals"]; const double n = t.value("failed", 0.0) + t.value("restarts", 0.0); if (trouble >= 0 && n > trouble) { open = true; back = 0; } trouble = n; }
@@ -227,46 +235,60 @@ struct LogView {
         bool did = false;
         for (size_t i = 0; i < s.size(); i++) {
             int b, x, y, n = 0; char end;
-            if (s[i] == '\x1b' && sscanf(s.c_str() + i, "\x1b[<%d;%d;%d%c%n", &b, &x, &y, &end, &n) == 4 && n) { if (end == 'M' && b == 0 && y == row) { open = !open; back = 0; did = true; } else if (end == 'M' && b == 0 && hint && y == hint) hide = did = true; else if (end == 'M' && (b == 64 || b == 65)) { back = b == 64 ? back + 3 : back > 3 ? back - 3 : 0; did = true; } i += (size_t) n - 1; }
+            if (s[i] == '\x1b' && sscanf(s.c_str() + i, "\x1b[<%d;%d;%d%c%n", &b, &x, &y, &end, &n) == 4 && n) { if (end == 'M' && b == 0 && y == row) { open = !open; back = 0; did = true; } else if (end == 'M' && b == 0 && hint && y >= hint && y <= hint_end && x >= hint_left && x <= hint_right) hide = did = true; else if (end == 'M' && (b == 64 || b == 65)) { back = b == 64 ? back + 3 : back > 3 ? back - 3 : 0; did = true; } i += (size_t) n - 1; }
             else if (s[i] == 'l') { open = !open; back = 0; did = true; } else if (s[i] == 'L') { open = did = true; back = 0; } else if (s[i] == 'h' && hint) hide = did = true;
         }
         return did;
     }
 };
 
-// The whole picture, line by line. The log sits at the bottom, the keys below it. If there is not room for everything, first the large log takes the boxes that
-// matter least, then the space between the boxes goes, then the log gets smaller; what is left out last are the boxes themselves.
-static std::vector<std::string> picture(const std::vector<Row> & rows, LogView & log, size_t width, size_t height, bool side) {
-    std::vector<std::string> o; log.row = log.hint = 0; width = std::min<size_t>(width, 120); if (width < 20 || height < 4) return o;
-    std::vector<Box2> boxes = boxed(rows); const size_t w = width - 4, top = side ? 0 : 1; size_t gap = 1, least = log.open ? 14 : 5;
-    const auto need = [&] { size_t n = top + 1 + least + 2; for (const auto & b : boxes) n += b.rows.size() + 2 + gap; return n; };
-    if (log.open) while (need() > height && boxes.size() > 3) boxes.pop_back();
-    if (need() > height) gap = 0;
-    while (need() > height && least > 3) least--;
-    while (need() > height && boxes.size() > 1) boxes.pop_back();
+// The whole picture, line by line: the model and what it does, the tiles in as many columns as fit, the log at the bottom, the keys below it. The graphs take
+// the height there is. If it is little, they get low first, then the log, then the last tiles go; a log made large takes the room of the last tiles.
+static std::vector<std::string> picture(const Sheet & sheet, LogView & log, size_t width, size_t height, bool side) {
+    std::vector<std::string> o; log.row = log.hint = 0; width = std::min<size_t>(width, 180); if (width < 20 || height < 4) return o;
+    const size_t count = sheet.tiles.size(), columns = std::clamp<size_t>((width + 1) / 27, 1, std::max<size_t>(1, std::min<size_t>(4, count))), all = (count + columns - 1) / columns, top = side ? 0 : 1;
+    size_t rows = 0, tall = 0, least = 0; bool track = true, found = false;
+    const auto fits = [&](size_t r, size_t h, size_t lines, bool bar) { if (top + (bar ? 5 : 4) + r * (h + 4) + (lines ? lines + 2 : 0) + 1 > height) return false; rows = r; tall = h; least = lines; track = bar; return found = true; };
+    if (log.open) for (size_t r = all; r >= 1 && !found; r--) for (size_t h = 8; h >= 2 && !found; h--) fits(r, h, 14, true);
+    for (size_t lines : { 5, 3 }) for (size_t h = 8; h >= 2 && !found; h--) if (!log.open || lines == 3) fits(all, h, lines, true);
+    for (size_t r = all; r >= 1 && !found; r--) for (size_t h : { 2, 1 }) if (!found) fits(r, h, 3, false);
+    if (!found && !fits(0, 0, 3, false)) fits(0, 0, 0, false);
+
     if (!side) o.push_back(" \x1b[1mhexed" + std::string(PLAIN));
-    for (const auto & b : boxes) {
-        o.push_back(edge(b.title, "", width)); for (const Row & r : b.rows) { if (r.hint) log.hint = (int) o.size() + 1; o.push_back(side_by(drawn(r, w))); }
-        o.push_back(floor_of(width)); if (gap) o.push_back("");
+    const size_t w = width - 4; o.push_back(edge("Model", "", width));
+    o.push_back(side_by("\x1b[2mmodel     " + std::string(PLAIN) + padded(sheet.model.empty() ? "--" : sheet.model, w - 10, "\x1b[1m"))); o.push_back(side_by("\x1b[2mstate     " + std::string(PLAIN) + padded(sheet.state, w - 10, "\x1b[1m")));
+    if (track)
+        o.push_back(side_by((sheet.progress >= 0 ? GREEN + bar(sheet.progress, (int) w) : FRAME + bar(0, (int) w)) + PLAIN));
+    o.push_back(floor_of(width));
+    for (size_t r = 0; r < rows; r++) {
+        const size_t first = r * columns, n = std::min(columns, count - first), each = (width - (n - 1)) / n; std::vector<std::string> lines(tall + 4); size_t left = 1;
+        for (size_t i = 0; i < n; i++) {
+            const size_t wide = i + 1 == n ? width - left + 1 : each; const Tile & t = sheet.tiles[first + i]; const auto b = tile(t, wide, tall); for (size_t j = 0; j < lines.size(); j++) lines[j] += (i ? " " : "") + b[j];
+            if (t.hint) { log.hint = (int) o.size() + 1; log.hint_end = log.hint + (int) tall + 3; log.hint_left = (int) left; log.hint_right = (int) (left + wide - 1); } left += wide + 1;
+        }
+        o.insert(o.end(), lines.begin(), lines.end());
     }
-    if (o.size() + 4 > height) { while (o.size() > height) o.pop_back(); return o; }
-    const size_t room = height - o.size() - 3, lines = log.open ? room : std::min<size_t>(room, 8); while (o.size() + lines + 3 < height) o.push_back("");
-    log.row = (int) o.size() + 1; o.push_back(edge(log.open ? "▾ Log" : "▸ Log", log.open ? "click: smaller" : "click: larger", width)); for (const auto & l : log.shown(w, lines)) o.push_back(side_by(l)); o.push_back(floor_of(width));
-    o.push_back("\x1b[2m " + fitted(side ? "alt+s hide   alt+l log   alt+t terminal" : "q quit   l log   the server goes on", width - 1) + PLAIN); return o;
+    if (least) {
+        const size_t room = height - o.size() - 3, lines = log.open ? room : std::min<size_t>(room, 8); while (o.size() + lines + 3 < height) o.push_back("");
+        log.row = (int) o.size() + 1; o.push_back(edge(log.open ? "▾ Log" : "▸ Log", log.open ? "click: smaller" : "click: larger", width)); for (const auto & l : log.shown(w, lines)) o.push_back(side_by(l)); o.push_back(floor_of(width));
+    }
+    if (o.size() < height) o.push_back("\x1b[2m " + fitted(side ? "alt+s hide   alt+l log   alt+t terminal" : "q quit   l log   the server goes on", width - 1) + PLAIN);
+    if (o.size() > height) o.resize(height);
+    return o;
 }
 
 static volatile sig_atomic_t monitor_over = 0, monitor_resized = 0;
 int run_monitor(const std::vector<std::string> & args) {
     const bool side = args.size() == 2 && args[0] == "--in-sidebar", once = args.size() == 1 && args[0] == "--once"; if (!args.empty() && !side && !once) throw Refusal("monitor takes only --once");
     Figures figures; const std::string folder = side ? args[1] : "";
-    if (once || !isatty(1)) { if (!figures.power.npu.empty()) usleep(300000); for (const auto & r : figures.rows(running_status(folder))) if (!r.value.empty() || !r.name.empty()) printf("%-9s %s\n", r.name.c_str(), printable(r.value, 400).c_str()); return OK; }
+    if (once || !isatty(1)) { if (!figures.power.npu.empty()) usleep(300000); const Sheet x = figures.sheet(running_status(folder)); if (!x.model.empty()) printf("model     %s\n", printable(x.model, 400).c_str()); printf("state     %s\n", printable(x.state, 400).c_str()); for (const auto & t : x.tiles) { std::string n = t.title; for (char & c : n) c = (char) tolower(c); std::string v = t.value + (t.detail.empty() ? "" : " (" + t.detail + ")"); if (!t.text.empty()) { v.clear(); for (const auto & y : t.text) v += (v.empty() ? "" : ", ") + y; } printf("%-9s %s\n", n.c_str(), printable(v, 400).c_str()); } return OK; }
     termios before; const bool keys = !side && isatty(0) && tcgetattr(0, &before) == 0; if (keys) { termios t = before; t.c_iflag &= ~(tcflag_t) (IXON | IXOFF); t.c_lflag &= ~(tcflag_t) (ICANON | ECHO); tcsetattr(0, TCSANOW, &t); } else if (side) { termios t; if (tcgetattr(0, &t) == 0) { t.c_iflag &= ~(tcflag_t) (IXON | IXOFF); /* or Ctrl-S would stop the output, and with it the monitor, until Ctrl-Q */ t.c_lflag &= ~(tcflag_t) (ICANON | ECHO | ISIG); tcsetattr(0, TCSANOW, &t); } }
     for (int s : { SIGINT, SIGTERM, SIGHUP }) signal(s, [](int) { monitor_over = 1; });
     signal(SIGWINCH, [](int) { monitor_resized = 1; });
     fputs(side ? "\x1b[?25l" : "\x1b[?1049h\x1b[?25l", stdout); fputs("\x1b[?1000h\x1b[?1006h", stdout); LogView log; // clicks and the wheel
     while (!monitor_over) {
-        winsize z = {}; ioctl(1, TIOCGWINSZ, &z); const size_t width = z.ws_col ? z.ws_col : 80, height = z.ws_row ? z.ws_row : 24; const json now = running_status(folder); const auto rows = figures.rows(now); log.look(now);
-        std::string out = "\x1b[H"; bool first = true; for (const auto & l : picture(rows, log, width, height, side)) { out += (first ? "" : "\r\n") + l + "\x1b[K"; first = false; }
+        winsize z = {}; ioctl(1, TIOCGWINSZ, &z); const size_t width = z.ws_col ? z.ws_col : 80, height = z.ws_row ? z.ws_row : 24; const json now = running_status(folder); const Sheet sheet = figures.sheet(now); log.look(now);
+        std::string out = "\x1b[H"; bool first = true; for (const auto & l : picture(sheet, log, width, height, side)) { out += (first ? "" : "\r\n") + l + "\x1b[K"; first = false; }
         out += "\x1b[J"; fputs(out.c_str(), stdout); fflush(stdout); monitor_resized = 0;
         for (int i = 0; i < 10 && !monitor_over && !monitor_resized; i++) { pollfd p = { side || keys ? 0 : -1, POLLIN, 0 }; if (poll(&p, 1, 100) > 0) { char b[64]; const ssize_t k = read(0, b, sizeof b); if (k <= 0) { usleep(100000); if (side) monitor_over = 1; } else if (keys && b[0] != '\x1b' && (memchr(b, 'q', (size_t) k) || memchr(b, 3, (size_t) k))) monitor_over = 1; else if (log.take(std::string(b, (size_t) k))) { if (log.hide) { hide_hint(); figures.hidden = true; log.hide = false; } break; } } }
     }

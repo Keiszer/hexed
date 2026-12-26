@@ -30,7 +30,7 @@ Pi is on the left, a sidebar with two tabs on the right. The mouse works, too: c
 | Key | Does |
 |---|---|
 | Alt+M | shows the monitor |
-| Alt+L | opens and closes the log in the monitor; a click on its line does the same, the wheel scrolls |
+| Alt+L | makes the log at the bottom of the monitor larger, and small again; a click on its title does the same, the wheel scrolls |
 | Alt+T | goes to the terminal, and back to Pi |
 | Alt+S | hides and shows the sidebar |
 | Ctrl+D | ends Pi, and with it the server (with nothing typed) |
@@ -39,9 +39,11 @@ The log opens by itself when an engine has stopped or an answer failed. For ever
 conversation, the checksum of the engine library and what the NPU itself reported. It holds numbers only, no text of your chats,
 so it can go into a bug report as it is: `~/.local/state/hexed/hexed.log`.
 
-The bars on the right show the last minute of the writing and reading speed, of the watts the NPU draws and of the battery while it
-discharges; for the state, the context and the memory they show how much is used. The NPU's watts need a right that Linux keeps for
-root: `extras/npu-power.sh` explains and sets it. Without it the line shows only the power mode, and a hint that a click hides for good.
+The monitor shows each value in a box of its own, with a graph of how it went: one column for each second, the newest on the right. The
+boxes stand in two columns beside Pi and in up to four in `hexed monitor`; the graphs grow with the window. NPU load, context and memory
+are drawn against 100 %, speeds and watts against the largest value to be seen. NPU load is the share of time the NPU works for hexed.
+Its watts need a right that Linux keeps for root: `extras/npu-power.sh` explains and sets it. Without it a box says so until you click it
+away, for good.
 
 In a window with fewer than 110 columns the sidebar starts hidden. `--no-sidebar` starts Pi alone; Alt+S then shows a small panel.
 
