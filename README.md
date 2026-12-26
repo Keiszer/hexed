@@ -76,6 +76,7 @@ One DSP means one model and one request at a time. Where the figures come from: 
 ## Documentation
 
 - [docs/building.md](docs/building.md): what you need, how to build the engine and try it.
+- [docs/config.md](docs/config.md): config file, all flags, environment variables and build switches.
 - [docs/development.md](docs/development.md): design rules, build switches, measurements, tests.
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to change things.
 
