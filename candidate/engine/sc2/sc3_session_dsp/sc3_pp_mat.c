@@ -231,3 +231,6 @@ int sc3_ppx_poll(struct sc3_ppx *o, dma_ring *r, uint32_t tid) {
     else if (rc < 0) sc3_ppx_fail(o, rc);
     return rc;
 }
+#ifdef SC3_PXF
+#include "sc3_pp_mat_few.inc"
+#endif

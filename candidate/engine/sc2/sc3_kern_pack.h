@@ -101,7 +101,7 @@ static uint32_t pk_sv(uint32_t m) { return (m==740||m==741||m==752||m==756) ? 4 
 static uint32_t pk_bv(uint32_t m);
 static uint64_t pk_tile_bytes(uint32_t m) { return m==753 ? 1088 : m==754 ? 640 : m==755 ? 768 : 16ull*pk_bv(m) + 16ull*pk_sv(m) + ((m==741||m==752)?16:8); }
 static uint64_t pk_act_bytes(uint32_t m) { return 1024ull + ((m==740||m==741||m==754||m==755) ? 128 : (m==742||m==752) ? 64 : m==743 ? 384 : 0); }
-static uint32_t pk_bv(uint32_t m) { return 8*pk_wv(m) + (m==751 ? 4 : m>=757 ? 5 : 0); } /* weight vectors per 256-block */
+static uint32_t pk_bv(uint32_t m) { return 8*pk_wv(m) + (m==751 ? 4 : m==764 ? 2 : m==763 ? 0 : m>=757 ? 5 : 0); } /* weight vectors per 256-block */
 static const uint8_t pk_slot[4] = {0,2,1,3};
 static void pk_put3(uint8_t *v, const uint8_t *o) { v[0] = (uint8_t)(o[0] | o[1]<<3 | (o[6]&3)<<6); v[128] = (uint8_t)(o[2] | o[3]<<3 | (o[6]>>2)<<6 | (o[7]&1)<<7); v[256] = (uint8_t)(o[4] | o[5]<<3 | (o[7]>>1)<<6); }
 /* codes 0..5 of an IQ2_S (757) or IQ2_XS (758) block: -43 -25 -8 8 25 43 */
@@ -124,9 +124,9 @@ static void pk_pack_host(uint32_t m, const uint8_t *wq, uint64_t blk, uint8_t *s
             for (int c=0;c<32;c++) { uint8_t v = q[4+nb5+(c&15)]; w[(c>>3)*128 + 4*j + (c&3)] |= (uint8_t)((c<16 ? v&15 : v>>4) << ((c&4) ? 4 : 0));
                 if (nb5) w[512 + 4*j + (c&3)] |= (uint8_t)(((q[4+(c>>3)] >> (c&7)) & 1) << (c>>2)); } }
         return; }
-    static const uint8_t bytes[19] = {110,84,50,56,74,82,66,66,98,98,98,110,176,0,0,0,210,82,74}; const uint8_t *q = wq + blk*bytes[m-740];
+    static const uint8_t bytes[25] = {110,84,50,56,74,82,66,66,98,98,98,110,176,0,0,0,210,82,74,0,0,0,0,74,82}; const uint8_t *q = wq + blk*bytes[m-740];
     uint8_t *W = strip + b*pk_bv(m)*128 + 4*j, *S = strip + nblk*pk_bv(m)*128 + b*pk_sv(m)*128 + 4*j, *D = strip + nblk*(pk_bv(m)+pk_sv(m))*128 + b*((m==741||m==752)?128:64);
-    const uint32_t old = m==742 ? 723 : m==743 ? 724 : (m==744||m==758) ? 720 : (m==745||m==757) ? 721 : 722; /* six_*_host names */
+    const uint32_t old = m==742 ? 723 : m==743 ? 724 : (m==744||m==758||m==763) ? 720 : (m==745||m==757||m==764) ? 721 : 722; /* six_*_host names */
     uint16_t d, dm = 0; const int hp = (j<16)?2*(int)j:2*((int)j-16)+1;
     if (m==740) d = ((const block_q3_K*)q)->d; else if (m==741) { d = ((const block_q2_K*)q)->d; dm = ((const block_q2_K*)q)->dmin; } else if (m==752) { d = ((const block_q5_K*)q)->d; dm = ((const block_q5_K*)q)->dmin; } else if (m==756) d = ((const block_q6_K*)q)->d; else if (m>=748 && m<757) memcpy(&d, q, 2); else { uint8_t x; d = six_scale_host(old, q, 0, &x); }
     memcpy(D+2*hp, &d, 2); if (m==741 || m==752) memcpy(D+64+2*hp, &dm, 2);
@@ -145,6 +145,12 @@ static void pk_pack_host(uint32_t m, const uint8_t *wq, uint64_t blk, uint8_t *s
             else for (int h=0;h<2;h++) { int n = 2*t+h, v = n>>3, hi = (n>>2)&1; uint8_t x = (sc >> (4*h)) & 15; if (m==743) x |= (uint8_t)(g[2*h]<<3);
                 S[v*128 + pk_slot[n&3]] |= (uint8_t)(x << (4*hi)); if (m==743) S[256 + pk_slot[n&3]] |= (uint8_t)(g[2*h+1] << (4*hi+3-v)); }
         }
+        if (m==763 || m==764) { /* the file's own bits: sc3_quasar_kern.c, pk_dense */
+            static const uint8_t at[4] = {0,2,1,3};
+            for (int g8=0;g8<4;g8++) { const int l = at[g8];
+                if (m==763) { uint16_t u; memcpy(&u, &((const block_iq2_xs*)q)->qs[4*t+g8], 2); w[l] = (uint8_t)u; w[128+l] = (uint8_t)(u>>9 | (u>>8&1)<<7); }
+                else { const block_iq2_s *x = (const block_iq2_s*)q; w[l] = x->qs[4*t+g8]; w[128+l] = x->qs[32+4*t+g8]; W[(16+(t>>2))*128+l] |= (uint8_t)((x->qh[t]>>(2*g8)&3) << (2*(t&3))); } }
+            continue; }
         if (m>=757) { /* IQ2_S, IQ2_XS: per 8 weights a 7-bit and a 6-bit label of 4 magnitudes each (equal parity), 8 signs */
             for (int c=0;c<2;c++) for (int h=0;h<4;h++) { const int full = c ? (h&1) : !(h&1); uint8_t y[4], neg[4];
                 for (int k=0;k<4;k++) { uint8_t x = pk_six_host(m, q, t, 16*c+4*h+k); neg[k] = x<3; y[k] = (uint8_t)(x<3 ? 2-x : x-3); }

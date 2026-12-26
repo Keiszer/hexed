@@ -6,6 +6,9 @@
 #include "sc3_pp_gdn.h"
 #include "sc3_pp_hmx.h"
 #include "elem_hvx.h"
+#ifdef SC3_PP_SMALL
+#include "sc3_gdn_opt.h" /* the lists of postponed updates */
+#endif
 #define T 32u
 /* a head's VTCM. Tiles as in sc3_pp_hmx.h, rows x columns; i runs over v (128), j over k and q (128) */
 enum { S32 = 0, S16 = 0x10000, KQ = 0x18000, KT = 0x1C000, AC = 0x1E000, GH = 0x22000, HD = 0x23000, DL = 0x23800, DS = 0x25800, XO = 0x27800, U = 0x29800, DF = 0x31800,
@@ -102,6 +105,9 @@ int sc3_ppg_reset(struct sc3_ppg *o, uint32_t vtcm_size) {
     if (!o->M || o->M > 8192u || !o->heads || o->heads > 32u || vtcm_size < SC3_PPG_VTCM || (o->qs | o->os) % 64u) return -77;
     if (((uintptr_t)o->vtcm | (uintptr_t)o->state | (uintptr_t)o->q | (uintptr_t)o->k | (uintptr_t)o->v | (uintptr_t)o->z | (uintptr_t)o->norm | (uintptr_t)o->out) & 127u) return -77;
     atomic_store(&o->err, 0); memset(o->h, 0, sizeof o->h); memset(o->th, 0, sizeof o->th); for (uint32_t i = 0; i < SC3_PPG_HVX; i++) o->th[i].next = i * o->heads / SC3_PPG_HVX;
+#ifdef SC3_PP_SMALL
+    if (SC3_PPG_SMALL(o->M)) memset(o->th, 0, sizeof o->th);
+#endif
     atomic_store(&o->ready, 0u); for (uint32_t h = 0; h < 32u; h++) o->h[h].stage = BEGIN; return 0;
 }
 /* ---- transfers of a head's rows; only the thread that has the head asks for them or looks at them ---- */
@@ -139,8 +145,124 @@ static int hmx_step(struct sc3_ppg *o) {
         asm volatile("syncht" ::: "memory"); atomic_store_explicit(&o->h[h].done, d + 1u, memory_order_release); o->th[SC3_PPG_HVX].next = h + 1u; return 1; }
     return left ? 0 : 2;
 }
+#ifdef SC3_PP_SMALL
+/* A few tokens (SC3_PPG_FEW), to check a draft. Above, the states become weights, for which every one of them is transposed on its way in and out; that pays off over many chunks.
+ * Here a state stays as it lies in memory, rows i of 128 columns j in single precision, and goes to the matrix unit as activations, whose layout keeps the rows:
+ *   IN   the state by DMA, a copy in half precision as activations; k and q of the tokens as weights        HMX 1: S0 k_t and S0 q_t
+ *   MID  the changes a_t and the outputs, normalized and gated; a_t D(t, end) as activations, k as weights   HMX 2: U = sum of a_t D(t, end) k_t^T
+ *   END  S = D S0 + U in single precision, back by DMA
+ * (All on the vector threads took 330 us instead of 190 with 8 threads, 6 tokens: they wait for each other at VTCM, and every token read the whole state twice.)
+ * A vector thread keeps its heads, so nobody waits for another one but the unit. q, k, v and z come through the cache. */
+enum { FS = 0, FX = 0x10000, FW = 0x18000, FA = 0x1A000, FP = 0x1C000, FK = 0x1E000, FU = 0x20000, FV = 0x28000, FEW_HEAD = 0x2C000 }; /* a head's VTCM: state, activations, weights and result of HMX 1, of HMX 2 (FP, FK, FU), vectors */
+_Static_assert(32u * FEW_HEAD <= SC3_PPG_SCL, "GDN map for a few tokens");
+#define FMUL(a, b) Q6_Vqf32_vmpy_VsfVsf(a, b)
+#define SIDE(n) _Pragma("unroll") for (uint32_t u = 0; u < n; u++) /* side by side: a product or sum is there only some packets later */
+INL HVX_Vector dot4q(const HVX_Vector *a, const HVX_Vector *b) { return SF(QADD(QADD(FMUL(a[0], b[0]), FMUL(a[1], b[1])), QADD(FMUL(a[2], b[2]), FMUL(a[3], b[3])))); }
+/* d[r] gets word r of a[0] to a[15] in its first 16 words */
+INL void spread16(HVX_Vector *restrict d, const HVX_Vector a[16]) { HVX_Vector b[16], c[16], e[16], f[16];
+#define ZIP(to, from) SIDE(8) { const HVX_VectorPair w = Q6_W_vshuff_VVR(from[u + 8u], from[u], -4); to[2u * u] = Q6_V_lo_W(w); to[2u * u + 1u] = Q6_V_hi_W(w); }
+    ZIP(b, a) ZIP(c, b) ZIP(e, c) ZIP(f, e)
+    SIDE(16) { d[2u * u] = f[u]; d[2u * u + 1u] = Q6_V_vror_VR(f[u], 64); } }
+/* and back: a[o] gets word o of d[0] to d[31] */
+INL void gather16(HVX_Vector a[16], const HVX_Vector *restrict d) { HVX_Vector b[16], c[16], e[16], f[16]; const HVX_VectorPred half = Q6_Q_vsetq_R(64);
+#define UNZIP(to, from) SIDE(8) { const HVX_VectorPair w = Q6_W_vdeal_VVR(from[2u * u + 1u], from[2u * u], -4); to[u] = Q6_V_lo_W(w); to[u + 8u] = Q6_V_hi_W(w); }
+    SIDE(16) f[u] = Q6_V_vmux_QVV(half, d[2u * u], Q6_V_vror_VR(d[2u * u + 1u], 64));
+    UNZIP(e, f) UNZIP(c, e) UNZIP(b, c) UNZIP(a, b) }
+/* d[r] gets word r of a[0] to a[7] in its first 8 words; what the others hold meets weights of zero */
+INL void spread8(HVX_Vector *restrict d, const HVX_Vector a[8]) { HVX_Vector b[8], c[8], e[8];
+#define ZIP4(to, from) SIDE(4) { const HVX_VectorPair w = Q6_W_vshuff_VVR(from[u + 4u], from[u], -4); to[2u * u] = Q6_V_lo_W(w); to[2u * u + 1u] = Q6_V_hi_W(w); }
+    ZIP4(b, a) ZIP4(c, b) ZIP4(e, c)
+    SIDE(8) { d[4u * u] = e[u]; d[4u * u + 1u] = Q6_V_vror_VR(e[u], 32); d[4u * u + 2u] = Q6_V_vror_VR(e[u], 64); d[4u * u + 3u] = Q6_V_vror_VR(e[u], 96); } }
+INL const HVX_Vector *row_of(const struct sc3_ppg *o, const __fp16 *p, uint32_t t, uint32_t h) { return (const HVX_Vector *)(p + (size_t)t * o->qs + h * 128u); }
+static void few_in(const struct sc3_ppg *o, uint8_t *w, uint32_t h, uint32_t n) {
+    if (o->past && o->past->n) sc3_gdn_lazy_fold((HVX_Vector *)(w + FS), o->past, h, o->past->n, NULL, NULL);
+    const HVX_Vector *restrict S = (const HVX_Vector *)(w + FS); HVX_Vector *restrict X = (HVX_Vector *)(w + FX);
+    for (uint32_t ib = 0; ib < 4u; ib++, X += 64) for (uint32_t r = 0; r < 16u; r += 2u, S += 16) { HVX_Vector x[8]; /* rows 2 r and 2 r + 1 side by side, 32 columns a tile */
+        SIDE(8) x[u] = pack(S[2u * u], S[2u * u + 1u]);
+        SIDE(4) { const uint32_t c = u & 1u, q = u >> 1; const HVX_VectorPair p = Q6_W_vshuff_VVR(x[4u * q + 2u + c], x[4u * q + c], -2); X[32u * c + r + q] = Q6_V_lo_W(p); X[32u * c + 16u + r + q] = Q6_V_hi_W(p); } }
+    for (uint32_t c = 0; c < 2u; c++) { HVX_Vector a[16]; for (uint32_t t = 0; t < 8u; t++) { a[t] = t < n ? row_of(o, o->k, t, h & 15u)[c] : Q6_V_vzero(); a[8u + t] = t < n ? row_of(o, o->q, t, h & 15u)[c] : Q6_V_vzero(); }
+        spread16((HVX_Vector *)(w + FW) + 32u * c, a); }
+}
+static void few_mid(struct sc3_ppg *o, uint8_t *w, uint32_t h, uint32_t n) {
+    HVX_Vector *k = (HVX_Vector *)(w + FV), *q = k + 32, *A = k + 64, *C = A + 32, *s, *out = k; const HVX_Vector *gt = (const HVX_Vector *)(o->vtcm + SC3_PPG_SCL + 256u), *gm = (const HVX_Vector *)o->norm;
+    HVX_Vector ch[32], y[4]; float g[64] __attribute__((aligned(128))), D[8][8], *P = o->h[h].p, p = 1.0f; const float *d = o->d + h * 32u, *be = o->beta + h * 32u; uint32_t at = 0u; s = (HVX_Vector *)(w + FX); /* read by HMX 1 already */
+    for (uint32_t t = 0; t < n; t++) { const HVX_Vector *kh = row_of(o, o->k, t, h & 15u), *qh = row_of(o, o->q, t, h & 15u);
+        SIDE(2) { const HVX_VectorPair x = wide(kh[u]), z = wide(qh[u]); k[4u * t + 2u * u] = Q6_V_lo_W(x); k[4u * t + 2u * u + 1u] = Q6_V_hi_W(x); q[4u * t + 2u * u] = Q6_V_lo_W(z); q[4u * t + 2u * u + 1u] = Q6_V_hi_W(z); }
+        P[t] = p *= d[t]; for (uint32_t j = 0; j < t; j++) D[j][t] = D[j][t - 1u] * d[t]; D[t][t] = 1.0f; } /* D[j][t]: the decays after j up to t */
+    for (uint32_t c = 0; c < 2u; c++) { HVX_Vector r[16]; gather16(r, (const HVX_Vector *)(w + FA) + 32u * c);
+        for (uint32_t t = 0; t < n; t++) { const HVX_VectorPair x = wide(r[t]), z = wide(r[8u + t]); A[4u * t + 2u * c] = Q6_V_lo_W(x); A[4u * t + 2u * c + 1u] = Q6_V_hi_W(x); C[4u * t + 2u * c] = Q6_V_lo_W(z); C[4u * t + 2u * c + 1u] = Q6_V_hi_W(z); } }
+    /* k_j . k_t for j < t, then k_j . q_t for j <= t: at most 28 and 36 */
+    for (uint32_t v = 0; v < 2u; v++) for (uint32_t t = 0; t < n; t++) for (uint32_t j = 0; j < t + v; j++, at++) { s[at & 31u] = dot4q(k + 4u * j, (v ? q : k) + 4u * t); if ((at & 31u) == 31u) ((HVX_Vector *)g)[at / 32u] = sums(s, 32u); }
+    if (at & 31u) { for (uint32_t i = at & 31u; i < 32u; i++) s[i] = Q6_V_vzero(); ((HVX_Vector *)g)[at / 32u] = sums(s, 32u); }
+    const float *gk = g, *gq = g + n * (n - 1u) / 2u; HVX_Vector *Y = s + 32; /* the outputs before their norms */
+    for (uint32_t t = 0; t < n; gk += t, gq += t + 1u, t++) { const HVX_Vector *v = row_of(o, o->v, t, h), pt = fl(P[t]), bt = fl(be[t]); const HVX_VectorPair v0 = wide(v[0]), v1 = wide(v[1]); const HVX_Vector vf[4] = { Q6_V_lo_W(v0), Q6_V_hi_W(v0), Q6_V_lo_W(v1), Q6_V_hi_W(v1) }; HVX_Vector e[4], f[4];
+        SIDE(4) { e[u] = QSUB(QF(vf[u]), FMUL(A[4u * t + u], pt)); f[u] = FMUL(C[4u * t + u], pt); }
+        for (uint32_t j = 0; j < t; j++) { const HVX_Vector c0 = fl(D[j][t] * gk[j]), c1 = fl(D[j][t] * gq[j]); SIDE(4) { e[u] = QSUB(e[u], FMUL(ch[4u * j + u], c0)); f[u] = QADD(f[u], FMUL(ch[4u * j + u], c1)); } }
+        const HVX_Vector last = fl(gq[t]); SIDE(4) { ch[4u * t + u] = SF(FMUL(SF(e[u]), bt)); Y[4u * t + u] = y[u] = SF(QADD(f[u], FMUL(ch[4u * t + u], last))); }
+        s[t] = dot4q(y, y); }
+    /* normalized and gated, as outputs() */
+    for (uint32_t i = n; i < 32u; i++) s[i] = Q6_V_vzero();
+    *(HVX_Vector *)g = MUL(rsqrt(ADD(MUL(sums(s, 32u), fl(1.0f / 16384.0f)), fl(o->eps))), fl(0.08838834764831845f)); const HVX_Vector g0 = pack(gm[0], gm[1]), g1 = pack(gm[2], gm[3]), t2 = Q6_Vh_vsub_VhVh(Q6_V_vzero(), gt[2]);
+    if (o->next) { struct sc3_gdn_lazy *z = o->next; /* the updates wait there */
+        for (uint32_t t = 0; t < n; t++) { HVX_Vector *x = (HVX_Vector *)(z->del[t] + h * 128u); SIDE(4) x[u] = ch[4u * t + u]; z->dec[h][t] = d[t]; if (h < 16u) { x = (HVX_Vector *)(z->k[t] + h * 128u); SIDE(4) x[u] = k[4u * t + u]; } } }
+    else {
+    /* HMX 2: the changes, decayed to the end, as activations; the keys as weights, two tokens a vector */
+    HVX_Vector *K = (HVX_Vector *)(w + FK); for (uint32_t i = 0; i < 64u; i++) K[i] = Q6_V_vzero();
+    for (uint32_t t = 0; t < n; t += 2u) for (uint32_t c = 0; c < 2u; c++) { const HVX_VectorPair x = Q6_W_vshuff_VVR(t + 1u < n ? row_of(o, o->k, t + 1u, h & 15u)[c] : Q6_V_vzero(), row_of(o, o->k, t, h & 15u)[c], -2); K[32u * c + t / 2u] = Q6_V_lo_W(x); K[32u * c + 16u + t / 2u] = Q6_V_hi_W(x); }
+    for (uint32_t c = 0; c < 2u; c++) { HVX_Vector x[8]; for (uint32_t t = 0; t < 8u; t++) { const HVX_Vector e = fl(t < n ? D[t][n - 1u] : 0.0f); x[t] = t < n ? pack(MUL(ch[4u * t + 2u * c], e), MUL(ch[4u * t + 2u * c + 1u], e)) : Q6_V_vzero(); } spread8((HVX_Vector *)(w + FP) + 32u * c, x); }
+    }
+    for (uint32_t t = 0; t < n; t++) { HVX_Vector z[2]; const HVX_Vector *Yt = Y + 4u * t, r = fl(g[t]); gate_two(z, row_of(o, o->z, t, h), gt, t2);
+        out[2u * t] = times(pack(MUL(Yt[0], r), MUL(Yt[1], r)), times(g0, z[0])); out[2u * t + 1u] = times(pack(MUL(Yt[2], r), MUL(Yt[3], r)), times(g1, z[1])); }
+}
+static void few_end(const struct sc3_ppg *o, uint8_t *w, uint32_t h, uint32_t n) {
+    HVX_Vector *restrict S = (HVX_Vector *)(w + FS); const HVX_Vector *restrict U_ = (const HVX_Vector *)(w + FU), pe = fl(o->h[h].p[n - 1u]);
+    for (uint32_t ib = 0; ib < 4u; ib++, U_ += 64) for (uint32_t r = 0; r < 16u; r++, S += 8) { HVX_Vector x[8], e[8];
+        const HVX_VectorPair a = Q6_W_vdeal_VVR(U_[16u + r], U_[r], -2), b = Q6_W_vdeal_VVR(U_[48u + r], U_[32u + r], -2); const HVX_VectorPair x0 = wide(Q6_V_lo_W(a)), x1 = wide(Q6_V_lo_W(b)), x2 = wide(Q6_V_hi_W(a)), x3 = wide(Q6_V_hi_W(b));
+        x[0] = Q6_V_lo_W(x0); x[1] = Q6_V_hi_W(x0); x[2] = Q6_V_lo_W(x1); x[3] = Q6_V_hi_W(x1); x[4] = Q6_V_lo_W(x2); x[5] = Q6_V_hi_W(x2); x[6] = Q6_V_lo_W(x3); x[7] = Q6_V_hi_W(x3);
+        SIDE(8) e[u] = FMUL(S[u], pe);
+        SIDE(8) e[u] = Q6_Vqf32_vadd_Vqf32Vsf(e[u], x[u]);
+        SIDE(8) S[u] = SF(e[u]); }
+}
+static int few_hmx(struct sc3_ppg *o) {
+    uint32_t left = 0; const uint8_t *scl = o->vtcm + SC3_PPG_SCL;
+    for (uint32_t i = 0; i < o->heads; i++) { const uint32_t h = (o->th[SC3_PPG_HVX].next + i) % o->heads, d = atomic_load_explicit(&o->h[h].done, memory_order_relaxed); uint8_t *w = o->vtcm + h * FEW_HEAD;
+        left += d != (o->next ? 1u : 2u); if (atomic_load_explicit(&o->h[h].want, memory_order_acquire) == d) continue;
+        if (d) hmx_mul(w + FU, w + FP, w + FK, scl, 4u, 4u, 1u); else hmx_mul(w + FA, w + FX, w + FW, scl, 4u, 1u, 4u);
+        asm volatile("syncht" ::: "memory"); atomic_store_explicit(&o->h[h].done, d + 1u, memory_order_release); o->th[SC3_PPG_HVX].next = h + 1u; return 1; }
+    return left ? 0 : 2;
+}
+static int few_poll(struct sc3_ppg *o, dma_ring *r, uint32_t tid) {
+    if (tid == SC3_PPG_HVX) return few_hmx(o);
+    const uint32_t n = o->M; uint32_t left = 0; int rc;
+    if (!o->th[tid].next) { o->th[tid].next = 1u;
+        if (tid == 0u) { *(HVX_Vector *)(o->vtcm + SC3_PPG_SCL) = Q6_V_vsplat_R(0x3C00); *(HVX_Vector *)(o->vtcm + SC3_PPG_SCL + 128u) = Q6_V_vzero(); gate_table(o->vtcm + SC3_PPG_SCL + 256u); asm volatile("syncht" ::: "memory"); atomic_store_explicit(&o->ready, 1u, memory_order_release); }
+        for (uint32_t h = tid; h < o->heads; h += SC3_PPG_HVX) { if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(o->vtcm + h * FEW_HEAD + FS), (dma_addr_t)(uintptr_t)(o->state + (size_t)h * 16384u), 512u, 512u, 512u, 128u)) return -41; o->h[h].stage = 0u; }
+        return 1; }
+    for (uint32_t h = tid; h < o->heads; h += SC3_PPG_HVX) { uint8_t *w = o->vtcm + h * FEW_HEAD; uint32_t *st = &o->h[h].stage; const size_t c = h * 128u, kq = (h & 15u) * 128u;
+        if (*st == 3u) continue;
+        left++;
+        if (*st == 0u) { /* the first of the thread's heads that has not begun; its load is the next to land */
+            if (!atomic_load_explicit(&o->ready, memory_order_acquire)) return 0;
+            if (o->past && o->past->n) { l2f(o->past->del[0] + c, 512u, 16384u, o->past->n); l2f(o->past->k[0] + kq, 512u, 8192u, o->past->n); }
+            l2f(o->k + kq, 256u, 2u * o->qs, n); l2f(o->q + kq, 256u, 2u * o->qs, n); l2f(o->v + c, 256u, 2u * o->qs, n); l2f(o->z + c, 256u, 2u * o->qs, n);
+            SC3_PPG_PART(o->pf, tid, SC3_PPG_D_IN, rc = gg_pop_timeout(r, 2000000ull)); if (rc <= 0) return -41;
+            SC3_PPG_PART(o->pf, tid, SC3_PPG_D_PREP, few_in(o, w, h, n));
+            if (o->past && o->past->n && !gg_push2d(r, (dma_addr_t)(uintptr_t)(o->state + (size_t)h * 16384u), (dma_addr_t)(uintptr_t)(w + FS), 512u, 512u, 512u, 128u)) return -41;
+        } else { if (atomic_load_explicit(&o->h[h].done, memory_order_acquire) != *st) continue;
+            if (*st == 1u) { if (o->next) *st = 2u; /* nothing to come behind it */ SC3_PPG_PART(o->pf, tid, SC3_PPG_D_SOLVE, few_mid(o, w, h, n)); if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(o->out + c), (dma_addr_t)(uintptr_t)(w + FV), 256u, 256u, 2u * o->os, n)) return -41; }
+            else { SC3_PPG_PART(o->pf, tid, SC3_PPG_D_UPD, few_end(o, w, h, n)); if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(o->state + (size_t)h * 16384u), (dma_addr_t)(uintptr_t)(w + FS), 512u, 512u, 512u, 128u)) return -41; } }
+        if (++*st < 3u) { RELEASE(&o->h[h].want); atomic_store_explicit(&o->h[h].want, *st, memory_order_release); }
+        return 1; }
+    if (left) return 0;
+    SC3_PPG_PART(o->pf, tid, SC3_PPG_D_BACK, while ((rc = gg_pop_timeout(r, 2000000ull)) > 0) ;);
+    return rc < 0 ? -41 : 2;
+}
+#endif
 int sc3_ppg_poll(struct sc3_ppg *o, dma_ring *r, uint32_t tid) {
     int rc = atomic_load_explicit(&o->err, memory_order_acquire); if (rc) return rc;
+#ifdef SC3_PP_SMALL
+    if (SC3_PPG_SMALL(o->M)) return few_poll(o, r, tid);
+#endif
     if (tid == SC3_PPG_HVX) return hmx_step(o);
     gg_dmpoll();
     const uint32_t nc = (o->M + T - 1u) / T; uint32_t left = 0;

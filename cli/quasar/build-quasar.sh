@@ -18,7 +18,7 @@ for f in json unicode; do cc j-$f.o cli/quasar/vendor-jinja/$f.cpp g++ -std=c++1
 for f in lexer parser runtime string value; do cc j-jinja-$f.o cli/quasar/vendor-jinja/jinja/$f.cpp g++ -std=c++17 -O2 -w "${J[@]}"; done
 for x in "${p[@]}"; do wait "$x"; done
 D=candidate/engine/sc2; . "$HEXED_ROOT/cli/quasar/common-switches.sh"
-F=(); for x in $COMMON SC3_MULTI_ARENA=1 SC3_MULTI_PD_EXTVA=1 SC3_SESSION_YIELD=1 $(printf 'SC3_QWEN4_%s=1 ' GDN GDN_TOKENLOOP GDN_OPT MOE MOE_TOKENLOOP MOE_POOL FA QSA QSA_HVX MIXED LEAN_CACHE HC CHAIN QUASAR PLE) SC3_ALL_FORMATS=1 ${PROF:+SC3_QK_PROF=1} ${QSA:+SC3_QWEN4_QSA_ATTN=1} ${TEST_DEFS:-} ${TWO_TOK:+SC3_TWO_TOK=1} ${PP_BATCH:+SC3_PP_BATCH=1} ${PP_PROF:+SC3_PP_PROF=1}; do F+=("-D$x"); done # TWO_TOK=1: allows QUASAR_PAIRS, needs an engine build with SC3_TWO_TOK=1
+F=(); for x in $COMMON SC3_MULTI_ARENA=1 SC3_MULTI_PD_EXTVA=1 SC3_SESSION_YIELD=1 $(printf 'SC3_QWEN4_%s=1 ' GDN GDN_TOKENLOOP GDN_OPT MOE MOE_TOKENLOOP MOE_POOL FA QSA QSA_HVX MIXED LEAN_CACHE HC CHAIN QUASAR PLE) SC3_ALL_FORMATS=1 ${PROF:+SC3_QK_PROF=1} ${QSA:+SC3_QWEN4_QSA_ATTN=1} ${TEST_DEFS:-} ${TWO_TOK:+SC3_TWO_TOK=1} ${PP_BATCH:+SC3_PP_BATCH=1} ${PP_PROF:+SC3_PP_PROF=1} $(has DFLASH2 && echo SC3_DFLASH2=1); do F+=("-D$x"); done # TWO_TOK=1: allows QUASAR_PAIRS, needs an engine build with SC3_TWO_TOK=1
 I=(-I"$B/dsp" -I$D -Icli/quasar -Icli/ssd-awake -I"$SDK/incs" -I"$SDK/incs/stddef" -I"$G/include"); X=()
 gcc -std=gnu11 -O2 -w -c $D/sc3_repack.c -o "$O/sc3_repack.o"; gcc -std=gnu11 -O2 -w -c $D/sc2_loader.c -o "$O/sc2_loader.o" # the engine build may predate the newer weight types
 OPT="-O3 -march=armv8.2-a -fno-math-errno" UNIT=sc3_quasar_load KEEP="sc3_ql_*" bash $D/build_fmt_host.sh "$O/quasar_load.o" "${F[@]}"

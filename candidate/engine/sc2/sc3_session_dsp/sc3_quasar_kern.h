@@ -50,6 +50,9 @@ int  sc3_qk_tiles_ok(uint32_t mode, uint32_t K);
 #ifdef SC3_PP_INT /* sc3_fmt_bytes.inc: strips [r0, r1) as signed bytes for HMX */
 void sc3_qk_bytes(uint32_t mode, const uint8_t *strips, uint32_t K, uint32_t ord, uint32_t r0, uint32_t r1, void *out, float *scale, int32_t *sums);
 int sc3_qk_bytes_ok(uint32_t mode, uint32_t K, uint32_t ord);
+#ifdef SC3_PP_SMALL
+void sc3_qk_bytes_few(uint32_t mode, const uint8_t *strips, uint32_t K, uint32_t ord, uint32_t r, void *out, float *scale, int32_t *sums); /* one strip, the same bytes in less time (sc3_fmt_bytes_few.inc) */
+#endif
 #endif
 void sc3_qk_tiles_f16(uint32_t mode, const uint8_t *strips, uint32_t K, const float *mul, uint32_t q0, uint32_t q1, void *dst);
 #endif

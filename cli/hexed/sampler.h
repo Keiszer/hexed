@@ -23,6 +23,8 @@ class Sampler {
     void accept(uint32_t id);
     // The chosen token, or -1 if the row holds something that is not a finite number. The row is changed and put back.
     int64_t pick(float * row, uint32_t n);
+    // For drafting: x was drawn from nq tokens with the probabilities q. Returns x if it may stay, else another token, or -1 as pick; over all draws the result is distributed as pick's.
+    int64_t judge(float * row, uint32_t n, const uint32_t * ids, const float * q, uint32_t nq, uint32_t x);
     // The tokens the last pick chose from, most likely first, with the probabilities used.
     const std::vector<Candidate> & candidates() const { return list; }
 

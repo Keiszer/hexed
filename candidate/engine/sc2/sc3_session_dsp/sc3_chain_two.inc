@@ -42,6 +42,9 @@ static int sc3_chain_run_pair(struct sc3_ctx *c, uint32_t first, uint32_t n, uin
         }
 #endif
         if ((rc = sc3_hc_mix_pair(c, &ht[cl->hc_attn], rx, x, inj, mw)) != 0) return rc;
+#ifdef SC3_DFLASH2
+        if (SC3_CHAIN_TAP(cl->flags)) for (uint32_t k = 0; k < 2u; k++) if ((rc = sc3_df2_tap(c, SC3_CHAIN_TAP(cl->flags) - 1u, pos + k, x[k])) != 0) return rc;
+#endif
         SC3_CHAIN_LAP2(0);
         SC3_PF_MARK(SC3_PF_MIX);
         if (cl->kind == SC3_CHAIN_GDN) {

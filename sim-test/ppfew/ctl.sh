@@ -1,0 +1,34 @@
+#!/bin/bash
+# ppfew/ctl.sh OUT: the order of the steps of sc3_pp_mat_few.inc with eight real threads (no simulator) and a check of the order of all accesses, then planted faults, which must all be caught
+H=$(cd "$(dirname "$0")" && pwd); P=$(cd $H/../../candidate/engine/sc2/sc3_session_dsp && pwd); O=${1:?}; mkdir -p $O; cd $O; export P H O
+bld() { gcc -std=gnu11 -O2 -w -pthread -DSC3_PPX_CTL -DSC3_PP_INT=1 -DSC3_PP_SMALL=1 -I$H -I$P -I$H/../ppmat "-DSRC=\"$2\"" -o $1 $H/ctl.c; }; export -f bld; fail=0
+bld good $P/sc3_pp_mat.c || exit 1;
+cases() { for m in 1 2 3 4 5 6 7 8; do for f in 408 456 472 552 720 840 1088; do echo "$m 2048 12288 $f 0x750800"; echo "$m 4096 2048 $f 0x7F0000"; done; done; echo "6 4096 2048 1088 0x620000"; }
+n=0; x=$(cases | awk '{print $0, NR}' | xargs -P 4 -I{} bash -c 'echo "{}: $(timeout 100 ./good {} || echo "FAIL ended")"'); echo "$x" | grep -v PASS; n=$(grep -c PASS <<< "$x"); echo "$n of 113 right"; [ $n = 113 ] || fail=1
+for t in 0 3 7; do x=$(timeout 60 ./good 6 2048 12288 720 0x750800 $t $t); echo "transfer of thread $t lost: $x"; grep -q PASS <<< "$x" || fail=1; done
+x=$(./good 6 4096 2048 1088 0x500000 1); [ "$x" = REFUSED ] && echo "too little room: refused" || { echo "too little room: $x"; fail=1; }
+bug() { IFS='~' read -r n a b <<< "$1"; mkdir -p $n; cp $P/sc3_pp_mat.c $n/; python3 - "$P/sc3_pp_mat_few.inc" $n/sc3_pp_mat_few.inc "$a" "$b" <<'Y' || { echo "$n NOT PLANTED"; return; }
+import sys
+s=open(sys.argv[1]).read(); assert s.count(sys.argv[3])==1; open(sys.argv[2],'w').write(s.replace(sys.argv[3],sys.argv[4]))
+Y
+  bld $n/t $O/$n/sc3_pp_mat.c || { echo "$n DOES NOT BUILD"; return; }
+  for s in $(seq 1 12); do for c in "5 2048 12288 720 0x750800" "6 4096 2048 1088 0x620000"; do x=$(timeout 30 $n/t $c $s || echo "FAIL ended"); grep -q FAIL <<< "$x" && { echo "$n caught: $(head -1 <<< "$x")"; return; }; done; done; echo "$n MISSED"; }; export -f bug
+r=$(cat <<'L' | tr '\n' '\0' | xargs -0 -P 4 -I{} bash -c 'bug "$1"' _ {}
+place~s / 2u < GETF(&o->mul) + o->ns~1
+place-one~s / 2u < GETF(&o->mul) + o->ns~s / 2u <= GETF(&o->mul) + o->ns
+half~GETF(&o->ready[p + n]) == 2u~GETF(&o->ready[p + n]) >= 1u
+inputs~ || GETF(&o->acts) < (o->m->M + 1u) / 2u) return 0;~) return 0;
+unmultiplied~u >= o->nu || GETF(&o->mul) < le(o->np, (u + 1u) * o->ps)~u >= o->nu || GETF(&o->mul) < le(o->np, u * o->ps)
+unloaded~if ((rc = few_to(o, r, tid, o->th[tid].wq[b]))) return rc;~
+side-early~GETF(&o->loaded) == SC3_PXF_T && ~
+wrap~(!n || (p + n) % o->ns) && ~
+early-count~few_unpack(o, tid, b, s); few_add(&o->ready[s / 2u]);~few_add(&o->ready[s / 2u]); few_unpack(o, tid, b, s);
+no-acquire~GETF(&o->ready[p + n]) == 2u~atomic_load_explicit(&o->ready[p + n], memory_order_relaxed) == 2u
+no-acquire-2~u >= o->nu || GETF(&o->mul)~u >= o->nu || atomic_load_explicit(&o->mul, memory_order_relaxed)
+no-acquire-3~s / 2u < GETF(&o->mul)~s / 2u < atomic_load_explicit(&o->mul, memory_order_relaxed)
+buffer~k = o->th[tid].nload % SC3_PXF_NRAW;~k = o->th[tid].nload & 1u;
+unit-twice~while (!atomic_compare_exchange_weak_explicit(&o->unit, &u, u + 1u, memory_order_relaxed, memory_order_relaxed));~while (0); atomic_store(&o->unit, u + 1u);
+ends-early~return atomic_load_explicit(&o->unit, memory_order_relaxed) < o->nu || ~return 
+L
+); echo "$r"; [ $(grep -c ' caught' <<< "$r") = 15 ] || fail=1
+[ $fail = 0 ] && echo "FEW CONTROL TEST PASS" || { echo "FEW CONTROL TEST FAIL"; exit 1; }

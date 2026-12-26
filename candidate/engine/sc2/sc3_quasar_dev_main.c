@@ -13,6 +13,7 @@
 #include "sc3_q4mix_main.c"
 #undef main
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include "sc3_quasar_attn_ref.h"
 #include "sc3_power.h"
 
@@ -22,6 +23,9 @@ static uint64_t idx_at[QL_MAX][6]; /* saved indexer: state, keys, pools, positio
 #define KV_CAP 1024u
 #endif
 static struct ent { char name[80]; int mode; uint64_t K, R, n, off, bytes; int xa; uint64_t xo; } man[1024]; static int n_man;
+#ifdef SC3_DFLASH2
+static int df2_ar = -1; /* the drafter's area */
+#endif
 static int first_blk, n_blk, NL; static int n_ar; /* weight arenas, the header and state included */
 /* Extended memory: the DSP maps only whole multiples of 2 MiB (anything else: stage 44, arena_rc 1001 + area; first seen in Q1-4).
  * Up to 512 MiB each (project limit), through domain nsp1000 as in every run that worked. More than 8 areas: session_add_arenas takes the rest, S last. */
@@ -47,6 +51,18 @@ static int (*live_list)(int head, struct ent *e, int max); static int (*live_fil
 #ifdef SC3_PP_BATCH
 static int pp_whole; /* and for whole layers */ static uint32_t pp_cap; /* room for batches of this many prompt tokens */
 #endif
+/* The work area (S). s_fd: one for all sessions of quasar_gen, a buffer made before its processes part (they never work at the same time, and a request leaves nothing there
+ * that a later one needs); -1: each has its own. All must then lay it out alike, so every session takes the vocabulary of the one with the output layer. */
+static int s_fd = -1; static uint32_t s_voc;
+static int (*room_for)(uint64_t bytes); /* quasar_gen: is there memory for the next area? Not 0: no, and it has said so */
+#define RAW_ACT ((uint32_t)align128(262144ull + 8ull)) /* BF16 and F32 inputs stage 4096 bytes per 32 */
+static uint64_t s_bytes(uint32_t voc) {
+    const uint64_t own = SC3_S_LOGITS_OFF + 2ull * voc * 4u + 8192u + SC3_S_TRIG_BYTES + 262144u + 512u + 24576u + RAW_ACT + voc * 4ull + 4096u + 8192u;
+#ifdef SC3_PP_BATCH
+    if (pp_cap) return SC3_PP_AL(own) + SC3_PP_BYTES(pp_cap) + (pp_whole ? SC3_PP_CHAIN_BYTES(pp_cap) : 0);
+#endif
+    return own;
+}
 /* 32 cosines and 32 sines per position, in parts: ggml_rotate works in 32 MB, too little for one call past about 16,000 positions */
 static void rope_table(float *to, uint32_t n) {
     enum { PART = 4096 }; static float basis[256], y[PART * 256]; static uint32_t pos[PART]; for (int i = 0; i < 32; i++) basis[i] = 1;
@@ -100,17 +116,27 @@ static int qsetup(const char *so, const char *pack, int cap_test) {
     const int head_ar = n_ar; const uint64_t head_off = asz[n_ar]; asz[n_ar] += align128(hbytes);
     const int rope_ar = n_ar; const uint64_t rope_off = asz[n_ar]; asz[n_ar] += KV_CAP * 256ull; if (ext) { if (n_ar != 1) return 1; st_ar = 2; n_ar = last_w; } else { st_ar = n_ar + 1; n_ar += n_st; }
     n_ar++; /* now a count */
+#ifdef SC3_DFLASH2 /* QUASAR_DFLASH=F: the session with blocks 20 to 36 drafts, too: F, from df2_pack.c, in an area of its own */
+    { const char *q = getenv("QUASAR_DFLASH"); struct stat fs; df2_ar = -1; if (q && pp_cap && first_blk <= 20 && first_blk + NL > 36) { if (!ext || !far_ok || stat(q, &fs) || fs.st_size < 4096 || (uint64_t)fs.st_size > EXT_MAX) { printf("drafter %s: no such file, or no extended memory\n", q); return 1; } df2_ar = n_ar; asz[n_ar++] = (uint64_t)fs.st_size; } }
+#endif
     if (n_ar > (ext ? 32 : 8)) return 1;
-    const uint32_t raw_act = (uint32_t)align128(262144ull + 8ull); /* BF16 and F32 inputs stage 4096 bytes per 32 */
+    if (s_fd >= 0) { if (head_dir && VOC != s_voc) { printf("output layer of %u tokens, not %u\n", VOC, s_voc); return 1; } VOC = s_voc; }
+    const uint32_t raw_act = RAW_ACT;
     /* sc3_probe_s_fill_regs, for this vocabulary */
     const uint32_t zero_off = SC3_S_LOGITS_OFF + 2u * VOC * 4u, trig_off = zero_off + 8192u, rc_off = trig_off + SC3_S_TRIG_BYTES, rci_off = rc_off + 262144u, af_off = rci_off + 512u, act_off = af_off + 24576u;
     const uint32_t raw_out = act_off + raw_act, raw_resid = raw_out + VOC * 4u + 4096u;
     asz[0] = align4k(131072u + (uint64_t)NL * 4096u); for (int i = 0; i < n_st; i++) asz[st_ar + i] = z[i]; for (int l = 0; l < NL; l++) st_of[l] += st_ar; for (int i = 1; i < n_ar; i++) asz[i] = ext && i >= xa0 ? (asz[i] + EXT_UNIT - 1u) / EXT_UNIT * EXT_UNIT : align4k(asz[i] + 4096);
-    if (ext) { printf(far_ok ? "EXTENDED areas (MB):" : "EXPERT areas (MB), ordinary memory:"); for (int i = xa0; i < n_ar; i++) printf(" %.1f", (double)asz[i] / 1e6); printf(" through domain %u\n", dom); for (int i = xa0; i < n_ar; i++) if (!asz[i] || asz[i] > EXT_MAX || asz[i] % EXT_UNIT) { printf("bad extended area %d\n", i); return 1; } } S.sz[3] = raw_resid + 8192u;
-#ifdef SC3_PP_BATCH
-    if (pp_cap) S.sz[3] = SC3_PP_AL(raw_resid + 8192ull) + SC3_PP_BYTES(pp_cap) + (pp_whole ? SC3_PP_CHAIN_BYTES(pp_cap) : 0);
+    if (ext) { printf(far_ok ? "EXTENDED areas (MB):" : "EXPERT areas (MB), ordinary memory:"); for (int i = xa0; i < n_ar; i++) printf(" %.1f", (double)asz[i] / 1e6); printf(" through domain %u\n", dom); for (int i = xa0; i < n_ar; i++) if (!asz[i] || asz[i] > EXT_MAX || asz[i] % EXT_UNIT) { printf("bad extended area %d\n", i); return 1; } } S.sz[3] = s_bytes(VOC);
+#ifdef SC3_DFLASH2 /* QUASAR_DF2=1: the session with blocks 20 to 36 keeps what the drafter reads */
+    int df2 = 0; { const char *e = getenv("QUASAR_DF2"); df2 = ((e && *e == '1') || df2_ar >= 0) && pp_cap && first_blk <= 20 && first_blk + NL > 36; } if (df2 && s_fd >= 0) { printf("a drafter needs a work area of its own: its context stays there between requests\n"); return 1; } if (df2) S.sz[3] += SC3_DF2_AREA;
 #endif
-    for (int i = 0; i <= n_ar; i++) { uint8_t **q = i < n_ar ? ar + i : S.b + 3; const uint64_t n = i < n_ar ? asz[i] : S.sz[3]; *q = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, (int)n); if (!*q) { fprintf(stderr, "rpcmem_alloc %d (%llu bytes) failed\n", i, (unsigned long long)n); return 1; } if (!(cap_test && i && i < st_ar) && !(ext && i >= xa0 && i < n_ar)) memset(*q, 0, n); }
+    for (int i = 0; i <= n_ar; i++) { uint8_t **q = i < n_ar ? ar + i : S.b + 3; const uint64_t n = i < n_ar ? asz[i] : S.sz[3];
+        if (i == n_ar && s_fd >= 0) { *q = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, s_fd, 0); if (*q == MAP_FAILED) { fprintf(stderr, "the shared work area cannot be mapped\n"); return 1; } remote_register_buf(*q, (int)n, s_fd); break; } /* new, so all zero; as rpcmem_alloc does it */
+        if (room_for && room_for(n)) return 1;
+        *q = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, (int)n); if (!*q) { fprintf(stderr, "rpcmem_alloc %d (%llu bytes) failed\n", i, (unsigned long long)n); return 1; } if (!(cap_test && i && i < st_ar) && !(ext && i >= xa0 && i < n_ar)) memset(*q, 0, n); }
+#ifdef SC3_DFLASH2
+    if (df2_ar >= 0) { const int q = open(getenv("QUASAR_DFLASH"), O_RDONLY); uint64_t at = 0; ssize_t g; while (q >= 0 && at < asz[df2_ar] && (g = pread(q, ar[df2_ar] + at, asz[df2_ar] - at > 1u << 26 ? 1u << 26 : asz[df2_ar] - at, (off_t)at)) > 0) at += (uint64_t)g; if (q >= 0) close(q); if (at < 4096u) { printf("drafter: cannot read\n"); return 1; } memset(ar[df2_ar] + at, 0, asz[df2_ar] - at); printf("DRAFTER %.1f MB in area %d\n", (double)at / 1e6, df2_ar); }
+#endif
     S.b[0] = ar[0]; S.sz[0] = asz[0]; S.b[2] = ar[st_ar]; S.sz[2] = asz[st_ar]; /* what the shared helpers expect */
     int fd = -1; if (!live_list) { snprintf(p, sizeof p, "%s/weights.bin", pack); fd = open(p, O_RDONLY); if (fd < 0) return 1; }
     H = (struct sc3_header *)ar[0]; uint8_t *w0 = ar[0]; uint32_t eps, sc; float ef = 1e-6f, sf = 0.0625f; memcpy(&eps, &ef, 4); memcpy(&sc, &sf, 4);
@@ -123,6 +149,9 @@ static int qsetup(const char *so, const char *pack, int cap_test) {
     uint32_t *ids = (uint32_t *)(S.b[3] + rci_off); for (uint32_t i = 0; i < SC3_ROWCACHE_SLOTS; i++) ids[i] = H->rowcache_ids_hdr[i] = 0xFFFFFFFFu;
     int ng = 0, nf = 0; for (int l = 0; l < NL; l++) if (is_fa(l)) nf++; else ng++;
     H->ma_flags = 1u | SC3_MA_FLAG_PROBE | SC3_MA_FLAG_PROBE_S | SC3_MA_FLAG_MOE | SC3_MA_FLAG_HC | SC3_MA_FLAG_CHAIN | (ng ? SC3_MA_FLAG_GDN : 0) | (nf ? SC3_MA_FLAG_FA | SC3_MA_FLAG_QSA : 0) | (head_dir ? SC3_MA_FLAG_HEAD : 0) | (ext ? (far_ok ? SC3_MA_FLAG_EXTVA : 0u) | SC3_MA_FLAG_YIELD : 0);
+#ifdef SC3_DFLASH2
+    if (df2) H->ma_flags |= SC3_MA_FLAG_DF2;
+#endif
     H->ma_arena_table_off = (uint32_t)align128(sizeof *H); H->ma_n_weight_arenas = (uint32_t)n_ar; H->ma_n_arenas_total = (uint32_t)n_ar + 1u; H->ma_n_s_arenas = 1; uint64_t tot = 0; for (int i = 0; i < n_ar; i++) tot += asz[i]; H->ma_total_lo = (uint32_t)tot; H->ma_total_hi = (uint32_t)(tot >> 32);
     struct sc3_arena *at = (struct sc3_arena *)(w0 + H->ma_arena_table_off); for (int i = 0; i <= n_ar; i++) at[i] = (struct sc3_arena){ .id = (uint32_t)i, .kind = i == n_ar ? SC3_ARENA_KIND_S_NORMAL : i >= st_ar && i < st_ar + n_st ? SC3_ARENA_KIND_STATE_NORMAL : ext && far_ok && i >= xa0 ? SC3_ARENA_KIND_W_EXT : SC3_ARENA_KIND_W_NORMAL, .size = i == n_ar ? S.sz[3] : asz[i] };
     uint32_t o = H->ma_arena_table_off + ((uint32_t)n_ar + 1u) * (uint32_t)sizeof *at;
@@ -155,11 +184,14 @@ static int qsetup(const char *so, const char *pack, int cap_test) {
         for (int h = 0; h < 2; h++) { char n[3][64]; snprintf(n[0], 64, "hc_%s_norm.weight", h ? "ffn" : "attn"); snprintf(n[1], 64, "hc_%s_down_inject.weight", h ? "ffn" : "attn"); snprintf(n[2], 64, "hc_%s_up.weight", h ? "ffn" : "attn");
             struct sc3_hc_site s = { .arena = A, .gamma_off = OFF(n[0]), .groups = 9, .eps_bits = eps }; s.down_off = OFF(n[1]); s.up_off = OFF(n[2]); s.reserved[0] = e->mode == 753 ? 753u : 0u; ht[2 * l + h] = s; }
         ct[l] = (struct sc3_chain_layer){ .kind = is_fa(l) ? SC3_CHAIN_FA : SC3_CHAIN_GDN, .attn = (uint32_t)(is_fa(l) ? fi : gi), .moe = (uint32_t)l, .hc_attn = 2u * (uint32_t)l, .hc_ffn = 2u * (uint32_t)l + 1u, .flags = is_fa(l) ? SC3_CHAIN_F_INDEXER : 0u };
+#ifdef SC3_DFLASH2
+        const uint32_t tap = df2 && first_blk + l >= 20 && first_blk + l <= 36 && (first_blk + l) % 4 == 0 ? SC3_CHAIN_F_TAP((first_blk + l - 20) / 4) : 0u; if (tap && is_fa(l)) return 1; ct[l].flags |= tap;
+#endif
 #ifdef SC3_QWEN4_PLE
         if (l == PL) { const uint32_t cv = (uint32_t)cvo[l] + 131072u; const uint32_t co = OFF("ple_conv1d.weight"); if (e->K != 4 || e->R != 8192 || e->bytes != 65536) return 1; /* fp16 */
             if (!cap_test) { static float q[32768]; ggml_fp16_to_fp32_row((const ggml_fp16_t *)(ar[A] + co), q, 32768); float *w = (float *)(ar[A] + cv); for (int c = 0; c < 8192; c++) for (int t = 0; t < 4; t++) w[t * 8192 + c] = q[c * 4 + t]; }
             DESC(nd, "ple_key.weight", 0u); DESC(nd + 1, "ple_value.weight", 0u); *pt = (struct sc3_ple){ .key_desc = nd, .value_desc = nd + 1, .arena = A, .conv_off = cv, .state_arena = (uint32_t)(st_ar + ple_sa), .state_off = (uint32_t)ple_so, .eps_bits = eps }; nd += 2;
-            pt->norm_key_off = OFF("ple_norm_key.weight"); pt->norm_query_off = OFF("ple_norm_query.weight"); pt->norm_conv_off = OFF("ple_norm_conv.weight"); ct[l].flags = SC3_CHAIN_F_PLE; }
+            pt->norm_key_off = OFF("ple_norm_key.weight"); pt->norm_query_off = OFF("ple_norm_query.weight"); pt->norm_conv_off = OFF("ple_norm_conv.weight"); ct[l].flags |= SC3_CHAIN_F_PLE; }
 #endif
         if (!is_fa(l)) {
             const uint32_t cv = (uint32_t)cvo[l]; if (!cap_test) { const float *q = (const float *)(ar[A] + OFF("ssm_conv1d.weight")); float *w = (float *)(ar[A] + cv); for (int c = 0; c < 8192; c++) for (int t = 0; t < 4; t++) w[t * 8192 + c] = q[c * 4 + t]; }
@@ -186,7 +218,7 @@ static int qsetup(const char *so, const char *pack, int cap_test) {
     int rc = engine_iface_open(uri, &S.h); if (rc) { fprintf(stderr, "open rc=%d\n", rc); return 1; }
     struct remote_rpc_control_latency lat = { .enable = 1 }; (void)remote_handle64_control(S.h, DSPRPC_CONTROL_LATENCY, &lat, sizeof lat);
     for (int i = 0; i < n_ar; i++) { afd[i] = rpcmem_to_fd(ar[i]); if (fastrpc_mmap((int)dom, afd[i], ar[i], 0, asz[i], ext && far_ok && i >= xa0 ? FASTRPC_MAP_FD_DELAYED_EXTENDED : FASTRPC_MAP_FD_DELAYED)) { fprintf(stderr, "mmap %d failed\n", i); return 1; } }
-    S.fd[3] = rpcmem_to_fd(S.b[3]); if (fastrpc_mmap((int)dom, S.fd[3], S.b[3], 0, S.sz[3], FASTRPC_MAP_FD_DELAYED)) return 1;
+    S.fd[3] = s_fd >= 0 ? s_fd : rpcmem_to_fd(S.b[3]); if (fastrpc_mmap((int)dom, S.fd[3], S.b[3], 0, S.sz[3], FASTRPC_MAP_FD_DELAYED)) return 1;
     if (dspqueue_create((int)dom, 0, 16384, 16384, NULL, NULL, NULL, &S.q)) return 1;
     uint64_t qid = 0; dspqueue_export(S.q, &qid);
     int32_t stage = -1; uint32_t imp = 0, pwr = 0, vrc = 0, arc = 0, wt = 0, vsz = 0; uint64 vb = 0, wv = 0, sv = 0; uint32_t F_[8] = {0}; uint64_t Z_[8] = {0}; const int now = n_ar < 8 ? n_ar : 8, more = n_ar > 8; for (int i = 0; i < now; i++) { F_[i] = (uint32_t)afd[i]; Z_[i] = asz[i]; }

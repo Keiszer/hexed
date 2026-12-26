@@ -87,7 +87,7 @@ static int hs_part_io(int fd, int save, int l, uint64_t tokens, struct hs_part *
 /* one session after the other: two may never have a request open at the same time. The turn goes on after an error, too */
 static int hs_sync(uint32_t turn, uint32_t *aux) {
     if (await(&hs->turn, turn)) return 5;
-    struct sc3_rsp r; memset(&r, 0, sizeof r); const int bad = packet(SC3_OP_QWEN4_STATE_SYNC, 0, 0, 0, &r) != SC3_ST_OK; *aux = r.aux; say(&hs->turn, turn + 1u); return bad;
+    g_woken = 0; struct sc3_rsp r; memset(&r, 0, sizeof r); const int bad = packet(SC3_OP_QWEN4_STATE_SYNC, SC3_SYNC_AT, hs->h.tokens, 0, &r) != SC3_ST_OK; *aux = r.aux; say(&hs->turn, turn + 1u); return bad;
 }
 /* this session's layers; the plan and the path are in shared memory */
 static int hs_mine(int save) {

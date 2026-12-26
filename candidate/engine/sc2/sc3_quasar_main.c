@@ -37,7 +37,7 @@ static int open_shards(int n, char **f, shard *s, int strict) {
 static const char *lname(int m, char *b) { if (m == L_RAW) return "raw"; if (m == L_HOST) return "host"; if (m == L_HC) return "hc"; sprintf(b, "%d", m); return b; }
 int main(int ac, char **av) {
     if (ac > 1 && !strcmp(av[1], "--compact")) { g_compact = 1; av++; ac--; }
-    if (ac > 2 && !strcmp(av[1], "--with")) { if (sscanf(av[2], "%u:%d", &g_wtype, &g_with) != 2 || (g_with < 740 && g_with != 649) || (g_with == 649 && g_wtype != 21) || (g_with > 758 && g_with != 761 && g_with != 762) || (g_with == 753 && g_wtype != 8)) { fprintf(stderr, "REFUSE --with %s\n", av[2]); return 2; } av += 2; ac -= 2; }
+    if (ac > 2 && !strcmp(av[1], "--with")) { if (sscanf(av[2], "%u:%d", &g_wtype, &g_with) != 2 || (g_with < 740 && g_with != 649) || (g_with == 649 && g_wtype != 21) || (g_with > 758 && (g_with < 761 || g_with > 764)) || (g_with == 753 && g_wtype != 8)) { fprintf(stderr, "REFUSE --with %s\n", av[2]); return 2; } av += 2; ac -= 2; }
     if (ac > 1 && !strncmp(av[1], "--", 2)) { fprintf(stderr, "REFUSE unknown option %s\n", av[1]); return 2; }
     if (ac < 3) { fprintf(stderr, "usage: see the top of sc3_quasar_main.c\n"); return 2; }
     for (int i = 0; i < 256; i++) invx[iq3xxs_label[i]] = i;

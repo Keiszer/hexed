@@ -15,14 +15,16 @@
 #include "dspqueue.h"
 #include "sc3session_iface.h"
 #include "sc3_session_layout.h"
-static uint8_t *B[64]; static size_t Z[64]; static int mext[64], mdom[64]; static int nb; static struct sc3_rsp R; static struct sc3_header *H; static int bug; static uint32_t npk;
+static uint8_t *B[64]; static size_t Z[64]; static int mext[64], mdom[64]; static int nb, own_fd = -1; /* own_fd: the last buffer is the caller's, by remote_register_buf */ static struct sc3_rsp R; static struct sc3_header *H; static int bug; static uint32_t npk;
 void rpcmem_init(void) { bug = getenv("MOCK_BUG") ? atoi(getenv("MOCK_BUG")) : 0; }
 void *rpcmem_alloc(int h, uint32_t f, int n) { Z[nb] = (size_t)n; return B[nb++] = aligned_alloc(4096, ((size_t)n + 4095) & ~4095ul); }
 void rpcmem_free(void *p) { free(p); }
 int rpcmem_to_fd(void *p) { for (int i = 0; i < nb; i++) if (B[i] == p) return 100 + i; return -1; }
 int remote_session_control(uint32_t r, void *d, uint32_t n) { if (r == FASTRPC_GET_EFFECTIVE_DOMAIN_ID) { struct remote_rpc_effective_domain_id *q = d; q->effective_domain_id = q->domain_name_len == 7 && !memcmp(q->domain_name, "nsp1000", 7) ? 100000 : 3; } return 0; }
 int remote_handle64_control(remote_handle64 h, uint32_t r, void *d, uint32_t n) { return 0; }
-int fastrpc_mmap(int d, int fd, void *a, int o, size_t n, enum fastrpc_map_flags f) { mdom[fd - 100] = d; mext[fd - 100] = f == FASTRPC_MAP_FD_DELAYED_EXTENDED; return 0; }
+void remote_register_buf(void *p, int n, int fd) { if (fd < 0) { own_fd = -1; return; } own_fd = fd; Z[nb] = (size_t)n; B[nb++] = p; }
+static int fd_at(uint32_t i) { return own_fd >= 0 && (int)i == nb - 1 ? own_fd : 100 + (int)i; }
+int fastrpc_mmap(int d, int fd, void *a, int o, size_t n, enum fastrpc_map_flags f) { int i = 0; while (i < nb && fd_at((uint32_t)i) != fd) i++; if (i == nb) return 1; mdom[i] = d; mext[i] = f == FASTRPC_MAP_FD_DELAYED_EXTENDED; return 0; }
 int fastrpc_munmap(int d, int fd, void *a, size_t n) { return 0; }
 typedef unsigned long qurt_addr_t; typedef size_t qurt_size_t;
 #define QURT_MEM_CACHE_FLUSH_INVALIDATE 0

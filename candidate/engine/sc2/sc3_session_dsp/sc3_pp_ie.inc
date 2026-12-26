@@ -1,28 +1,37 @@
 /* Included by sc3session_impl.c (SC3_PP_BATCH) after sc3_pp_session.inc: the engram step and the indexer for a batch. Job kinds 52: one matrix times
  * a batch (sc3_pp_mat.h), 53: a phase of sc3_pp_ie.h. The pool is awake. Not inlined: the caller's frame lies under everything on the session thread. */
+#ifdef SC3_PXF
+#define SC3_PXF_ON(c) ((c)->pxf_on)
+#else
+#define SC3_PXF_ON(c) 0
+#endif
 static int sc3_pp_mat_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) {
     struct sc3_ppx *o = &c->ppx; uint64_t *tk = c->pp_ticks[tid], last; int rc; const int hmx = tid == SC3_PPX_HVX;
     if (hmx && (rc = HAP_compute_res_hmx_lock(c->vtcm_rctx)) != 0) { sc3_ppx_fail(o, -42); return -42; }
     uint64_t t = last = HAP_perf_get_qtimer_count();
     for (;;) {
         const uint32_t kind = sc3_ppx_kind(o, tid);
+#ifdef SC3_PXF
+        rc = c->pxf_on ? sc3_pxf_poll(&c->pxf, r, tid) : sc3_ppx_poll(o, r, tid);
+#else
         rc = sc3_ppx_poll(o, r, tid);
+#endif
         const uint64_t n = HAP_perf_get_qtimer_count();
         tk[rc == 1 ? kind : SC3_PPX_T_WAIT] += n - t; t = n;
         if (rc == 1) { last = n; continue; }
         if (rc != 0) break;
         if (n - last > SC3_PP_STALL) sc3_ppx_fail(o, -38);
-        asm volatile("pause(#64)");
+        SC3_YIELD(); asm volatile("pause(#64)");
     }
     if (hmx) HAP_compute_res_hmx_unlock(c->vtcm_rctx);
-    if (rc < 0 && !hmx && sc3_moeo_drain(r)) return -41;
+    if (rc < 0 && (!hmx || SC3_PXF_ON(c)) && sc3_moeo_drain(r)) return -41;
     return rc < 0 ? rc : 0;
 }
 #if SC3_PPE_PICK_HMX
 static int sc3_pp_score_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) { /* IDX_HSCORE and IDX_HMAT: thread 7 has HMX, the others wait for it and it for them */
     struct sc3_ppe *o = &c->ppe; uint64_t last = HAP_perf_get_qtimer_count(); int rc; const int hmx = tid == SC3_PPE_NT - 1u; int z = 0;
     if (hmx && HAP_compute_res_hmx_lock(c->vtcm_rctx) != 0) { atomic_compare_exchange_strong(&o->err, &z, -42); return -42; }
-    while ((rc = o->phase == SC3_PPE_IDX_HMAT ? sc3_ppe_mat_poll(o, tid) : sc3_ppe_score_poll(o, r, tid)) == 0 || rc == 1) { const uint64_t n = HAP_perf_get_qtimer_count(); if (rc) { last = n; continue; } if (n - last > SC3_PP_STALL) { z = 0; atomic_compare_exchange_strong(&o->err, &z, -38); } asm volatile("pause(#64)"); }
+    while ((rc = o->phase == SC3_PPE_IDX_HMAT ? sc3_ppe_mat_poll(o, tid) : sc3_ppe_score_poll(o, r, tid)) == 0 || rc == 1) { const uint64_t n = HAP_perf_get_qtimer_count(); if (rc) { last = n; continue; } if (n - last > SC3_PP_STALL) { z = 0; atomic_compare_exchange_strong(&o->err, &z, -38); } SC3_YIELD(); asm volatile("pause(#64)"); }
     if (hmx) HAP_compute_res_hmx_unlock(c->vtcm_rctx);
     if (rc < 0 && !hmx && sc3_moeo_drain(r)) return -41;
     return rc < 0 && rc != -65 ? rc : 0;
@@ -60,6 +69,12 @@ __attribute__((noinline)) static int sc3_pp_engram_run(struct sc3_ctx *c, const 
     o->row = (__fp16 *)b; o->val = (__fp16 *)(b + (size_t)cap * 4096u); o->key = (__fp16 *)(b + (size_t)cap * 8192u); o->fac = (float *)(b + (size_t)cap * 24576u);
     o->nk = (const float *)(w + p->norm_key_off); o->nq = (const float *)(w + p->norm_query_off); o->nc = (const float *)(w + p->norm_conv_off); o->conv = (const float *)(w + p->conv_off);
     o->hist = (float *)((uint8_t *)seen + 128u); o->seen = *seen % 9u;
+#ifdef SC3_PP_SMALL
+    if (c->draft_on) { /* the rows that these tokens replace */
+        if (!c->draft_eng && !(c->draft_eng = memalign(128, 8u * 32768u))) return -38;
+        for (uint32_t t = 0; t < M; t++) memcpy(c->draft_eng + (size_t)t * 8192u, o->hist + (size_t)((*seen + t) % 9u) * 8192u, 32768u);
+    }
+#endif
     const uint64_t t0 = HAP_perf_get_qtimer_count();
     if ((rc = sc3_pp_ie_phase(c, SC3_PPE_ENG_IN)) != 0 || (rc = sc3_pp_mat_run(c, p->key_desc, o->row, o->key, 8192u, M)) != 0 || (rc = sc3_pp_mat_run(c, p->value_desc, o->row, o->val, 2048u, M)) != 0) return rc;
     if ((rc = sc3_pp_ie_phase(c, SC3_PPE_ENG_GATE)) != 0 || (rc = sc3_pp_ie_phase(c, SC3_PPE_ENG_APPLY)) != 0) return rc;

@@ -252,7 +252,7 @@ static int gate_up(struct sc3_moeo *o, dma_ring *r, uint32_t tid) {
     if (f == 0) {
         const uint64_t t0 = qurt_timer_get_ticks();
         while ((f = atomic_load_explicit(&o->routed, memory_order_acquire)) == 0)
-            if (QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > DMA_US) return -38;
+            if (SC3_YIELD(), QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > DMA_US) return -38;
     }
     if (f != 1u) return 0; /* the error is thread 7's */
     for (; pushed < DEPTH; pushed++) if (push_piece(j, r, tid, pushed)) return -41;
@@ -338,7 +338,7 @@ static int gate_up_stream(struct sc3_moeo *o, dma_ring *r, uint32_t tid) {
 #ifdef SC3_QWEN4_AHEAD
             if (o->more && dry(r) && (rc = more_before(o, r, tid, 0u)) != 0) return rc;
 #endif
-            if (QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > DMA_US) return -38;
+            if (SC3_YIELD(), QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > DMA_US) return -38;
         }
     }
     if (f != 1u) return 0; /* the error is thread 7's */
@@ -361,7 +361,7 @@ static int down_stream(struct sc3_moeo *o, dma_ring *r, uint32_t tid) {
             const uint64_t t0 = qurt_timer_get_ticks();
             while (atomic_load_explicit(&o->ready[e], memory_order_acquire) != 2u) {
                 if (atomic_load_explicit(&o->err, memory_order_relaxed)) return 0; /* another thread has stopped */
-                if (QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > DMA_US) return -38;
+                if (SC3_YIELD(), QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > DMA_US) return -38;
             }
         }
         int rc = wait_share(o, r, tid, i); if (rc) return rc;
@@ -460,7 +460,7 @@ static int meet(struct sc3_moeo *o, uint32_t step, int rc) {
     } else {
         const uint64_t t0 = qurt_timer_get_ticks();
         while (atomic_load_explicit(&o->open[step], memory_order_acquire) == 0u)
-            if (QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > 2u * DMA_US) return -38;
+            if (SC3_YIELD(), QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > 2u * DMA_US) return -38;
     }
     return o->stop[step];
 }
@@ -497,4 +497,7 @@ int sc3_moeo_run(struct sc3_moeo *o, dma_ring *r, uint32_t tid) {
 }
 #ifdef SC3_TWO_TOK
 #include "sc3_moe_two.inc"
+#ifdef SC3_PP_SMALL
+#include "sc3_moe_few.inc"
+#endif
 #endif

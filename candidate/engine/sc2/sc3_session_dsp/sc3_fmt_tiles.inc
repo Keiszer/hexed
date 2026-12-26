@@ -140,6 +140,11 @@ INL void ft_tile(const uint32_t m, const uint8_t *s, uint32_t nb, uint32_t b, co
                 for (int i = 0; i < 4; i++) P[i] = ft_neg(Q6_Q_vand_VR(w[1], (int32_t)(0x01010101u << (4 * j + i))), LUT(i ? SHR(u, 2 * i) : u, vt));
                 ft_t4(P, h); for (int i = 0; i < 4; i++) g[2 * i + j] = h[i]; }
             sc[0] = FMUL(FMUL(d, vsf(0.125f)), ft_odd(ft_n4(S[0], t, t >> 2)));
+        } else if (DENSE(m)) {
+            const HVX_Vector vt = *(const HVX_Vector *)pk_mag2; HVX_Vector u[2], sn[2]; pk_dense(m, w, Bk[16 + (t >> 2)], t, u, sn);
+            for (int c = 0; c < 2; c++) { HVX_Vector P[4]; for (int k = 0; k < 4; k++) P[k] = ft_neg(Q6_Q_vand_VR(sn[c], (int32_t)(0x01010101u << k)), LUT(k ? SHR(u[c], 2 * k) : u[c], vt));
+                ft_t4(P, g + 4 * c); const int n = 2 * t + c; sc[c] = FMUL(FMUL(d, vsf(0.125f)), ft_odd(ft_n4(S[n >> 3], n, (n >> 2) & 1))); }
+            two = 1;
         } else { /* 757 */
             const HVX_Vector vt = *(const HVX_Vector *)pk_mag2, ta = *(const HVX_Vector *)pk_757_t, x0 = AND(w[0], Q6_Vh_vsplat_R(0x3F7F)), x1 = AND(w[1], Q6_Vh_vsplat_R(0x7F3F));
             const HVX_Vector jj[2] = { Q6_Vh_vaslacc_VhVhR(x0, AND(x0, Q6_Vh_vsplat_R(0x0040)), 8), OR(x1, Q6_Vuh_vlsr_VuhR(AND(x1, Q6_Vh_vsplat_R(0x4000)), 8)) };
@@ -162,11 +167,12 @@ INL void ft_tile(const uint32_t m, const uint8_t *s, uint32_t nb, uint32_t b, co
 /* Blocks [q0, q1) of a run of whole strips, numbered strip by strip, 8 tiles each. mul: a factor per row (SC3_QK_ROW_SCALED), 32 per strip. */
 void sc3_qk_tiles_f16(uint32_t mode, const uint8_t *strips, uint32_t K, const float *mul, uint32_t q0, uint32_t q1, void *dst) {
     const uint32_t nb = K / 256u, sb = K / 32u * sc3_qk_tile_bytes(mode);
-    if (mode < 761u) /* these two decode their own layout */
+    if (mode < 761u) /* these decode their own layout */
     mode = canon(mode);
     #define FT(m) case m: for (uint32_t q = q0; q < q1; q++) { const uint32_t st = q / nb, b = q % nb; const HVX_Vector f = mul ? ft_uv((const uint8_t *)(mul + 32u * st)) : Q6_V_vzero(); HVX_Vector *o = (HVX_Vector *)dst + (uint64_t)q * 128u; \
         for (int t = 0; t < 8; t++) ft_tile(m, strips + (uint64_t)st * sb, nb, b, t, o + 16 * t, f); } break;
     switch (mode) { FT(628u) FT(646u) FT(647u) FT(649u) FT(650u) FT(684u) FT(685u) FT(687u) FT(688u) FT(700u) FT(701u) FT(702u) FT(707u) FT(719u) FT(733u) FT(740u) FT(741u) FT(742u) FT(743u) FT(745u) FT(746u) FT(747u) FT(748u) FT(750u) FT(751u) FT(752u) FT(753u) FT(755u) FT(756u) FT(757u)
+        FT(763u) FT(764u)
 #if __HVX_ARCH__ >= 79
         FT(761u) FT(762u)
 #endif

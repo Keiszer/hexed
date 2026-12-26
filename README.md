@@ -97,6 +97,7 @@ The NPU handles one request at a time; further ones wait.
 - [docs/building.md](docs/building.md): **build it** from this source.
 - [docs/sdk.md](docs/sdk.md): getting and installing Qualcomm's Hexagon SDK, which the build needs.
 - [docs/config.md](docs/config.md): every setting of hexed, as a flag and in the config file.
+- [docs/drafting.md](docs/drafting.md): **faster writing** with a second model that guesses ahead: setup, settings, measurements.
 - [docs/here.md](docs/here.md): the window of `hexed here`, the sandbox and what it can reach.
 - [docs/internals.md](docs/internals.md): flags of the test programs, environment variables, build switches.
 - [docs/development.md](docs/development.md): design rules, build switches, measurements, tests.

@@ -160,10 +160,18 @@ static std::vector<std::string> engine_command(const Config & c) {
     if (access(program.c_str(), X_OK)) throw Refusal("this build has no engine program (" + printable(program) + ")", UNSUPPORTED);
     std::vector<std::string> a = { program, "--model", c.text("model"), "--ctx-size", std::to_string(c.integer("ctx-size")), "--conversations", std::to_string(c.server["conversations"].get<int>()), "--ubatch-size", std::to_string(c.integer("ubatch-size")) };
     if (c.has("table")) { a.push_back("--table"); a.push_back(c.text("table")); }
+    if (c.has("model-draft") && c.integer("draft-max")) {
+        const std::string f = c.text("model-draft"); const bool fits = f.size() > 4 && f.compare(f.size() - 4, 4, ".df2") == 0;
+        if (!fits) throw Refusal("model-draft takes the drafter's .df2 file, not " + printable(f) + "; docs/drafting.md says how it is made");
+        for (const std::string & x : { f, f.substr(0, f.size() - 4) + ".books" }) if (access(x.c_str(), R_OK)) throw Refusal("cannot read the drafter's file " + printable(x) + ". Without drafting: --draft-max 0");
+        a.push_back("--model-draft"); a.push_back(c.text("model-draft")); a.push_back("--draft-max"); a.push_back(std::to_string(c.integer("draft-max"))); 
+    }
     if (c.integer("sessions")) { a.push_back("--sessions"); a.push_back(std::to_string(c.integer("sessions"))); }
     if (c.integer("threads")) { a.push_back("--load-threads"); a.push_back(std::to_string(c.integer("threads"))); }
     if (c.has("ssd-awake")) { a.push_back("--ssd-awake"); a.push_back(c["ssd-awake"].is_string() ? c.text("ssd-awake") : c["ssd-awake"].dump()); }
     if (c.flag("compact")) a.push_back("--compact");
+    if (c.has("load-power-mode")) { a.push_back("--load-power-mode"); a.push_back(c.text("load-power-mode")); }
+    if (c.has("ram-headroom")) { a.push_back("--ram-headroom"); a.push_back(c["ram-headroom"].dump()); }
     return a;
 }
 

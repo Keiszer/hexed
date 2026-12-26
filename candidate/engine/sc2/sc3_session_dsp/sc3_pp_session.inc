@@ -19,7 +19,7 @@ static int sc3_pp_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) {
         if (rc == 1) { last = n; continue; }
         if (rc != 0) break;
         if (n - last > SC3_PP_STALL) sc3_ppm_fail(o, -38);
-        asm volatile("pause(#64)");
+        SC3_YIELD(); asm volatile("pause(#64)");
     }
     if (hmx) HAP_compute_res_hmx_unlock(c->vtcm_rctx);
     if (rc < 0 && !hmx && sc3_moeo_drain(r)) return -41;
@@ -47,6 +47,25 @@ static int sc3_pp_moe_run(struct sc3_ctx *c, uint32_t layer, uint32_t M, uint32_
     o->probs = (float *)w; w += SC3_PP_AL(SC3_PPM_PROBS_B(cap)); o->shw = (float *)w; w += SC3_PP_AL(cap * 4u); o->list = (uint32_t *)w; w += SC3_PP_AL(cap * 36u); o->where = (uint32_t *)w; w += SC3_PP_AL(cap * 36u);
     o->pass = (struct sc3_ppm_pass *)w; w += SC3_PP_AL(SC3_PPM_MAX_PASS(cap) * sizeof(struct sc3_ppm_pass)); o->rows = (__fp16 *)w; w += (uint64_t)cap * 36864u;
     if ((uint64_t)(w - (uint8_t *)SC3_S_PTR(c, SC3_PP_X_OFF(hdr))) > SC3_PP_BYTES(cap)) return -77;
+#ifdef SC3_PP_SMALL
+    if (M <= SC3_MOEF_M && FEW_ON(SC3_FEW_EXPERTS)) { /* a draft to check: multiplied directly, if the layer's formats leave room (sc3_moe_few.h) */
+        struct sc3_moef *f = &c->moef; f->vtcm = c->vtcm_base; f->vtcm_size = c->vtcm_size; f->M = M; f->n_exp = o->n_exp; f->gate_vec = o->gate_vec; f->x = o->x; f->y = o->y; f->router = o->router;
+        f->mode[SC3_MOEQ_ROUTER] = o->router_mode; for (uint32_t k = 0; k < 3u; k++) { f->mode[SC3_MOEQ_GATE + k] = o->mode[0][k]; f->mode[SC3_MOEQ_SH_GATE + k] = o->mode[1][k]; f->base[k] = o->base[0][k]; f->sh[k] = o->base[1][k]; f->stride[k] = o->stride[k]; }
+        if (sc3_moef_ok(f)) {
+            sc3_moef_reset(f); const uint64_t t1 = HAP_perf_get_qtimer_count(); if (!c->pp_awake) sc3_moe_pool_wake(c);
+            rc = sc3_tok_phase(c, 47u); if (!c->pp_awake) atomic_store_explicit(&c->pool_active, 0u, memory_order_release);
+            c->last_act_mode = 0u; memcpy(o->ids, f->ids, (size_t)M * 32u); memcpy(o->wgt, f->wgt, (size_t)M * 32u);
+            uint64_t *out = (uint64_t *)SC3_S_PTR(c, SC3_PP_TICKS_OFF(hdr, cap)); memset(out, 0, 16u + sizeof c->pp_ticks); out[0] = HAP_perf_get_qtimer_count() - t1; out[1] = f->ne;
+#ifdef SC3_PP_INT
+#ifdef SC3_PP_PROF
+            { uint64_t *d = c->pp_exp; memset(d, 0, sizeof c->pp_exp); d[0] = out[0]; d[1] = 1000u; /* then by step: work summed, the longest, waiting for others, for transfers */
+                for (uint32_t s = 0; s < SC3_MOEO_NSTEP; s++) for (uint32_t t = 0; t < 8u; t++) { const uint64_t *p = f->pf[t][s]; d[2u + 4u * s] += p[0]; if (p[0] > d[3u + 4u * s]) d[3u + 4u * s] = p[0]; d[4u + 4u * s] += p[1]; d[5u + 4u * s] += p[2]; } }
+#endif
+            c->few_users[0]++; for (uint32_t e = 0; e < f->ne; e++) c->few_users[f->users[e]]++;
+#endif
+            return rc; }
+    }
+#endif
     if (((uintptr_t)o->gate_vec & 127u) || !sc3_ppm_ok(o, c->vtcm_size)) return -77;
     sc3_ppm_reset(o);
     const uint64_t t0 = HAP_perf_get_qtimer_count();
@@ -101,10 +120,15 @@ static int sc3_pp_gdn_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) {
         if (rc == 1) { last = n; continue; }
         if (rc != 0) break;
         if (n - last > SC3_PP_STALL) sc3_ppl_fail(o, -38);
-        asm volatile("pause(#64)");
+        SC3_YIELD(); asm volatile("pause(#64)");
     }
     if (hmx) HAP_compute_res_hmx_unlock(c->vtcm_rctx);
-    if (rc < 0 && !hmx && sc3_moeo_drain(r)) return -41;
+#ifdef SC3_PP_SMALL
+    const int loads = 1; /* sc3_pp_mat_few.h: the thread of the matrix unit has transfers, too */
+#else
+    const int loads = !hmx;
+#endif
+    if (rc < 0 && loads && sc3_moeo_drain(r)) return -41;
     return rc < 0 ? rc : 0;
 }
 _Static_assert(2u * SC3_PPL_N <= SC3_PPM_T_N, "times of a GDN layer");
@@ -124,7 +148,15 @@ static int sc3_pp_gdn_run(struct sc3_ctx *c, uint32_t layer, uint32_t M, uint32_
 #ifdef SC3_PP_PROF
     memset(c->pp_pf, 0, sizeof c->pp_pf); o->pf = c->pp_pf; const uint64_t before = HAP_perf_get_qtimer_count();
 #endif
+#if defined SC3_PP_SMALL && defined SC3_QWEN4_GDN_LAZY
+    struct sc3_gdn_lazy *const lz = c->draft_on ? sc3_gdn_lazy_of(c, gl) : NULL;
+    if (lz) { o->keep = c->draft_conv + (size_t)layer * 11u * 8192u; o->past = lz; o->next = c->gdn_side[layer] ? lz - hdr->gdn_n_layers : lz + hdr->gdn_n_layers; }
+#endif
     if ((rc = sc3_ppl_reset(o)) != 0) return rc;
+#ifdef SC3_PP_SMALL
+    if (c->draft_on) qurt_mem_cache_clean((qurt_addr_t)(uintptr_t)o->x, (qurt_size_t)M * 4096u, QURT_MEM_CACHE_FLUSH_INVALIDATE, QURT_MEM_DCACHE); /* the mix before has emptied the cache at its start and wrote only x and the gates since */
+    else
+#endif
     sc3_ppl_flush(); /* x moves by DMA; and the state, which one token at a time moves by DMA only, must not be in the cache either */
     const uint64_t t0 = HAP_perf_get_qtimer_count();
     if (!c->pp_awake)
@@ -133,6 +165,12 @@ static int sc3_pp_gdn_run(struct sc3_ctx *c, uint32_t layer, uint32_t M, uint32_
     if (!c->pp_awake)
     atomic_store_explicit(&c->pool_active, 0u, memory_order_release);
     c->last_act_mode = 0u;
+#if defined SC3_PP_SMALL && defined SC3_QWEN4_GDN_LAZY
+    if (lz && rc == 0) { lz->n = 0u; c->gdn_side[layer] ^= 1u; } /* the state has them now */
+#endif
+#ifdef SC3_PP_SMALL
+    if (!c->draft_on) /* the mix that follows empties the cache first */
+#endif
     sc3_ppl_flush(); /* the state is back in memory, as one token at a time expects it */
     uint64_t *out = (uint64_t *)SC3_S_PTR(c, SC3_PP_TICKS_OFF(hdr, cap)); out[0] = HAP_perf_get_qtimer_count() - t0; out[1] = 0u; memcpy(out + 2, c->pp_ticks, sizeof c->pp_ticks);
 #ifdef SC3_PP_PROF
@@ -153,13 +191,26 @@ static int sc3_pp_hc_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) {
         if (rc == 1) { last = n; continue; }
         if (rc != 0) break;
         if (n - last > SC3_PP_STALL) sc3_pph_fail(o, -38);
-        asm volatile("pause(#64)");
+        SC3_YIELD(); asm volatile("pause(#64)");
     }
     if (hmx) HAP_compute_res_hmx_unlock(c->vtcm_rctx);
     if (rc < 0 && !hmx && sc3_moeo_drain(r)) return -41;
     return rc < 0 ? rc : 0;
 }
 _Static_assert(2u * SC3_PPH_N <= SC3_PPM_T_N, "times of a mix");
+#ifdef SC3_PP_SMALL
+/* what sc3_pp_hc_few.inc keeps for this site; made by its first mix for a few tokens (about half a millisecond, 170 KB). NULL: that way is off, or not for this site, or there is no memory */
+static const uint8_t *sc3_pp_hc_keep(struct sc3_ctx *c, const struct sc3_hc_site *hs) {
+    const uint32_t i = (uint32_t)(hs - (const struct sc3_hc_site *)(c->w_base + c->hdr->hc_tab_off)); struct sc3_pph *o = &c->pph;
+    if (o->M > SC3_PP_SMALL_M || !FEW_ON(SC3_FEW_MIX2) || i >= SC3_PP_KEEP_N) return NULL;
+    if (c->hc_keep[i] || c->hc_keep_none) return c->hc_keep[i];
+    uint8_t *k = memalign(128, SC3_PPH_KEEP_B); int rc = -38;
+    if (k && sc3_main_hvx_enter(c) == 0) { rc = sc3_pph_keep(o, k); sc3_main_hvx_exit(c); }
+    if (rc) { free(k); if (rc != -77) c->hc_keep_none = 1u; /* -77: not for this site */ FARF(ERROR, "sc3: no kept factors for mix %u: %d", i, rc); return NULL; }
+    qurt_mem_cache_clean((qurt_addr_t)(uintptr_t)k, SC3_PPH_KEEP_B, QURT_MEM_CACHE_FLUSH_INVALIDATE, QURT_MEM_DCACHE); /* transfers read it */
+    return c->hc_keep[i] = k;
+}
+#endif
 /* inputs of M tokens at the batch area's X from res and, when y is given, the block before; hs NULL: only add y. The pool is awake */
 static int sc3_pp_hc_run(struct sc3_ctx *c, const struct sc3_hc_site *hs, float *res, float *inj, const __fp16 *y, uint32_t M, uint32_t cap) {
     struct sc3_pph *o = &c->pph; int rc;
@@ -167,9 +218,23 @@ static int sc3_pp_hc_run(struct sc3_ctx *c, const struct sc3_hc_site *hs, float 
     memset(o, 0, sizeof *o); memset(c->pp_ticks, 0, sizeof c->pp_ticks);
     o->vtcm = c->vtcm_base; o->vtcm_size = c->vtcm_size; o->M = M; o->res = res; o->inj = inj; o->y = y;
     if (hs) { const uint8_t *w = c->arena_base[hs->arena]; o->down = w + hs->down_off; o->up = w + hs->up_off; o->gamma = (const float *)(w + hs->gamma_off); o->groups = hs->groups; o->up_mode = hs->reserved[0] ? hs->reserved[0] : 670u; memcpy(&o->eps, &hs->eps_bits, 4); o->x = (__fp16 *)SC3_S_PTR(c, SC3_PP_X_OFF(c->hdr)); }
+#ifdef SC3_PP_SMALL
+    if (hs) o->keep = sc3_pp_hc_keep(c, hs);
+#endif
     if ((rc = sc3_pph_reset(o)) != 0) return rc;
 #ifdef SC3_PP_PROF
     memset(c->pp_pf, 0, sizeof c->pp_pf); o->pf = c->pp_pf; const uint64_t before = HAP_perf_get_qtimer_count();
+#endif
+#ifdef SC3_PP_SMALL
+    /* A draft: emptying the cache throws out code and tables, too, 80 times a check. It is needed only around steps that reach the shared work space both by DMA and through the cache
+     * (draft_on 1: at the start, before and after attention, after the engram step); otherwise what this mix moves by DMA is enough. */
+    if (hs && c->draft_on == 2u && FEW_ON(SC3_FEW_MIX)) {
+#ifdef SC3_PP_INT
+        if (!o->few || !FEW_ON(SC3_FEW_EXPERTS)) /* sc3_pp_hc_few.inc reaches the residuals by DMA only; the steps in between do not touch them, and inj never leaves the cache's side. (The experts' bit off: cleaned, to compare) */
+#endif
+        { qurt_mem_cache_clean((qurt_addr_t)(uintptr_t)res, (qurt_size_t)M * 32768u, QURT_MEM_CACHE_FLUSH_INVALIDATE, QURT_MEM_DCACHE); qurt_mem_cache_clean((qurt_addr_t)(uintptr_t)inj, (qurt_size_t)M * 128u, QURT_MEM_CACHE_FLUSH_INVALIDATE, QURT_MEM_DCACHE); }
+        if (y) qurt_mem_cache_clean((qurt_addr_t)(uintptr_t)y, (qurt_size_t)M * 4096u, QURT_MEM_CACHE_FLUSH_INVALIDATE, QURT_MEM_DCACHE);
+    } else
 #endif
     if (hs) qurt_mem_cache_clean((qurt_addr_t)0, 0, QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL, QURT_MEM_DCACHE); /* the residuals move by DMA; others read and write them through the cache */
     const uint64_t t0 = HAP_perf_get_qtimer_count();
@@ -205,10 +270,15 @@ static int sc3_pp_fa_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) {
         if (rc == 1) { last = n; continue; }
         if (rc != 0) break;
         if (n - last > SC3_PP_STALL) sc3_ppa_fail(o, -38);
-        asm volatile("pause(#64)");
+        SC3_YIELD(); asm volatile("pause(#64)");
     }
     if (hmx) HAP_compute_res_hmx_unlock(c->vtcm_rctx);
-    if (rc < 0 && !hmx && sc3_moeo_drain(r)) return -41;
+#ifdef SC3_PXF
+    const int loads = 1; /* sc3_pp_mat_few.h: the thread of the matrix unit has transfers, too */
+#else
+    const int loads = !hmx;
+#endif
+    if (rc < 0 && loads && sc3_moeo_drain(r)) return -41;
     return rc < 0 ? rc : 0;
 }
 _Static_assert(SC3_PPA_N < SC3_PPM_T_N, "times of an attention layer");
@@ -249,4 +319,16 @@ static int sc3_pp_fa_run(struct sc3_ctx *c, uint32_t layer, uint32_t pos, uint32
 #ifdef SC3_PP_PROF
 _Static_assert(SC3_PPM_D_N >= 48u && SC3_PPA_D_IS == 47, "times of an attention layer's steps");
 #endif
+#endif
+#ifdef SC3_PP_SMALL
+/* the experts of a few tokens: thread 7 holds the matrix unit when the shared expert goes through it */
+static int sc3_pp_moef_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) {
+#ifdef SC3_MOEU
+    struct sc3_moef *o = &c->moef; int none = 0; const int hmx = tid == 7u && o->unit, no = hmx ? HAP_compute_res_hmx_lock(c->vtcm_rctx) : 0;
+    if (no) (void)atomic_compare_exchange_strong(&o->sync.err, &none, -42); /* seen by all at the first meeting point */
+    const int rc = sc3_moef_run(o, r, tid); if (hmx && !no) HAP_compute_res_hmx_unlock(c->vtcm_rctx); return rc;
+#else
+    return sc3_moef_run(&c->moef, r, tid);
+#endif
+}
 #endif

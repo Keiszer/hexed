@@ -67,6 +67,9 @@ struct sc3_ppa {
     } th[SC3_PPA_HVX + 1u];
 #ifndef SC3_PPA_CTL
     struct sc3_ppx mat;
+#ifdef SC3_PXF
+    struct sc3_pxf few; uint32_t few_on; /* the matrix in work goes through sc3_pp_mat_few.h: a small batch, SC3_FEW_ATT */
+#endif
 #endif
 #ifdef SC3_QWEN4_QSA_BLOCKS
 #ifdef SC3_PP_INT

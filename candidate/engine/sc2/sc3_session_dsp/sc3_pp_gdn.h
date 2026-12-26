@@ -22,6 +22,9 @@
 #define SC3_PPG_SCL  (32u * SC3_PPG_HEAD)
 #define SC3_PPG_VTCM (SC3_PPG_SCL + 256u + 384u) /* the scale and the gate's table (sc3_pp_gate.h) */
 #define SC3_PPG_NEAR_B 12288u
+#define SC3_PPG_FEW 8u /* with SC3_PP_SMALL: up to so many tokens take the ways for small batches */
+#include "sc3_pp_small.h"
+#define SC3_PPG_SMALL(M) ((M) <= SC3_PPG_FEW && FEW_ON(SC3_FEW_STATE))
 struct sc3_ppg {
     /* set by the caller; pointers 128-aligned */
     uint8_t *vtcm;
@@ -31,6 +34,11 @@ struct sc3_ppg {
     uint8_t *near; /* SC3_PPG_NEAR_B bytes a vector thread, in cached memory */
     const float *beta, *d;                  /* [chunk of 32 tokens][32 heads][32 tokens]; d: the decay of a token, 0 to 1. The last chunk has room for 32 tokens, too */
     const float *norm; float eps;           /* [128] */
+#ifdef SC3_PP_SMALL
+    /* To check a draft, whose tokens may be rejected: state stays without these tokens; their updates go to the list next (sc3_gdn_opt.h), and sc3_gdn_lazy_take keeps the accepted
+     * ones. past: the list of the batch before, folded into the state here, or NULL. Two lists, because two heads share their keys. next NULL: the state is updated at once. Up to 8 tokens. */
+    struct sc3_gdn_lazy *past, *next;
+#endif
     __fp16 *out; uint32_t os;               /* [M][os]: [32][128], normalized and gated */
 #ifdef SC3_PP_PROF
     uint64_t (*pf)[48];                     /* times by thread, SC3_PPG_D_*; or NULL */

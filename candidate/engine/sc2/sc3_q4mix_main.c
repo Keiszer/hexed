@@ -46,13 +46,14 @@ static int cmpd(const void *a, const void *b) { double x = *(const double *)a, y
 static uint32_t mix(uint32_t *s) { *s ^= *s << 13; *s ^= *s >> 17; *s ^= *s << 5; return *s; }
 
 static double clk_mhz[8192]; static int n_clk; /* core clock of every request over 50 us, where the library reports it */
+static void (*on_lost)(void); /* the DSP does not answer any more: what the program does instead of exit(), which waits in the fastrpc library for ever */
 static int packet(uint32_t op, uint32_t token, uint32_t pos, uint32_t flags, struct sc3_rsp *rsp) {
     struct sc3_req r = { .seq = S.seq++, .op = op, .flags = flags, .magic = SC3_MAGIC_PKT, .token = token, .pos = pos };
     uint32_t fl = 0, nb = 0, len = 0; memset(rsp, 0, sizeof *rsp);
     double t0 = us();
     if (dspqueue_write(S.q, 0, 0, NULL, sizeof r, (const uint8_t *)&r, 2000000u) ||
         dspqueue_read(S.q, &fl, 0, &nb, NULL, sizeof *rsp, &len, (uint8_t *)rsp, 20000000u) || len != sizeof *rsp) {
-        printf("TRANSPORT_FAIL op=%u\n", op); exit(1);
+        printf("TRANSPORT_FAIL op=%u\n", op); if (on_lost) on_lost(); exit(1);
     }
     last_host = us() - t0; last_dsp = (double)rsp->dsp_ticks / 19.2;
     if (last_dsp > 50 && n_clk < 8192) clk_mhz[n_clk++] = (double)rsp->reserved[0] / last_dsp;

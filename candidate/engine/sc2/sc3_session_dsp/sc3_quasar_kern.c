@@ -34,10 +34,11 @@ static const uint8_t __attribute__((aligned(128))) pk_757_t[128] = {0,64,128,16,
 #define LUT(x, t) Q6_Vb_vlut32_VbVbR_nomatch((x), (t), 0)
 #define INL static inline __attribute__((always_inline))
 
+#define DENSE(m) ((m) == 763u || (m) == 764u) /* IQ2_XS and IQ2_S at the size they have in the file: grid number and signs as they are, see pk_dense */
 /* weight vectors per tile, scale vectors per block, input-sum vectors per block */
-INL uint32_t wv_of(uint32_t m) { return m == 756u ? 6u : m == 752u ? 5u : m == 748u ? 4u : m == 757u ? 2u : 3u; }
-INL uint32_t sv_of(uint32_t m) { return (m == 740u || m == 752u || m == 756u) ? 4u : (m == 745u || m == 757u) ? 2u : 1u; }
-INL uint32_t bv_of(uint32_t m) { return 8u * wv_of(m) + (m == 751u ? 4u : m == 757u ? 5u : 0u); }
+INL uint32_t wv_of(uint32_t m) { return m == 756u ? 6u : m == 752u ? 5u : m == 748u ? 4u : (m == 757u || DENSE(m)) ? 2u : 3u; }
+INL uint32_t sv_of(uint32_t m) { return (m == 740u || m == 752u || m == 756u) ? 4u : (m == 745u || m == 757u || DENSE(m)) ? 2u : 1u; }
+INL uint32_t bv_of(uint32_t m) { return 8u * wv_of(m) + (m == 751u ? 4u : m == 757u ? 5u : m == 764u ? 2u : 0u); }
 #ifdef SC3_ALL_FORMATS
 INL uint32_t xv_of(uint32_t m) { return m == 740u ? 16u : m == 752u ? 6u : m == 741u ? 12u : m == 742u ? 14u : m == 743u ? 40u : (m == 733u || m == 707u || m == 754u || m == 755u) ? 8u : (m == 700u || m == 719u) ? 64u : 0u; }
 #else
@@ -45,7 +46,7 @@ INL uint32_t xv_of(uint32_t m) { return (m == 740u || m == 733u) ? 8u : m == 752
 #endif
 /* inputs rounded with one scale per 32 columns, as the format's own blocks are; the others use one per 256 */
 #ifdef SC3_ALL_FORMATS
-INL int act_s32(uint32_t m) { return m == 646u || m == 649u || m == 740u || m == 748u || m == 750u || m == 751u || m == 752u || m == 756u || m == 733u || m == 753u || m == 628u || m == 647u || m == 650u || m == 684u || m == 685u || m == 754u || m == 755u || (m >= 741u && m <= 743u) || (m >= 745u && m <= 747u) || m == 757u; }
+INL int act_s32(uint32_t m) { return m == 646u || m == 649u || m == 740u || m == 748u || m == 750u || m == 751u || m == 752u || m == 756u || m == 733u || m == 753u || m == 628u || m == 647u || m == 650u || m == 684u || m == 685u || m == 754u || m == 755u || (m >= 741u && m <= 743u) || (m >= 745u && m <= 747u) || m == 757u || DENSE(m); }
 #else
 #define act_s32(m) ((m) == 753u)
 #endif
@@ -61,7 +62,7 @@ INL uint32_t av_of(uint32_t m) { return 64u + xv_of(m) + (act_s32(m) ? 8u : 1u) 
 
 #ifdef SC3_ALL_FORMATS
 /* IQ2_XS is stored exactly like IQ2_S; input order and sums each format expects */
-INL uint32_t canon(uint32_t m) { return m == 744u ? 745u : m == 758u ? 757u : m == 761u ? 750u : m == 762u ? 751u : m; } /* 761, 762: only the input is shared; strips and tiles look at the mode first */
+INL uint32_t canon(uint32_t m) { return m == 744u ? 745u : (m == 758u || DENSE(m)) ? 757u : m == 761u ? 750u : m == 762u ? 751u : m; } /* 761, 762: only the input is shared; strips and tiles look at the mode first */
 INL int act_fp16(uint32_t m) { return m == 700u || m == 719u; }
 INL int act_ord740(uint32_t m) { return m == 740u || m == 745u || m == 752u || m == 753u || (m >= 741u && m <= 743u) || m == 746u; }
 INL int act_plain_sums(uint32_t m) { return m == 733u || m == 707u || m == 754u || m == 755u; }
@@ -81,7 +82,7 @@ uint32_t sc3_qk_tile_bytes(uint32_t mode) {
     case 719u: return 1024u; case 741u: return 336u;  case 742u: return 280u;
     case 743u: return 312u;  case 744u: return 424u;  case 746u: return 408u;
     case 747u: return 280u;  case 754u: return 640u;  case 755u: return 768u;
-    case 758u: return 376u;
+    case 758u: return 376u;  case 763u: return 296u;  case 764u: return 328u;
 #if __HVX_ARCH__ >= 79 /* their loops are scheduled by hand for two shifts a packet; before, the host takes 750 and 751 (sc3_fmt_pack.h) and these are refused */
     case 761u: return 408u;  case 762u: return 472u;
 #endif
@@ -268,12 +269,6 @@ int sc3_qk_act(uint32_t mode, const float *x, uint8_t *act, uint32_t b0, uint32_
 }
 
 /* ---- strips ---- */
-INL HVX_Vector lut256(HVX_Vector i, HVX_Vector a, HVX_Vector b) {
-    HVX_Vector r = Q6_Vb_vlut32_VbVbI(i, a, 0);
-    r = Q6_Vb_vlut32or_VbVbVbI(r, i, a, 1); r = Q6_Vb_vlut32or_VbVbVbI(r, i, a, 2); r = Q6_Vb_vlut32or_VbVbVbI(r, i, a, 3);
-    r = Q6_Vb_vlut32or_VbVbVbI(r, i, b, 4); r = Q6_Vb_vlut32or_VbVbVbI(r, i, b, 5); r = Q6_Vb_vlut32or_VbVbVbI(r, i, b, 6);
-    return Q6_Vb_vlut32or_VbVbVbI(r, i, b, 7);
-}
 INL HVX_Vector hl(HVX_Vector h, HVX_Vector l) { return Q6_Vw_vadd_VwVw(Q6_Vw_vasl_VwR(h, 6), l); }
 /* 32 fp16 scales (lower 64 bytes, halves interleaved) to sf */
 INL HVX_Vector fp16_sf(HVX_Vector raw, HVX_Vector lo16) {
@@ -302,6 +297,33 @@ INL HVX_Vector nib_tile(const HVX_Vector *w, const HVX_Vector *a, HVX_Vector lut
 #define PK_S32(m) act_s32(m)
 #else
 #define PK_S32(m) 0
+#endif
+INL HVX_Vector lut256(HVX_Vector i, HVX_Vector a, HVX_Vector b) {
+    HVX_Vector r = Q6_Vb_vlut32_VbVbI(i, a, 0);
+    r = Q6_Vb_vlut32or_VbVbVbI(r, i, a, 1); r = Q6_Vb_vlut32or_VbVbVbI(r, i, a, 2); r = Q6_Vb_vlut32or_VbVbVbI(r, i, a, 3);
+    r = Q6_Vb_vlut32or_VbVbVbI(r, i, b, 4); r = Q6_Vb_vlut32or_VbVbVbI(r, i, b, 5); r = Q6_Vb_vlut32or_VbVbVbI(r, i, b, 6);
+    return Q6_Vb_vlut32or_VbVbVbI(r, i, b, 7);
+}
+#ifdef SC3_ALL_FORMATS
+/* 763 (IQ2_XS), 764 (IQ2_S): lane j of a tile holds the four groups of 8 columns of row j in the bytes 0, 2, 1, 3. w[0]: the low 8 bits of the grid number. w[1]: the signs, position 0 lowest; for 763
+ * bit 7 is bit 8 of the number instead, and the last sign makes the count of minuses even. ex, for 764: bits 8 and 9 of the number at 2 * (t % 4), one vector for four tiles.
+ * g[c], sn[c]: for the columns 16c + 4h + k (h = byte) the magnitude code at bits 2k and the sign at bit k, the order of 757. */
+#include "sc3_iq2_dense.inc"
+INL void pk_dense(const uint32_t m, const HVX_Vector *w, HVX_Vector ex, const int t, HVX_Vector *g, HVX_Vector *sn) {
+    const HVX_Vector *T = (const HVX_Vector *)(m == 763u ? pk_763_t : pk_764_t), i = w[0], m4 = B(0x0F); HVX_Vector lh[2], sg = w[1];
+    if (m == 763u) {
+        const HVX_VectorPred hi = Q6_Q_vand_VR(sg, (int32_t)0x80808080u);
+        #pragma unroll
+        for (int k = 0; k < 2; k++) lh[k] = Q6_V_vmux_QVV(hi, lut256(i, T[4 * k + 2], T[4 * k + 3]), lut256(i, T[4 * k], T[4 * k + 1]));
+        sg = AND(sg, B(0x7F)); HVX_Vector p = Q6_V_vxor_VV(sg, SHR(sg, 4)); p = Q6_V_vxor_VV(p, SHR(p, 2)); p = Q6_V_vxor_VV(p, SHR(p, 1)); sg = OR(sg, Q6_Vh_vasl_VhR(AND(p, B(1)), 7));
+    } else {
+        const HVX_VectorPred q8 = Q6_Q_vand_VR(ex, (int32_t)(0x01010101u << (2 * (t & 3)))), q9 = Q6_Q_vand_VR(ex, (int32_t)(0x02020202u << (2 * (t & 3))));
+        #pragma unroll
+        for (int k = 0; k < 2; k++) lh[k] = Q6_V_vmux_QVV(q9, Q6_V_vmux_QVV(q8, lut256(i, T[8 * k + 6], T[8 * k + 7]), lut256(i, T[8 * k + 4], T[8 * k + 5])), Q6_V_vmux_QVV(q8, lut256(i, T[8 * k + 2], T[8 * k + 3]), lut256(i, T[8 * k], T[8 * k + 1])));
+    }
+    const HVX_Vector sl = AND(sg, m4), sh = SHR(sg, 4);
+    g[0] = Q6_Vb_vshuffe_VbVb(lh[1], lh[0]); g[1] = Q6_Vb_vshuffo_VbVb(lh[1], lh[0]); sn[0] = Q6_Vb_vshuffe_VbVb(sh, sl); sn[1] = Q6_Vb_vshuffo_VbVb(sh, sl);
+}
 #endif
 /* PK_S32: the float sum instead, inputs scaled per tile, and for 752 the sum of the offsets.
  * Exact integer sum of weight * scale * input over one 256-column block of a
@@ -395,6 +417,16 @@ INL HVX_Vector pk_block(const uint32_t m, const HVX_Vector *W, const HVX_Vector 
                 }
             }
             s0 = sum[0]; s1 = sum[1];
+#ifdef SC3_ALL_FORMATS
+        } else if (DENSE(m)) {
+            HVX_Vector sum[2] = { zero, zero }, g[2], sn[2]; pk_dense(m, w, W[16 + (t >> 2)], t, g, sn);
+            #pragma unroll
+            for (int k = 0; k < 4; k++) {
+                #pragma unroll
+                for (int c = 0; c < 2; c++) sum[c] = MAC(sum[c], LUT(k ? SHR(g[c], 2 * k) : g[c], vt), Q6_V_vmux_QVV(Q6_Q_vand_VR(sn[c], (int32_t)(0x01010101u << k)), Q6_Vb_vsub_VbVb(zero, a[4 * c + k]), a[4 * c + k]));
+            }
+            s0 = sum[0]; s1 = sum[1];
+#endif
         } else if (m == 748u) {
             s0 = zero; s1 = zero;
             #pragma unroll
@@ -420,8 +452,8 @@ INL HVX_Vector pk_block(const uint32_t m, const HVX_Vector *W, const HVX_Vector 
         }
         if (PK_S32(m)) { /* one input scale per tile: added up as floats */
             HVX_Vector i;
-            if (m == 740u || m == 756u || m == 745u || m == 757u) {
-                if (m != 757u) __asm__ __volatile__("" ::: "memory"); /* as below */
+            if (m == 740u || m == 756u || m == 745u || m == 757u || DENSE(m)) {
+                if (m != 757u && !DENSE(m)) __asm__ __volatile__("" ::: "memory"); /* as below */
                 i0 = MULE(zero, s0, F[t]); i1 = Q6_Vw_vmpyio_VwVh(s1, F[t]);
                 i = m == 740u ? Q6_Vw_vaslacc_VwVwR(i1, i0, 3) : Q6_Vw_vadd_VwVw(i0, i1);
             } else {
@@ -429,8 +461,8 @@ INL HVX_Vector pk_block(const uint32_t m, const HVX_Vector *W, const HVX_Vector 
                 i = (t & 1) ? Q6_Vw_vmpyio_VwVh(s, F[t >> 1]) : MULE(zero, s, F[t >> 1]);
             }
             fs = Q6_Vsf_vadd_VsfVsf(fs, Q6_Vsf_vmpy_VsfVsf(Q6_Vsf_equals_Vw(i), X[xv_of(m) + t]));
-        } else if (m == 740u || m == 756u || m == 745u || m == 757u) {
-            if (m != 757u) __asm__ __volatile__("" ::: "memory"); /* keeps the scheduler inside one tile: fewer vector spills */
+        } else if (m == 740u || m == 756u || m == 745u || m == 757u || DENSE(m)) {
+            if (m != 757u && !DENSE(m)) __asm__ __volatile__("" ::: "memory"); /* keeps the scheduler inside one tile: fewer vector spills */
             i0 = MULE(i0, s0, F[t]); i1 = MULO(i1, s1, F[t]);
         } else {
             HVX_Vector s = Q6_Vw_vadd_VwVw(s0, s1);
@@ -448,7 +480,7 @@ INL HVX_Vector pk_block(const uint32_t m, const HVX_Vector *W, const HVX_Vector 
 
 INL HVX_Vector strip_pk(const uint32_t m, const uint8_t *strip, const uint8_t *act, uint32_t nblk) {
     const HVX_Vector lo16 = Q6_V_vand_QR(Q6_Q_vsetq_R(64), -1);
-    const uint8_t *f = m == 750u ? pk_750_f : m == 751u ? pk_751_f : (m == 745u || m == 746u) ? pk_iq2 : m == 757u ? pk_mag2 : pk_iq3xxs, *tb = m == 751u ? pk_751_t : m == 757u ? pk_757_t : pk_750_t;
+    const uint8_t *f = m == 750u ? pk_750_f : m == 751u ? pk_751_f : (m == 745u || m == 746u) ? pk_iq2 : (m == 757u || DENSE(m)) ? pk_mag2 : pk_iq3xxs, *tb = m == 751u ? pk_751_t : m == 757u ? pk_757_t : pk_750_t;
     const HVX_Vector vt = ((const HVX_Vector *)f)[0], vt2 = (m == 750u || m == 751u) ? ((const HVX_Vector *)f)[1] : vt;
     const HVX_Vector t0a = ((const HVX_Vector *)tb)[0], t0b = m == 757u ? t0a : ((const HVX_Vector *)tb)[1];
     const HVX_Vector *W = (const HVX_Vector *)strip, *S = W + nblk * bv_of(m), *D = S + nblk * sv_of(m), *A = (const HVX_Vector *)act;
@@ -481,7 +513,7 @@ INL HVX_Vector strip_pk(const uint32_t m, const uint8_t *strip, const uint8_t *a
         W += bv_of(m); S += sv_of(m); A += av_of(m);
     }
     if (m == 751u || m == 752u) return acc;
-    return Q6_Vsf_vmpy_VsfVsf(acc, Q6_V_vsplat_R((m == 740u || m == 745u || m == 746u || m == 757u) ? 0x3E000000 : 0x3E800000)); /* 1/8, 1/4 */
+    return Q6_Vsf_vmpy_VsfVsf(acc, Q6_V_vsplat_R((m == 740u || m == 745u || m == 746u || m == 757u || DENSE(m)) ? 0x3E000000 : 0x3E800000)); /* 1/8, 1/4 */
 }
 /* 646: [nibbles 512/tile][int8 scale - 32, 32/tile][fp16 d, 64/block]. 649: [nibbles][block: fp16 d 64, scale nibbles 4 x 32]. */
 INL HVX_Vector strip_nib(const uint32_t m, const uint8_t *strip, const uint8_t *act, uint32_t nblk) {
@@ -622,10 +654,11 @@ STRIPS(740, strip_pk(740u, s, act, nb)) STRIPS(748, strip_pk(748u, s, act, nb)) 
 STRIPS(751, strip_pk(751u, s, act, nb)) STRIPS(752, strip_pk(752u, s, act, nb)) STRIPS(756, strip_pk(756u, s, act, nb))
 #ifdef SC3_ALL_FORMATS
 enum { sc3_tb_628 = 576, sc3_tb_647 = 576, sc3_tb_650 = 704, sc3_tb_684 = 576, sc3_tb_685 = 640, sc3_tb_687 = 256, sc3_tb_688 = 192, sc3_tb_700 = 2048, sc3_tb_707 = 288, sc3_tb_719 = 1024,
-       sc3_tb_741 = 336, sc3_tb_742 = 280, sc3_tb_743 = 312, sc3_tb_746 = 408, sc3_tb_747 = 280, sc3_tb_754 = 640, sc3_tb_755 = 768 };
+       sc3_tb_741 = 336, sc3_tb_742 = 280, sc3_tb_743 = 312, sc3_tb_746 = 408, sc3_tb_747 = 280, sc3_tb_754 = 640, sc3_tb_755 = 768, sc3_tb_763 = 296, sc3_tb_764 = 328 };
 #define FT(M) STRIPS(M, fk_tiles(M##u, s, act, nb))
 FT(628) FT(647) FT(650) FT(684) FT(685) FT(687) FT(688) FT(707) FT(754) FT(755)
 STRIPS(700, fk_float(700u, s, act, nb)) STRIPS(719, fk_float(719u, s, act, nb)) STRIPS(741, fk_two_bit(741u, s, act, nb)) STRIPS(742, fk_two_bit(742u, s, act, nb))
+STRIPS(763, strip_pk(763u, s, act, nb)) STRIPS(764, strip_pk(764u, s, act, nb))
 STRIPS(743, fk_two_bit(743u, s, act, nb)) STRIPS(746, strip_pk(746u, s, act, nb)) STRIPS(747, strip_747(s, act, nb))
 #endif
 #if __HVX_ARCH__ >= 79
@@ -633,6 +666,10 @@ STRIPS(743, fk_two_bit(743u, s, act, nb)) STRIPS(746, strip_pk(746u, s, act, nb)
 #endif
 void sc3_qk_strips(uint32_t mode, const uint8_t *s, const uint8_t *act, uint32_t K, uint32_t n, HVX_Vector *out) {
     const uint32_t nb = K / 256u;
+#ifdef SC3_ALL_FORMATS
+    if (mode == 763u) { strips_763(s, act, nb, n, out); return; } /* only the input is that of 757 */
+    if (mode == 764u) { strips_764(s, act, nb, n, out); return; }
+#endif
 #if __HVX_ARCH__ >= 79
     if (mode == 761u) { strips_761(s, act, nb, n, out); return; }
     if (mode == 762u) { strips_762(s, act, nb, n, out); return; }
@@ -803,6 +840,9 @@ int sc3_qk_finish(const struct sc3_qk_job *j, dma_ring *r, uint32_t tid) {
 #include "sc3_fmt_tiles.inc"
 #ifdef SC3_PP_INT
 #include "sc3_fmt_bytes.inc"
+#ifdef SC3_PP_SMALL
+#include "sc3_fmt_bytes_few.inc"
+#endif
 #endif
 #endif
 #ifdef SC3_TWO_TOK

@@ -32,9 +32,21 @@ static int sc3_pp_chain_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint3
             if ((rc = sc3_pp_engram_run(c, b.eng, b.res, M, cap)) != 0) return rc;
             sc3_pp_use(c, 1u, cap, SC3_PPX_T_WAIT, 1u);
             SC3_PP_LAP(1);
+#ifdef SC3_PP_SMALL
+            if (c->draft_on) c->draft_on = 1u;
+#endif
         }
 #endif
+#ifdef SC3_PP_SMALL
+        if (c->draft_on && cl->kind != SC3_CHAIN_GDN) c->draft_on = 1u;
+#endif
         if ((rc = sc3_pp_hc_run(c, &ht[cl->hc_attn], b.res, b.inj, y, M, cap)) != 0) return rc;
+#ifdef SC3_PP_SMALL
+        if (c->draft_on) c->draft_on = 2u;
+#endif
+#ifdef SC3_DFLASH2
+        if (SC3_CHAIN_TAP(cl->flags) && (rc = sc3_df2_tap_batch(c, SC3_CHAIN_TAP(cl->flags) - 1u, pos, M, b.x)) != 0) return rc;
+#endif
         sc3_pp_use(c, 0u, cap, SC3_PPH_N, SC3_PPH_N); SC3_PP_LAP(0);
         if (cl->kind == SC3_CHAIN_GDN) {
             if ((rc = sc3_pp_gdn_run(c, cl->attn, M, cap)) != 0) return rc;
@@ -80,7 +92,13 @@ static int sc3_pp_chain_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint3
             }
             SC3_PP_LAP(2);
         }
+#ifdef SC3_PP_SMALL
+        if (c->draft_on && cl->kind != SC3_CHAIN_GDN) c->draft_on = 1u;
+#endif
         if ((rc = sc3_pp_hc_run(c, &ht[cl->hc_ffn], b.res, b.inj, b.y, M, cap)) != 0) return rc;
+#ifdef SC3_PP_SMALL
+        if (c->draft_on) c->draft_on = 2u;
+#endif
         sc3_pp_use(c, 4u, cap, SC3_PPH_N, SC3_PPH_N); SC3_PP_LAP(4);
         if ((rc = sc3_pp_moe_run(c, cl->moe, M, cap)) != 0) return rc;
         sc3_pp_use(c, 5u, cap, SC3_PPM_T_WAIT, 1u); SC3_PP_LAP(5);
@@ -92,39 +110,88 @@ static int sc3_pp_chain_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint3
     }
     return 0;
 }
+#ifdef SC3_PP_SMALL
+/* lists for the updates, and attention for the batch as a whole: in pairs there is none for an odd number */
+static int sc3_draft_bad(struct sc3_ctx *c, uint32_t end) {
+    if (!FEW_ON(SC3_FEW_STATE)) return 1; /* only that state step can leave the state alone */
+    if (c->hdr->gdn_n_layers > sizeof c->gdn_side || !sc3_gdn_lazy_of(c, (const struct sc3_gdn_layer *)(c->w_base + c->hdr->gdn_tab_off))) return 1;
+    if (!c->draft_conv && !(c->draft_conv = memalign(128, (size_t)c->hdr->gdn_n_layers * 11u * 16384u))) return 1;
+#ifdef SC3_QWEN4_QSA_BLOCKS
+    return end > SC3_PPA_POS && (uint64_t)c->vtcm_size < SC3_PPA_VTCM;
+#else
+    return end > SC3_PPA_POS;
+#endif
+}
+#else
+#define sc3_draft_bad(c, end) 1
+#endif
 /* the request: refused before anything changes, or run to the end; after an error in between, earlier layers have advanced */
 static void sc3_pp_chain_request(struct sc3_ctx *c, const struct sc3_req *req, struct sc3_rsp *rsp) {
-    const struct sc3_header *hdr = c->hdr; const uint32_t M = req->mode;
+    const struct sc3_header *hdr = c->hdr; const uint32_t M = req->mode & 0xFFFFu;
+#ifdef SC3_PP_SMALL
+    const uint32_t draft = SC3_PP_IS_DRAFT(req), scores = SC3_PP_HAS_SCORES(req);
+#else
+    const uint32_t draft = 0u;
+#endif
 #if defined SC3_PP_INT && defined SC3_PP_PROF
-    extern uint32_t sc3_pp_int_off; const uint32_t cap = req->R & 0xFFFFu; sc3_pp_int_off = req->R >> 16;
+    extern uint32_t sc3_pp_int_off; const uint32_t cap = req->R & 0xFFFFu; sc3_pp_int_off = req->R >> 16 & 0xFFu;
+#elif defined SC3_PP_SMALL_SWITCH
+    const uint32_t cap = req->R & 0xFFFFu;
 #else
     const uint32_t cap = req->R;
 #endif
+#ifdef SC3_PP_SMALL_SWITCH
+    sc3_few_off = req->R >> 24;
+#endif
     uint32_t at = req->token; struct sc3_req two = *req; two.R = 0u; two.mode = 2u;
     if (!(hdr->ma_flags & SC3_MA_FLAG_CHAIN)) rsp->status = SC3_ST_BAD_OP;
-    else if (cap > SC3_PP_MAX_M || M < 2u || M > cap || (M & 1u) || SC3_PP_RES_OFF(hdr, cap) + SC3_PP_CHAIN_BYTES(cap) > c->s_size) rsp->status = SC3_ST_BAD_ARG;
-    else { rsp->status = sc3_chain_check(c, req->token, req->flags, req->pos); two.pos = req->pos + M - 2u; if (rsp->status == SC3_ST_OK) rsp->status = sc3_chain_check_pair(c, &two, req->flags, 0u); }
+    else if (cap > SC3_PP_MAX_M || M < 2u || M > cap || 
+#ifdef SC3_PP_SMALL
+             req->mode >> 18 || (scores && (!draft || !sc3_pp_head_ok(c, M, cap, req->token + req->flags))) ||
+#else
+             req->mode >> 16 ||
+#endif
+             (draft && (M > 8u || sc3_draft_bad(c, req->pos + M))) || ((M & 1u) && !draft) || SC3_PP_RES_OFF(hdr, cap) + SC3_PP_CHAIN_BYTES(cap) > SC3_S_END(c)) rsp->status = SC3_ST_BAD_ARG;
+    else { rsp->status = sc3_chain_check(c, req->token, req->flags, req->pos); two.pos = req->pos + M - 2u; /* the last two */ if (rsp->status == SC3_ST_OK) rsp->status = sc3_chain_check_pair(c, &two, req->flags, 0u); }
     if (rsp->status != SC3_ST_OK) { atomic_fetch_add(&c->guard_refusals, 1); atomic_fetch_add(&c->bad_packets, 1); return; }
     float *res = (float *)SC3_S_PTR(c, SC3_PP_RES_OFF(hdr, cap));
     sc3_lean_in(res, (size_t)M * 32768u); sc3_lean_in(SC3_S_PTR(c, SC3_PP_ENG_OFF(hdr, cap)), (size_t)M * 8192u);
     memset(c->pp_use, 0, sizeof c->pp_use);
+#if defined SC3_PP_SMALL && defined SC3_PP_INT
+    memset(c->few_users, 0, sizeof c->few_users);
+#endif
 #ifdef SC3_PP_PROF
     memset(c->pp_hcs, 0, sizeof c->pp_hcs); memset(c->pp_gdns, 0, sizeof c->pp_gdns); /* layers of attention in pairs stay zero */
 #endif
     sc3_moe_pool_wake(c); c->pp_awake = 1u;
-    const int rc = sc3_pp_chain_run(c, req->token, req->flags, req->pos, M, cap, &at);
+#ifdef SC3_PP_SMALL
+    c->draft_on = draft;
+#endif
+    int rc = sc3_pp_chain_run(c, req->token, req->flags, req->pos, M, cap, &at);
+#ifdef SC3_PP_SMALL
+    c->draft_on = 0u; if (draft && rc == 0) { c->draft.pos = req->pos; c->draft.n = M; }
+    if (scores && rc == 0) { const uint64_t h0 = HAP_perf_get_qtimer_count(); rc = sc3_pp_head_run(c, res, M, cap); at = 0xFFu; c->pp_use[1][3] = HAP_perf_get_qtimer_count() - h0; } /* the steps' count of the unused place: this session has no engram step */
+#endif
     c->pp_awake = 0u; atomic_store_explicit(&c->pool_active, 0u, memory_order_release);
     sc3_lean_out(SC3_S_PTR(c, hdr->kv_k_off), SC3_CHAIN_TICKS_OFF(hdr) - hdr->kv_k_off + (uint64_t)req->flags * SC3_CHAIN_STAGES * 4u);
     sc3_moe_lean_out(c); sc3_lean_out(SC3_S_PTR(c, hdr->raw_act_off), 2048u); sc3_chain_pair_out(c, 0u);
 #ifdef SC3_QWEN4_PLE
     if (hdr->ma_flags & SC3_MA_FLAG_PLE) sc3_lean_out(SC3_S_PTR(c, SC3_PLE_IN_OFF(hdr)), 16384u); /* written here, by the host in other requests */
 #endif
-    memcpy(SC3_S_PTR(c, SC3_PP_USE_OFF(hdr, cap)), c->pp_use, sizeof c->pp_use); sc3_lean_out(SC3_S_PTR(c, SC3_PP_TICKS_OFF(hdr, cap)), 4096u);
+    memcpy(SC3_S_PTR(c, SC3_PP_USE_OFF(hdr, cap)), c->pp_use, sizeof c->pp_use);
+#if defined SC3_PP_SMALL && defined SC3_PP_INT
+    memcpy(SC3_S_PTR(c, SC3_PP_USE_OFF(hdr, cap) + 1024u), c->few_users, sizeof c->few_users);
+#endif
+    sc3_lean_out(SC3_S_PTR(c, SC3_PP_TICKS_OFF(hdr, cap)), 4096u);
 #ifdef SC3_PP_PROF
     memcpy(SC3_S_PTR(c, SC3_PP_WORK_OFF(hdr, cap)), c->pp_exps, sizeof c->pp_exps); memcpy(SC3_S_PTR(c, SC3_PP_WORK_OFF(hdr, cap) + sizeof c->pp_exps), c->pp_gdns, sizeof c->pp_gdns); memcpy(SC3_S_PTR(c, SC3_PP_WORK_OFF(hdr, cap) + sizeof c->pp_exps + sizeof c->pp_gdns), c->pp_hcs, sizeof c->pp_hcs); sc3_lean_out(SC3_S_PTR(c, SC3_PP_WORK_OFF(hdr, cap)), sizeof c->pp_exps + sizeof c->pp_gdns + sizeof c->pp_hcs); /* the work space is free now */
 #endif
     sc3_lean_out(res, (size_t)M * 32768u);
-    if (rc == 0) { atomic_fetch_add(&c->gemv_calls, 1); rsp->aux = 0; rsp->argmax = 0xFFFFFFFFu; rsp->logits_off = 0; }
+    if (rc == 0) { atomic_fetch_add(&c->gemv_calls, 1); rsp->aux = 0; rsp->argmax = 0xFFFFFFFFu; rsp->logits_off = 0;
+#ifdef SC3_PP_SMALL
+        if (scores) { rsp->logits_off = (uint32_t)sc3_pp_head_off(hdr, cap); rsp->aux = (uint32_t)c->pp_use[1][3]; sc3_lean_out(SC3_S_PTR(c, sc3_pp_head_off(hdr, cap)), (size_t)M * hdr->vocab * 2u); }
+#endif
+    }
     else { atomic_fetch_add(&c->gemv_bad, 1); atomic_fetch_add(&c->bad_packets, 1); rsp->status = SC3_ST_GEMV_BAD; rsp->aux = (uint32_t)(-rc); rsp->argmax = at; }
 }
 #undef SC3_PP_LAP

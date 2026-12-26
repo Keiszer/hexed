@@ -50,7 +50,7 @@ case $SC3_DSP in
     export SC3_HVX4=1 ;;
   *) echo "build_sc3_session: SC3_DSP is v81, v79 or v73, not $SC3_DSP" >&2; exit 2 ;;
 esac
-sc3_given=$(env | grep -E '^SC3_[A-Z0-9_]+=' | grep -vE '^SC3_(SESSION_BUILD_DIR|DEFAULTS|QUASAR_FAST|DSP|HVX4)=|=0?$' || true)
+sc3_given=$(env | grep -E '^SC3_[A-Z0-9_]+=' | grep -vE '^SC3_(SESSION_BUILD_DIR|DEFAULTS|QUASAR_FAST|DSP|HVX4|TWINS)=|=0?$' || true)
 sc3_model=
 if [ "${SC3_DEFAULTS:-1}" = "1" ] && [ "${BUILD_REF_ONLY:-0}" != "1" ]; then
   if [ "${SC3_UNIVERSAL:-0}" = "1" ] || [ "${SC3_QWEN4_QUASAR:-0}" = "1" ]; then sc3_model=quasar; elif [ -z "$sc3_given" ]; then sc3_model=qwen3; fi
@@ -913,7 +913,7 @@ if [ "${SC3_QWEN4_GDN_OPT:-0}" = "1" ]; then
   EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QWEN4_GDN_OPT=1"
   if [ "${SC3_QWEN4_GDN_OPT2:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QWEN4_GDN_OPT2=1"; fi
   if [ "${SC3_QWEN4_GDN_EARLY:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QWEN4_GDN_EARLY=1"; fi
-  for f in SC3_QWEN4_GDN_LATE_Z SC3_QWEN4_FA_EARLY SC3_QWEN4_FA_ROWS SC3_QWEN4_GDN_LAZY SC3_QWEN4_MOE_STREAM SC3_QWEN4_AHEAD SC3_QWEN4_FA_TILES; do if [ "${!f:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -D$f=1"; fi; done
+  for f in SC3_QWEN4_GDN_LATE_Z SC3_QWEN4_FA_EARLY SC3_QWEN4_FA_ROWS SC3_QWEN4_GDN_LAZY SC3_QWEN4_MOE_STREAM SC3_QWEN4_AHEAD SC3_QWEN4_FA_TILES SC3_PP_SMALL SC3_DFLASH2; do if [ "${!f:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -D$f=1"; fi; done
 fi
 if [ "${SC3_QWEN4_MOE_POOL:-0}" = "1" ]; then
   EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QWEN4_MOE_POOL=1"
@@ -1024,7 +1024,7 @@ cmake -S "$DSP_SRC" -B "$BUILD_DIR/dsp" ${LAUNCH[@]+"${LAUNCH[@]}"} \
   -DCMAKE_BUILD_TYPE=Release \
   -DHEXAGON_SDK_ROOT="$HEXAGON_SDK_ROOT" \
   -DHEXAGON_TOOLS_ROOT="$HEXAGON_TOOLS_ROOT" \
-  -DDSP_VERSION=$SC3_DSP -DSC3_HVX4=$([ "${SC3_HVX4:-0}" = 1 ] && echo ON || echo OFF) \
+  -DDSP_VERSION=$SC3_DSP -DSC3_HVX4=$([ "${SC3_HVX4:-0}" = 1 ] && echo ON || echo OFF) -DSC3_TWINS=$([ "${SC3_TWINS:-0}" = 1 ] && echo ON || echo OFF) \
   -DPREBUILT_LIB_DIR=toolv21_$SC3_DSP \
   $EXTRA_CMAKE_FLAGS \
   -DCMAKE_SHARED_LINKER_FLAGS="$LDFLAGS"

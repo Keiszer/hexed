@@ -15,7 +15,7 @@ What `here` and `everywhere` were last started with is remembered in `configs/la
 Keep this folder where it is: the link on your PATH points into it.
 
 - `hexed help` lists all commands and options, `hexed status` shows what is running, `hexed stop` ends it.
-- `docs/here.md`: the window, the sandbox, access to websites and to your own logins. `docs/config.md`: every setting.
+- `docs/here.md`: the window, the sandbox, access to websites and to your own logins. `docs/config.md`: every setting. `docs/drafting.md`: faster writing with a second model.
 
 ## Models
 

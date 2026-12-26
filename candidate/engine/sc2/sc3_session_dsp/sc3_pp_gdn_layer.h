@@ -41,6 +41,10 @@ struct sc3_ppl {
     const float *conv, *dt, *a, *norm;      /* [4][8192], [32], [32], [128] */
     float *ring, *state; float eps;         /* [3][8192] with the oldest token first, [32][128][128] */
     uint8_t *work;                          /* SC3_PPL_WORK(M) */
+#ifdef SC3_PP_SMALL
+    struct sc3_gdn_lazy *past, *next;       /* a draft: see sc3_pp_gdn.h; or NULL */
+    __fp16 *keep;                           /* a draft, up to 8 tokens: [11][8192], the convolution's inputs: the three tokens before, then these. sc3_ppl_keep_take; or NULL */
+#endif
 #ifdef SC3_PP_PROF
     uint64_t (*pf)[48];                     /* times by thread, SC3_PPL_D_*; or NULL */
 #endif
@@ -49,6 +53,9 @@ struct sc3_ppl {
     atomic_int err; _Alignas(128) atomic_uint phase; _Alignas(128) atomic_uint here;
     struct { _Alignas(128) uint32_t phase, there; } th[SC3_PPL_HVX + 1u];
     union { struct sc3_ppx mat; struct sc3_ppg st; } u;
+#ifdef SC3_PXF
+    struct sc3_pxf few; uint32_t few_in, few_out; /* a few tokens: these matrices go through sc3_pp_mat_few.h; with few_in beta, alpha and the convolution are done there, too, and its history is in its place after IN */
+#endif
 };
 int sc3_ppl_reset(struct sc3_ppl *o); /* before the threads start: 0, or -77 */
 #ifndef SC3_PPL_CTL
@@ -60,6 +67,16 @@ void sc3_ppl_conv(const struct sc3_ppl *o, uint32_t tid);
 void sc3_ppl_conv_out(const struct sc3_ppx *m, uint32_t c, uint32_t tid);
 void sc3_ppl_conv_end(const struct sc3_ppl *o, uint32_t tid);
 void sc3_ppl_coef(const struct sc3_ppl *o, uint32_t tid);
+#ifdef SC3_PP_SMALL
+void sc3_ppl_keep_take(float *ring, const __fp16 *keep, uint32_t n); /* the history when n tokens of the draft stay */
+void sc3_ppl_ba_few(const struct sc3_ppl *o, uint32_t tid); /* up to SC3_PPG_FEW tokens: beta and alpha before their functions, without the matrix unit; a share of TILES */
+#endif
+#ifdef SC3_PXF
+void sc3_ppl_conv_few(const struct sc3_pxf *f, uint32_t j, uint32_t tid); /* head j of the input matrix's results for all tokens; its history */
+void sc3_ppl_conv_ahead(const struct sc3_pxf *f, uint32_t k);             /* asks for the inputs (k = 0), then for the weights or the history of eight heads; k of SC3_PPL_AHEAD */
+void sc3_ppl_ba_side(const struct sc3_pxf *f, uint32_t k, uint32_t tid);  /* part k of 2 M of beta and alpha, the matrix in VTCM */
+#define SC3_PPL_AHEAD 17u
+#endif
 void sc3_ppl_flush(void); /* writes the whole data cache back and empties it */
 /* 2,048 numbers, half <-> single precision */
 void sc3_pp_to_hf(__fp16 *y, const float *x);

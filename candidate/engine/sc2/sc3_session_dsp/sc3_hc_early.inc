@@ -21,7 +21,7 @@ static int sc3_hc_early_meet(struct sc3_ctx *c, uint32_t part, int rc) {
     while (atomic_load_explicit(&c->qk_ready, memory_order_acquire) < SC3_HC_NT * part)
         /* leave at once on an error: a thread that saw it one meeting point earlier does not come to this one */
         if (atomic_load_explicit(&c->qk_err, memory_order_relaxed)) break;
-        else if (HAP_perf_get_qtimer_count() - t0 > 384000000ull) return -38;
+        else if (SC3_YIELD(), HAP_perf_get_qtimer_count() - t0 > 384000000ull) return -38;
     return atomic_load_explicit(&c->qk_err, memory_order_relaxed);
 }
 static int sc3_hc_early_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) {

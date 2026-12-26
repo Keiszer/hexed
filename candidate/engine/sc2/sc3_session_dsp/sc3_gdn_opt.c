@@ -305,6 +305,12 @@ static inline HVX_Vector tree16(const HVX_Vector *s) {
 }
 static inline struct vec4 vec4_of(const float *p) { const struct vec4 v = { ld(p), ld(p + 32), ld(p + 64), ld(p + 96) }; return v; }
 void sc3_gdn_lazy_init(struct sc3_gdn_lazy *z, uint32_t layer) { memset(z, 0, sizeof *z); for (uint32_t h = 0; h < 32u; h++) z->d[h] = 1.0f; z->cap = 1u + layer % SC3_GDN_LAZY_T; }
+#ifdef SC3_PP_SMALL
+void sc3_gdn_lazy_take(struct sc3_gdn_lazy *z, uint32_t n) {
+    for (uint32_t h = 0; h < 32u; h++) { float p = 1.0f; for (uint32_t j = n; j-- > 0u;) { z->c[h][j] = p; p *= z->dec[h][j]; } z->d[h] = p; }
+    z->n = n;
+}
+#endif
 void sc3_gdn_lazy_ahead(const struct sc3_gdn_lazy *z, uint32_t tid, uint32_t nth) {
     const uint32_t n = 32u / nth, h = tid * n; if (!z->n) return;
     l2f(z->del[0] + h * 128u, 16384u, n * 512u, z->n); l2f(z->k[0] + (h & 15u) * 128u, 8192u, n * 512u, z->n);

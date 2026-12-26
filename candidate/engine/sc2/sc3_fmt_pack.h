@@ -19,7 +19,7 @@ static const char *tname(uint32_t t) { return kp(t) >= 0 ? kern_pairs[kp(t)].nam
 static uint64_t strip_tile(int m) { if (m == 761) return 408; if (m == 762) return 472; if (m == 649) return 536; /* no longer in the table */ if (m >= 740) return pk_tile_bytes((uint32_t)m); for (size_t i = 0; i < sizeof kern_pairs/sizeof *kern_pairs; i++) { if (kern_pairs[i].fast == m) return 4ull*kern_pairs[i].fast_b; if (kern_pairs[i].compact == m) return 4ull*kern_pairs[i].compact_b; } return 0; } /* bytes per 32x32 */
 /* Kernels the session engine contains (sc3_quasar_kern.c, sc3_qk_tile_bytes; test/engine_kernels.py keeps this list equal to it).
  * plan, blob and check cover every kernel in the pairs table; pack writes weights for the engine, so it takes only these. */
-static const int engine_kernels[] = { 628, 646, 647, 649, 650, 684, 685, 687, 688, 700, 701, 702, 707, 719, 733, 740, 741, 742, 743, 744, 745, 746, 747, 748, 750, 751, 752, 753, 754, 755, 756, 757, 758, 761, 762 };
+static const int engine_kernels[] = { 628, 646, 647, 649, 650, 684, 685, 687, 688, 700, 701, 702, 707, 719, 733, 740, 741, 742, 743, 744, 745, 746, 747, 748, 750, 751, 752, 753, 754, 755, 756, 757, 758, 761, 762, 763, 764 };
 static int g_dsp = 81; /* version of the DSP the weights are for: sc3_fmt_dsp(), sc3_ql_dsp() */
 static int pick(int i, int compact) {
     const int m = compact ? kern_pairs[i].compact : kern_pairs[i].fast;
@@ -156,6 +156,9 @@ static float read_back(const place *p, const uint8_t *blob, uint64_t r, uint64_t
         if (m == 750) mag = 0.25f * ((const uint8_t *)(iq3xxs_grid + invx[l]))[cc%4]; else { l |= ((B[(24 + t/2)*128 + L] >> (4*(t&1) + 2*v)) & 3) << 8; mag = ((const uint8_t *)(iq3s_grid + invs[l]))[cc%4]; }
         return d * (float)(2*sc+1) * ((w[256+L] >> k) & 1 ? -mag : mag); }
     if (m == 747) { const uint64_t L = 4*j + cc/8; float g = ((const uint8_t *)(iq2xxs_grid + w[L]))[cc%8]; return d / 8.f * (float)(2*((S[SL[t&3]] >> (t>>2)*4) & 15) + 1) * ((w[128+L] >> (cc%8)) & 1 ? -g : g); }
+    if (m == 763 || m == 764) { static const uint8_t at[4] = {0,2,1,3}; const uint64_t L = 4*j + at[cc/8]; const int k = cc%8, n = 2*t + (cc >= 16); const uint8_t lo = w[L], sb = w[128+L]; const int p = __builtin_parity(sb & 127);
+        const uint32_t ix = m == 763 ? lo | (uint32_t)(sb >> 7) << 8 : lo | (uint32_t)(B[(16 + t/4)*128 + L] >> (2*(t&3)) & 3) << 8; const float g = m == 763 ? ((const uint8_t *)(iq2xs_grid + ix))[k] : ((const uint8_t *)(iq2s_grid + ix))[k];
+        const int neg = m == 763 && k == 7 ? p : sb >> k & 1; return d / 8.f * (float)(2*((S[n/8*128 + SL[n&3]] >> (n/4&1)*4) & 15) + 1) * (neg ? -g : g); }
     if (m == 757 || m == 758) { const int h = cc%16/4, p = cc%4, c = cc >= 16, full = (h&1) == c, n = 2*t + c; const uint64_t L = 4*j + h; const uint8_t me = w[128*c + L], mate = w[128*c + 4*j + (h^1)];
         const int odd = ((full ? me : mate) >> 6) & 1, lab = me & 63; int r = -1, y = 0; for (int i = 0; i < 81; i++) if (((i/27 + i/9%3 + i/3%3 + i%3) & 1) == odd && ++r == lab) { y = i / (int[]){27,9,3,1}[p] % 3; break; }
         const int bit = 5*t + (p == 2 ? 4 : 2*c + p), neg = p == 3 ? me >> 7 : p == 2 && !full ? (me >> 6) & 1 : (B[(16 + bit/8)*128 + L] >> (bit%8)) & 1; const float g = (float[]){8,25,43}[y];

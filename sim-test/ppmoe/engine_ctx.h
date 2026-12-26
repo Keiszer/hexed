@@ -1,3 +1,6 @@
+#ifndef SC3_PP_KIND0
+#define SC3_PP_KIND0 48u
+#endif
 /* What the engine's code around the batched MoE block needs, for engine.sh. */
 #include <semaphore.h>
 #include <time.h>

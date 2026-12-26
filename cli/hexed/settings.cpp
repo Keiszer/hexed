@@ -25,6 +25,8 @@ const std::vector<Setting> & settings() {
     static const std::vector<Setting> all = {
         { "model", { "-m", "--gguf" }, Type::Path, nullptr, 0, 0, none, MODEL_COMMANDS, true, nullptr, "GGUF file to load" },
         { "table", {}, Type::Path, nullptr, 0, 0, none, MODEL_COMMANDS, true, nullptr, "engram table, only for models with engram layers and only if it is not found by itself" },
+        { "model-draft", { "-md", "--draft-model" }, Type::Path, nullptr, 0, 0, none, SERVE, true, nullptr, "drafter's file (.df2, with its .books beside it): a small second model guesses tokens, the model checks them; faster for most texts, the same probabilities" },
+        { "draft-max", { "--draft", "--draft-n" }, Type::Int, "5", 0, 7, none, SERVE, true, nullptr, "most tokens guessed at a time; 0: no drafting" },
         { "alias", { "-a" }, Type::Text, nullptr, 0, 0, none, SERVE, true, nullptr, "model name in the API; otherwise the file name without .gguf" },
         { "ctx-size", { "-c", "--context" }, Type::Int, "32768", 16, 1048576, none, SERVE | TUNE, true, nullptr, "tokens of context, prompt and answer together, rounded up to a multiple of 16; about 15 KB of memory each" },
         { "predict", { "-n", "--n-predict", "--gen-tokens" }, Type::Int, "8192", 1, 1048576, none, SERVE, true, nullptr, "most tokens of one answer; a request may ask for fewer" },
@@ -54,6 +56,8 @@ const std::vector<Setting> & settings() {
         { "no-sidebar", {}, Type::Flag, nullptr, 0, 0, none, HERE, false, nullptr, "Pi alone, without the tabs Monitor and Terminal beside it" },
         { "no-sandbox", {}, Type::Flag, nullptr, 0, 0, none, HERE, false, nullptr, "Pi sees all your files and the whole network" },
         { "power-mode", {}, Type::Name, "\"burst\"", 0, 0, power, SERVE | TUNE, true, "HOST_ENGINE_POWER_MODE", "clock and voltage of the DSP" },
+        { "load-power-mode", {}, Type::Name, nullptr, 0, 0, power, SERVE | TUNE, true, nullptr, "the same while the model loads, for example low_power_saver against heat; otherwise power-mode counts there, too" },
+        { "ram-headroom", {}, Type::Number, nullptr, 0, 64, none, SERVE | TUNE, true, nullptr, "GB of memory that stay free beside the model; idle memory of other programs goes to zram and swap for it. Given: at least that much, or no start; otherwise 1, or what the others can give up" },
         { "compact", {}, Type::Flag, "false", 0, 0, none, SERVE | TUNE, true, nullptr, "smaller kernels: less memory, slower" },
         { "sessions", {}, Type::Int, "0", 0, 10, none, SERVE | TUNE, true, nullptr, "DSP sessions, 0 or 2 to 10; 0: as few as fit. More sessions are slower" },
         { "threads", { "-t", "--load-threads" }, Type::Int, "0", 0, 64, none, SERVE | TUNE, true, nullptr, "threads that pack the weights while loading; 0: all" },
@@ -481,7 +485,6 @@ Config read_config(Command command, const std::vector<std::string> & args, bool 
             const auto x = ignored_flags().find(a);
             if (x != ignored_flags().end()) { c.notes.push_back(a + " has no meaning here and is ignored"); i += x->second; continue; }
             if (a == "-np" || a == "--parallel") { if (++i < args.size() && args[i] == "1") continue; throw Refusal(a + " can only be 1: one answer is written at a time"); }
-            if (a == "-md" || a == "--model-draft") throw Refusal("drafting is not part of this version");
             const size_t eq = a.find('=');
             if (eq != std::string::npos && find_flag(a.substr(0, eq))) throw Refusal("write \"" + a.substr(0, eq) + " VALUE\", without an equals sign");
             std::vector<std::string> known = { "--config" };

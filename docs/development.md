@@ -60,16 +60,24 @@ A model runs only if its layers, sizes, rope base and epsilon are ones the engin
 | | v81 (Snapdragon X2) | v79 | v73 |
 |---|---|---|---|
 | Models | Qwen4, Qwen3-1.7B | Qwen4, Qwen3-1.7B | Qwen3-1.7B, unfinished |
-| Threads that compute | 8 | 8; with fewer vector units it is refused | 4 (`SC3_HVX4`) |
-| Memory of one session | experts beyond 4 GB (extended memory) | everything below 4 GB, so Qwen4 35B IQ3_S takes 8 sessions instead of 2, 10 with longer contexts, and about 2 GB more | below 4 GB |
+| Threads that compute | 8 | as many as there are vector units, at least 5: 6 on the 8 Elite of an AYN Odin 3 Portal | 4 (`SC3_HVX4`) |
+| Memory of one session | experts beyond 4 GB (extended memory) | everything below 4 GB, so Qwen4 35B IQ3_S takes 7 or 8 sessions instead of 2 (`--plan`) | below 4 GB |
 | Floating point in HVX | IEEE | IEEE; one conversion is missing | qf32 and qf16 |
 | Kernels for IQ3_XXS and IQ3_S | 761, 762 | 761, 762 | 750, 751: the loops of the others need two shifts a packet |
 
+- **Six vector units.** The steps cut their work into eight fixed shares (64 rows of an expert, 256 hidden values, two heads). With `SC3_TWINS` (always with v79) the eight shares stay, but two of them can live on one thread and
+  change over wherever one waits for a thread or a transfer (`dsp/sc3_twin.h`, `sc3_twin.inc`). A new loop that waits for another thread needs `SC3_YIELD()`, or it hangs for ever when both shares sit on one thread. Same tokens as
+  with eight threads; on an X2 (IQ3_S, 60 tokens, 2 sessions) 27.9 tokens/s with six and 38.8 with eight. `QUASAR_THREADS=6` tries it with a v81 library built with `SC3_TWINS=1`.
+- **Memory.** Weights cannot go to swap, other programs can. If less is available than the model needs and 1 GB beside it (`--ram-headroom`), `he_room.h` has idle memory of other programs moved to zram and swap, first through the user's
+  control groups (`memory.reclaim`), else with a helper that takes DMA memory piece by piece and gives it back. The need of `he_plan.h` was compared on an X2 (IQ3_S, 7 sessions): 17.3 GB calculated without what is kept to spare, 16.8 to 17.5 used.
+- **Tests with the package's build** need its `lib` folder: without it the program takes the system's `libcdsprpc`, and with Fedora's 1.0.9 the first request of a model below 4 GB hangs (2026-12-26).
 - `dsp/sc3_chip_old.h` holds replacements for missing instructions; the build puts it in front of every source for v73 and v79. A function that the NPU does not have shows only when the library is loaded there: run `sim-test/chip/loads.sh LIBRARY V81-LIBRARY` after every build for another version.
 - `cli/dsp_chip.h` asks the driver for the NPU's version, vector units and fast memory before anything is loaded and takes the library of that version beside the program. `hexed-engine --npu` prints the answer. `HEXED_TEST_DSP="79:8:8"` stands in for it in tests. If the driver does not answer, v81 is taken.
 - `QUASAR_GEN_TEST_NEAR=1` runs a v81 library without extended memory. Same scores to the byte as with it, for the same number of sessions.
 - Measured on an X2 with Qwen4 35B IQ3_S, 1,205 prompt tokens and 60 generated: v81 in 2 sessions 35.6 tokens/s, v81 in 8 sessions below 4 GB 35.1, the v79 library in 8 sessions 35.1. An 8 Elite will differ.
 - Distance to llama.cpp (mean KL divergence, positions 4,096 to 4,495; Chinese with v79 only 285 of them): story v81 0.0223, v79 0.0214, llama.cpp's own rounding noise 0.0198; Python 0.0074, 0.0059, 0.0049; Chinese 0.0231, 0.0230, 0.0187.
+- Memory below v81 (`cli/quasar/he_plan.h`, bit 16 of `QUASAR_PARTS`, on by default; v81 is not affected): sessions are cut by bytes instead of by number of layers; all sessions use one work area, made before their processes part, so a prompt batch needs its room once and its residual is not copied between sessions; the memory needed is added up part by part instead of allowing 1.5 GB for everything that was not counted; at most 128 MB of the file are packed at a time. If memory is short, batches shrink to 512 tokens, then the smallest kernels are taken (not with `--save-state` or `--load-state`), then batches are dropped. **None of this has run on an NPU yet.** `quasar_gen --plan` shows the parts. Tests without an NPU: `cli/quasar/test/split-check.sh`; `cli/quasar/test/fake_quant.py` imitates the header of a file with another quantization for `--plan`.
+- The file's size does not tell what a low-bit model needs: per 256 weights IQ2_XXS takes 66 bytes in the file and 102 packed for the fast kernel, 70 for the smallest; IQ1_S 50 and 70. So an IQ1_S file needs about as much memory as an IQ2_XXS file with the smallest kernels.
 - The processor counts, too: `cli/build-llama.sh` builds the llama.cpp parts without SVE, which the 8 Elite lacks, and `PORTABLE=1 cli/hexed/dist.sh` refuses a package with such instructions.
 - Tests: `cli/test/dsp_chip_test.sh` (choice of library), `sim-test/chip/ops.sh v79` (every replaced instruction against the real one), `DSP=v79 sim-test/qk/run.sh` (weight formats), `sim-test/chip/stack.sh LIBRARY` (stack of 16 KB).
 
@@ -213,6 +221,8 @@ On the DSP (IQ3_S, `2026-12-23-a1-quasar-iq3s-load-dev` and `2026-12-23-a1-quasa
 
 `hexrun --power-mode LEVEL` (or the environment variable `HOST_ENGINE_POWER_MODE`; the option wins) sets how much clock and voltage the engine asks the DSP for, for every model alike. The levels are llama.cpp's `GGML_HEXAGON_POWER_MODE`: `burst` (default, everything at its highest and fixed), `high_performance`, `sustained_high_performance`, `balanced`, `low_balanced`, `high_power_saver`, `power_saver`, `low_power_saver`. Below `burst` the DSP may move its clock itself between the two corners of the level. One table for all: `sc3_power.h` (names) and `sc3_power_vote` (requests); the host passes the number in `sc3_header.power_mode`, 0 is `burst`.
 
+`--load-power-mode LEVEL` (Qwen4 models) is the level until every part of the model is loaded: it goes into the header, and `SC3_OP_POWER` then moves each session to `--power-mode`. Without the option there is one level for both and no such request.
+
 ## Input rounding
 
 Every K and IQ kernel the engine picks rounds its inputs to 8 bits with one scale per 32 numbers (`act_s32` in `sc3_quasar_kern.c`).
@@ -331,3 +341,21 @@ Qualcomm's tools are x86-64 programs. Run them through FEX (`/usr/bin/FEX TOOL .
 - `candidate/engine/sc2/fex-tool.sh TOOL ARGS...` keeps every step of a compiler call under FEX. The engine build uses it. By hand it is needed only with `-flto` and for links.
 - The first FEX call may start FEXServer, which keeps an output pipe open: `FEX tool | grep` and `$(FEX tool)` can hang after the tool has ended. Send the output to a file.
 - The simulator does not model waits for memory or slow single loads and stores in VTCM. Compare speeds on the DSP.
+
+## NPU connections without memory protection
+
+`npu_links.h` looks at the connections (`compute-cb`) the kernel hands out to NPU sessions, always the first free one. One without an IOMMU group stops the whole device as soon as a session gets it. So the engine counts the protected ones before it, takes off those that other programs hold (`nl_taken`; programs of other users are known by name only), and never uses more parts than are left; parts may then be larger (3.04 GB beside the work area instead of 2.85; 3.15 GB in all runs with the right tokens on v79). If that is not enough it does not start and says what helps. `hexed-engine --npu` shows the count. Known: `sm8750.dtsi` of Linux 7.2, connections 12 and 14, found on an AYN Odin 3 Portal: 1 to 4 belong to the FSR 4 upscaler (`vela-npu`), the model gets 5 to 8, the next would be 12. The driver lets nobody take a connection away (`suppress_bind_attrs`). Tests: `cli/test/npu_links_test.c`; `QUASAR_TEST_LINKS=N` (so many are left), `QUASAR_NEAR_MAX` (bytes a part), `QUASAR_UNSAFE_LINKS=1` (no check).
+
+## Drafting with DFlash2 (off by default)
+
+A small second model proposes a few tokens, the target checks them in one request, and only what passes is kept. Needs a library built with `SC3_PP_SMALL=1 SC3_DFLASH2=1`; without them nothing of this is compiled, and without `QUASAR_DFLASH` it does nothing.
+
+- **Parts.** `SC3_PP_SMALL`: batches of 2 to 8 tokens with kernels of their own (`sc3_pp_small.h` names the parts), drafts that can be taken back (`SC3_PP_DRAFT` in the mode of `SC3_OP_QWEN4_CHAIN_BATCH`), and the output layer for every token of a draft (`SC3_PP_SCORES`). `SC3_DFLASH2`: the drafter itself (`sc3_dflash2.*`, `SC3_OP_QWEN4_DRAFT` = 21), in the session with the output layer.
+- **Taking back.** There is no request for it: the position of the next request tells how many tokens of the last draft stay.
+- **Which tokens stay.** `cli/quasar/he_draft.h`: a token x drawn from the drafter's probabilities q stays with min(1, p(x) / q(x)); otherwise one is drawn from what p has more than q. The text keeps the target's probabilities. Whether to go on drafting is decided before a token is drawn, never from the token itself: anything else would change them.
+- **Weights.** `df2_short` and `df2_pack` make the drafter's file from its `.safetensors`.
+- **Use:** `--model-draft FILE.df2` (hexed: also in its config file) with the selector's two tables beside it as `FILE.books`, and `--draft-max N` (5; 0: off). In `quasar_gen` also `QUASAR_DFLASH=FILE.df2 QUASAR_DFLASH_BOOKS=FILE.safetensors`; `QUASAR_DFLASH_MOST` (5; 0 = single tokens chosen the same way), `_FIRST` (0.45) and `_LIMIT` (0.2): how likely the first and the further tokens have to be, `_TOPK` (20), `_LOG`.
+- **In hexed:** `Sampler::judge` keeps or replaces a drafted token, so every setting of a request counts. The drafter's own context belongs to the conversation in the engine: going back or changing over makes it anew from what this session has read (about 60 ms at most). `STATE_SYNC` with `SC3_SYNC_AT` tells how many tokens a state holds before it is saved. Tokens go out one by one, spread over a step (`hx_pace`). Without two DSP sessions, batches of 128 or enough memory it writes without drafting.
+- **Not yet:** one session or more than two, other targets than Quasar, NPUs before v81 (the waiting loops of the small batches have no `SC3_YIELD`), making the `.df2` and `.books` files from a download.
+- **Tests.** `sim-test/df2` (drafter; `judge.py`: the rule for keeping tokens), `sim-test/ppgdn/undo.sh`, `sim-test/ppfew`, `sim-test/moefew`; on the DSP `cli/quasar/test/serve_draft.py` (hexed's engine with a drafter: going back, two conversations, twelve turns, limits, cancelling, seeds). Speed, accuracy and stability were measured with scripts that are not published.
+- **Early wake-ups.** At most one until a request follows (`g_woken`): a second one reaches the DSP session as a request of 4 bytes and is refused with -1001.

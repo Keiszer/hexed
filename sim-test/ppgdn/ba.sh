@@ -1,0 +1,8 @@
+#!/bin/bash
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/hexed-env.sh"; need HEXAGON_SDK_ROOT
+# ppgdn/ba.sh: beta and alpha of 1 to 8 tokens without the matrix unit, in the simulator; then two planted faults, which must FAIL. No DSP.
+H=$(cd "$(dirname "$0")" && pwd); W=$(cd $H/../../candidate/engine && pwd); P=$W/sc2/sc3_session_dsp; S=${SIMDIR:?}; mkdir -p $S; cd $S; SDK=$HEXAGON_SDK_ROOT; B=$SDK/tools/HEXAGON_Tools/21.0.04/Tools/bin; Q=$(ls -d $SDK/rtos/qurt/computev81*/include/qurt | head -1); X=${X86-/usr/bin/FEX}
+F="-mcpu=v81 -mv81 -mhvx=v81 -mhmx -fno-zero-initialized-in-bss -G0 -fdata-sections -ffunction-sections -mllvm -enable-xqf-gen=true -O2 -w -DSC3_PP_SMALL=1 -DSC3_QWEN4_QUASAR=1 -DSC3_ALL_FORMATS=1 -I$P -I$W/sc2 -I$W/dsp -I$Q -I$Q/.. -I$SDK/incs -I$SDK/incs/stddef"
+$X $B/hexagon-clang $F -c $W/dsp/elem_hvx.c -o el.o && $X $B/hexagon-clang $F -c $H/ba_main.c -o m.o || exit 8
+for f in good odd row; do ( cp $P/sc3_pp_gdn_in.c $f.c; case $f in odd) sed -i 's/Q6_V_vand_VV(w\[k\], up)/Q6_V_vand_VV(w[k ^ 1u], up)/' $f.c;; row) sed -i 's/o->ba + rb \* 32u \* 2048u/o->ba + (rb ^ 1u) * 32u * 2048u/' $f.c;; esac; [ $f = good ] || ! cmp -s $f.c $P/sc3_pp_gdn_in.c || { echo "$f not planted"; exit; }
+  $X $B/hexagon-clang $F -c $f.c -o $f.o && $X $B/hexagon-clang -mcpu=v81 -mv81 -mhvx=v81 -mhmx -G0 -w -Wl,--no-threads -Wl,--gc-sections m.o $f.o el.o -lhexagon -lm -o $f.elf && timeout 60 $X $B/hexagon-sim --mv81 --simulated_returnval $f.elf > $f.log 2>&1; echo "$f: $(grep -E '^(PASS|FAIL)' $f.log | tail -1) $(grep -E '^(1|6|8) tokens' $f.log | tr '\n' ' ')" ) & done; wait

@@ -8,10 +8,52 @@
 #ifdef SC3_PP_INT
 #include "sc3_pp_int.h"
 #endif
+#ifdef SC3_PP_SMALL
+/* A few tokens times beta/alpha, directly in single precision, instead of turning that matrix into tiles, which took two threads 100 us. A unit is one token and 32 rows, for beta or
+ * for alpha; the seven vector threads share them. Rows of 2048 BF16, the upper halves of floats; x and the matrix come through the cache. */
+void sc3_ppl_ba_few(const struct sc3_ppl *o, uint32_t tid) {
+    const HVX_Vector up = Q6_V_vsplat_R((int32_t)0xFFFF0000); HVX_Vector *restrict f = (HVX_Vector *)(o->near + tid * SC3_PPG_NEAR_B), *s = f + 64; /* 8 KB: the token as floats, even and odd places apart; then the rows' sums */
+    _Static_assert(96u * 128u <= SC3_PPG_NEAR_B, "beta and alpha of a few tokens");
+    for (uint32_t u = tid; u < 2u * o->M; u += SC3_PPL_HVX) { const uint32_t t = u / 2u, rb = u & 1u; const HVX_Vector *w = (const HVX_Vector *)(o->ba + rb * 32u * 2048u), *h = (const HVX_Vector *)(o->x + (size_t)t * 2048u); __fp16 y[64] __attribute__((aligned(128)));
+        l2f(h, 4096u, 4096u, 1u); l2f(w, 4096u, 4096u, 32u);
+        for (uint32_t i = 0; i < 32u; i++) { const HVX_VectorPair p = Q6_Wsf_vcvt_Vhf(h[i]); f[2u * i] = Q6_V_lo_W(p); f[2u * i + 1u] = Q6_V_hi_W(p); }
+        for (uint32_t r = 0; r < 32u; r++) { const HVX_Vector *x = f; HVX_Vector a[8]; for (uint32_t k = 0; k < 8u; k++) a[k] = Q6_V_vzero();
+            for (uint32_t i = 0; i < 8u; i++, w += 4, x += 8) {
+                #pragma unroll
+                for (uint32_t k = 0; k < 4u; k++) { a[2u * k] = QADD(a[2u * k], Q6_Vqf32_vmpy_VsfVsf(x[2u * k], Q6_Vw_vasl_VwR(w[k], 16))); a[2u * k + 1u] = QADD(a[2u * k + 1u], Q6_Vqf32_vmpy_VsfVsf(x[2u * k + 1u], Q6_V_vand_VV(w[k], up))); } }
+            s[r] = SF(QADD(QADD(QADD(a[0], a[1]), QADD(a[2], a[3])), QADD(QADD(a[4], a[5]), QADD(a[6], a[7])))); }
+        const HVX_Vector z = sums(s, 32u); *(HVX_Vector *)y = pack(z, z); memcpy(o->bav + (size_t)t * 64u + rb * 32u, y, 64u); }
+}
+#ifdef SC3_PXF
+/* cached room for thread tid; the last one has none and takes VTCM */
+static HVX_Vector *few_near(const struct sc3_pxf *f, uint32_t tid) { const struct sc3_ppl *o = (const struct sc3_ppl *)f->arg; _Static_assert(SC3_PPG_NEAR_B <= SC3_PXF_NEAR, "room of the last thread"); return (HVX_Vector *)(tid < SC3_PPL_HVX ? o->near + tid * SC3_PPG_NEAR_B : o->vtcm + f->o_near); }
+/* A unit of sc3_ppl_ba_few with the matrix in VTCM: the same sums in the same order, but four rows at once, which share the token's loads and do not wait for their last additions */
+void sc3_ppl_ba_side(const struct sc3_pxf *p, uint32_t k, uint32_t tid) {
+    const struct sc3_ppl *o = (const struct sc3_ppl *)p->arg; const HVX_Vector up = Q6_V_vsplat_R((int32_t)0xFFFF0000), *w = (const HVX_Vector *)(p->side_v + (k & 1u) * 131072u), *h = (const HVX_Vector *)(o->x + (size_t)(k / 2u) * 2048u); HVX_Vector *restrict f = few_near(p, tid), *restrict s = f + 64; __fp16 y[64] __attribute__((aligned(128)));
+#define ROWS _Pragma("unroll") for (uint32_t r = 0; r < 4u; r++)
+    for (uint32_t i = 0; i < 32u; i++) { const HVX_VectorPair q = Q6_Wsf_vcvt_Vhf(h[i]); f[2u * i] = Q6_V_lo_W(q); f[2u * i + 1u] = Q6_V_hi_W(q); }
+    for (uint32_t r0 = 0; r0 < 32u; r0 += 4u, w += 128) { HVX_Vector t[4][2];
+        #pragma unroll
+        for (uint32_t c = 0; c < 4u; c++) { const HVX_Vector *x = f + 2u * c, *v = w + c; HVX_Vector a[4], b[4]; ROWS a[r] = b[r] = Q6_V_vzero();
+            for (uint32_t i = 0; i < 8u; i++, x += 8, v += 4) ROWS { const HVX_Vector z = v[32u * r]; a[r] = QADD(a[r], Q6_Vqf32_vmpy_VsfVsf(x[0], Q6_Vw_vasl_VwR(z, 16))); b[r] = QADD(b[r], Q6_Vqf32_vmpy_VsfVsf(x[1], Q6_V_vand_VV(z, up))); }
+            ROWS a[r] = QADD(a[r], b[r]);
+            if (c & 1u) ROWS t[r][c / 2u] = QADD(t[r][c / 2u], a[r]); else ROWS t[r][c / 2u] = a[r]; }
+        ROWS s[r0 + r] = SF(QADD(t[r][0], t[r][1])); }
+#undef ROWS
+    const HVX_Vector z = sums(s, 32u); *(HVX_Vector *)y = pack(z, z); memcpy(o->bav + (size_t)(k / 2u) * 64u + (k & 1u) * 32u, y, 64u);
+}
+#endif
+#endif
 /* BF16 rows -> tiles of fp16: vector v of tile k of strip s holds columns 32 k + 2 v and + 1 of its 32 rows */
 int sc3_ppl_tiles(const struct sc3_ppl *o, uint32_t tid) {
     if (tid == 0u) { for (uint32_t h = 0; h < 32u; h++) if (!(o->a[h] < 0.0f)) return -56;
         gate_table(o->vtcm + SC3_PPL_CV_GATE); } /* for the convolution in IN */
+#ifdef SC3_PP_SMALL
+#ifdef SC3_PXF
+    if (o->few_in) return 0; /* beta and alpha come with the input matrix */
+#endif
+    if (o->M <= SC3_PPG_FEW && FEW_ON(SC3_FEW_BA)) { sc3_ppl_ba_few(o, tid); return 0; }
+#endif
 #ifdef SC3_PP_INT
     if (sc3_ppx_ints(o->in_mode, 2048u, 12288u)) { /* as bytes, two strips in turns, the inputs in the order that matrix takes; a thread a strip */
         if (tid > 1u) return 0;
@@ -100,13 +142,11 @@ static void norms(HVX_Vector *y, const HVX_Vector *st, HVX_Vector *q2, uint32_t 
 }
 /* Head j of a pass. Every thread has a run of tokens and finds the three before it in the same chunk, or at the start of a pass in the history the
  * pass before left (chunk c - nc is finished long before). A pass writes the other history than it reads, so no thread waits for another. */
-void sc3_ppl_conv_out(const struct sc3_ppx *m, uint32_t c, uint32_t tid) {
-    const struct sc3_ppl *o = (const struct sc3_ppl *)m->arg; const uint32_t p = c / m->nc, j = c % m->nc, n = le(m->P, m->M - p * m->P), pairs = (n + 1u) / 2u, r0 = 2u * (pairs * tid / SC3_PPL_HVX), r1 = le(2u * (pairs * (tid + 1u) / SC3_PPL_HVX), n);
-    if (r0 >= r1) return;
-    const uint8_t *src = m->vtcm + SC3_PPX_OUT + c % SC3_PPX_NO * SC3_PPX_OUT_B; __fp16 *hist = (__fp16 *)(o->vtcm + SC3_PPL_CV) + j * 128u; const HVX_Vector *gt = (const HVX_Vector *)(o->vtcm + SC3_PPL_CV_GATE);
-    HVX_Vector *restrict st = (HVX_Vector *)(o->near + tid * SC3_PPG_NEAR_B), *restrict q2 = st + 64, w[4][2], h[3][2]; uint32_t k = 0; /* h: the three tokens before */
+INL void conv_run(const struct sc3_ppl *o, const struct sc3_ppx *m, const uint32_t p, const uint32_t j, const uint32_t n, const uint32_t r0, const uint32_t r1, const uint8_t *src, const HVX_Vector *sw, __fp16 *hist, HVX_Vector *restrict st) { /* hist NULL: from the layer's history, and into it at the end */
+    const HVX_Vector *gt = (const HVX_Vector *)(o->vtcm + SC3_PPL_CV_GATE);
+    HVX_Vector *restrict q2 = st + 64, w[4][2], h[3][2]; uint32_t k = 0; /* h: the three tokens before */
 #ifdef SC3_PP_INT
-    const uint16_t *const kf = m->ints ? m->kf[SC3_PPX_KF(p)] : NULL; const HVX_Vector *sw = (const HVX_Vector *)(m->vtcm + SC3_PPX_SW(c)), s0 = kf ? two_strips(sw) : Q6_V_vzero(), s1 = kf ? two_strips(sw + 2) : Q6_V_vzero();
+    const uint16_t *const kf = m->ints ? m->kf[SC3_PPX_KF(p)] : NULL; const HVX_Vector s0 = kf ? two_strips(sw) : Q6_V_vzero(), s1 = kf ? two_strips(sw + 2) : Q6_V_vzero();
 #endif
     for (uint32_t i = 0; i < 4u; i++) { const HVX_Vector *a = (const HVX_Vector *)(o->conv + i * 8192u + j * 128u); w[i][0] = pack(a[0], a[1]); w[i][1] = pack(a[2], a[3]); }
     for (uint32_t i = 0; i < 3u; i++) {
@@ -118,9 +158,16 @@ void sc3_ppl_conv_out(const struct sc3_ppx *m, uint32_t c, uint32_t tid) {
     HVX_Vector *y = (HVX_Vector *)(m->y + (size_t)(p * m->P + r0) * m->ys + j * 128u); HVX_Vector *y0 = y; const HVX_Vector t2 = Q6_Vh_vsub_VhVh(Q6_V_vzero(), gt[2]); const int norm = j < 32u; /* q and k */
     HVX_Vector a0 = h[0][0], a1 = h[0][1], b0 = h[1][0], b1 = h[1][1], c0 = h[2][0], c1 = h[2][1]; /* 3, 2 and 1 tokens ago; two tokens a round, so that all stay in registers */
 #define PUT(d, s) do { (d)[0] = (s)[0]; (d)[1] = (s)[1]; } while (0)
+#ifdef SC3_PP_SMALL
+#define KEEP(i, a, b) do { if (o->keep) { HVX_Vector *k_ = (HVX_Vector *)(o->keep + (size_t)(i) * 8192u + j * 128u); k_[0] = (a); k_[1] = (b); } } while (0)
+#else
+#define KEEP(i, a, b) do { } while (0)
+#endif
+    if (!r0) { KEEP(0, a0, a1); KEEP(1, b0, b1); KEEP(2, c0, c1); }
     for (uint32_t r = r0; r < r1; r += 2u) {
         const HVX_Vector *t = pair_at(src, r); const HVX_VectorPair u = Q6_W_vdeal_VVR(t[16], t[0], -2), v = Q6_W_vdeal_VVR(t[48], t[32], -2); const HVX_Vector x0 = REAL(Q6_V_lo_W(u), s0, r), x1 = REAL(Q6_V_lo_W(v), s1, r), e0 = REAL(Q6_V_hi_W(u), s0, r + 1u), e1 = REAL(Q6_V_hi_W(v), s1, r + 1u);
         const HVX_Vector z[4] = { taps(a0, b0, c0, x0, w[0][0], w[1][0], w[2][0], w[3][0]), taps(a1, b1, c1, x1, w[0][1], w[1][1], w[2][1], w[3][1]), taps(b0, c0, x0, e0, w[0][0], w[1][0], w[2][0], w[3][0]), taps(b1, c1, x1, e1, w[0][1], w[1][1], w[2][1], w[3][1]) }; HVX_Vector s[4]; silu4(s, z, gt, t2); const int two = r + 1u < r1;
+        KEEP(3u + r, x0, x1); if (two) KEEP(4u + r, e0, e1);
         if (norm) { PUT(st + 2u * k, s); PUT(st + 2u * k + 2u, s + 2); q2[k / 2u] = two_sums(squares(s), two ? squares(s + 2) : Q6_V_vzero()); k += 1u + (uint32_t)two; } else PUT(y, s);
         y += 192;
         if (!two) { a0 = b0; a1 = b1; b0 = c0; b1 = c1; c0 = x0; c1 = x1; break; } /* e: no token */
@@ -129,10 +176,34 @@ void sc3_ppl_conv_out(const struct sc3_ppx *m, uint32_t c, uint32_t tid) {
         a0 = c0; a1 = c1; b0 = x0; b1 = x1; c0 = e0; c1 = e1; if (k == 32u) { norms(y0, st, q2, k, o->eps); y0 = y; k = 0u; }
     }
 #undef PUT
+#undef KEEP
     if (k) norms(y0, st, q2, k, o->eps);
     h[0][0] = a0; h[0][1] = a1; h[1][0] = b0; h[1][1] = b1; h[2][0] = c0; h[2][1] = c1;
+    if (!hist) { for (uint32_t i = 0; i < 3u; i++) for (uint32_t v = 0; v < 2u; v++) { const HVX_VectorPair q = wide(h[i][v]); HVX_Vector *d = (HVX_Vector *)(o->ring + i * 8192u + j * 128u) + 2u * v; d[0] = Q6_V_lo_W(q); d[1] = Q6_V_hi_W(q); } return; }
     if (r1 == n) for (uint32_t i = 0; i < 3u; i++) { HVX_Vector *d = (HVX_Vector *)(hist + ((~p & 1u) * 3u + i) * 8192u); d[0] = h[i][0]; d[1] = h[i][1]; }
 }
+void sc3_ppl_conv_out(const struct sc3_ppx *m, uint32_t c, uint32_t tid) {
+    const struct sc3_ppl *o = (const struct sc3_ppl *)m->arg; const uint32_t p = c / m->nc, j = c % m->nc, n = le(m->P, m->M - p * m->P), pairs = (n + 1u) / 2u, r0 = 2u * (pairs * tid / SC3_PPL_HVX), r1 = le(2u * (pairs * (tid + 1u) / SC3_PPL_HVX), n);
+    if (r0 >= r1) return;
+#ifdef SC3_PP_INT
+    const HVX_Vector *sw = (const HVX_Vector *)(m->vtcm + SC3_PPX_SW(c));
+#else
+    const HVX_Vector *sw = NULL;
+#endif
+    conv_run(o, m, p, j, n, r0, r1, m->vtcm + SC3_PPX_OUT + c % SC3_PPX_NO * SC3_PPX_OUT_B, sw, (__fp16 *)(o->vtcm + SC3_PPL_CV) + j * 128u, (HVX_Vector *)(o->near + tid * SC3_PPG_NEAR_B));
+}
+#ifdef SC3_PXF
+void sc3_ppl_conv_few(const struct sc3_pxf *f, uint32_t j, uint32_t tid) {
+    const struct sc3_ppl *o = (const struct sc3_ppl *)f->arg; const struct sc3_ppx *m = f->m; conv_run(o, m, 0u, j, m->M, 0u, m->M, m->vtcm + f->o_out + j * 4u * TILE, (const HVX_Vector *)(m->vtcm + f->o_scl) + 4u * j, NULL, few_near(f, tid));
+}
+void sc3_ppl_conv_ahead(const struct sc3_pxf *f, uint32_t k) { const struct sc3_ppl *o = (const struct sc3_ppl *)f->arg; if (!k) { l2f(o->x, 4096u, 4096u, o->M); return; } const uint32_t at = (k - 1u) / 2u * 1024u; if (!(k & 1u)) l2f(o->ring + at, 4096u, 32768u, 3u); else l2f(o->conv + at, 4096u, 32768u, 4u); }
+#endif
+#ifdef SC3_PP_SMALL
+void sc3_ppl_keep_take(float *ring, const __fp16 *keep, uint32_t n) {
+    const HVX_Vector *s = (const HVX_Vector *)(keep + (size_t)n * 8192u); HVX_Vector *d = (HVX_Vector *)ring; l2f(s, 4096u, 4096u, 12u);
+    for (uint32_t i = 0; i < 384u; i++) { const HVX_VectorPair q = wide(s[i]); d[2u * i] = Q6_V_lo_W(q); d[2u * i + 1u] = Q6_V_hi_W(q); }
+}
+#endif
 void sc3_ppl_conv_end(const struct sc3_ppl *o, uint32_t tid) {
     const HVX_Vector *s = (const HVX_Vector *)((const __fp16 *)(o->vtcm + SC3_PPL_CV) + o->last * 3u * 8192u); HVX_Vector *d = (HVX_Vector *)o->ring;
     for (uint32_t i = 384u * tid / SC3_PPL_HVX; i < 384u * (tid + 1u) / SC3_PPL_HVX; i++) { const HVX_VectorPair q = wide(s[i]); d[2u * i] = Q6_V_lo_W(q); d[2u * i + 1u] = Q6_V_hi_W(q); }

@@ -9,7 +9,7 @@ All figures are from one laptop, in December 2026. They are not a promise for an
 | Machine | Snapdragon X2 Elite laptop (18 CPU cores), 32 GB memory, Linux 7.4 release candidate |
 | DSP clock | 2,112 MHz; runs checked that it held |
 | Model | Quasar IQ3_S, 16.6 GB, with a BF16 engram table; 8-bit cache |
-| Drafting | none (no speculative decoding) |
+| Drafting | none; with a drafter: [drafting.md](drafting.md) |
 | Build | the default build for Quasar; the tables for reading are from a slightly earlier one |
 | Time | measured on the DSP; the whole program adds about 0.2 ms per token |
 

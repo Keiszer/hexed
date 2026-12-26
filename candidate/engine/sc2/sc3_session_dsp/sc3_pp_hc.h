@@ -48,14 +48,25 @@ struct sc3_pph {
     uint32_t ints, up_ord; int k0; uint16_t ka[32]; int8_t kq[32]; uint32_t kh[32];
     _Alignas(128) atomic_uint low; _Alignas(128) atomic_uint gates; _Alignas(128) atomic_uint nmid; _Alignas(128) atomic_uint nemit; /* passes multiplied by the first and the second matrix; passes and pairs taken for steps 2 and 3 */
     struct { _Alignas(128) atomic_uint in, mid; } pass[4]; _Alignas(128) atomic_uint out[32]; /* pairs in place; pass + 1 after step 2; pair + 1 after step 3 */
+#ifdef SC3_PP_SMALL /* sc3_pp_hc_few.inc */
+    const uint8_t *keep; uint32_t few; /* keep: set by the caller, sc3_pph_keep's block or NULL; few: this mix goes that way */
+    _Alignas(128) atomic_uint jobs; _Alignas(128) atomic_uint there; _Alignas(128) atomic_uint cols; _Alignas(128) atomic_uint filled; _Alignas(128) atomic_uint fmid; _Alignas(128) atomic_uint strips[64]; /* what the threads begin with; parts of keep in VTCM, a bit each; units of the first matrix turned, pairs filled in, SiLU done; units of the second matrix */
+    struct { _Alignas(128) uint32_t begun, job, held, cur, unit[2], in[2], fill, kept; } ft[SC3_PPH_HVX]; /* a thread's units on their way; in, fill, kept: how many of its transfers have to end first, 0: nothing (left) to do */
+#endif
 #endif
     atomic_int err; _Alignas(128) atomic_uint phase; _Alignas(128) atomic_uint here; _Alignas(128) atomic_uint next; _Alignas(128) atomic_uint hmx;
     struct { _Alignas(128) atomic_uint v; } full[SC3_PPH_ROUND / 32u];
     struct { _Alignas(128) uint32_t phase, there, q[SC3_PPH_SLOTS], in[SC3_PPH_SLOTS], out[SC3_PPH_SLOTS], placed[SC3_PPH_SLOTS], cur, held, end, pushed, popped; } th[SC3_PPH_HVX + 1u]; /* pairs in the slots, which transfer of the thread filled or stored each, and whether y came by DMA */
 };
+#ifdef SC3_PP_SMALL
+#define SC3_PP_SMALL_M 8u /* tokens of a small batch */
+#define SC3_PPH_KEEP_B 0x29B80u /* what sc3_pp_hc_few.inc keeps for a site */
+int sc3_pph_keep(struct sc3_pph *o, uint8_t *dst); /* fills them in with vtcm, down, up, up_mode, groups and gamma set: 0, or -77 (these mixes go the ordinary way). By one thread with HVX; overwrites VTCM */
+#endif
 /* Times with SC3_PP_PROF, all mixes of a request summed, ticks of 19.2 MHz: 0 the mixes, 1 how many, 2 writing the cache back before them. By phase (DOWN_W to UP) the seven vector threads'
  * work from 3, their waiting from 7, HMX's work from 11 and waiting from 15. Inside the vector threads' work: 19 and 20 waiting for residuals to load in DOWN and UP, 21 for a buffer to
- * be stored, 22 for the last ones, 23 fill_pair, 24 queueing stores, 25 emit_pair, 26 queueing loads. 27 tokens, 28 pairs whose y came by DMA */
+ * be stored, 22 for the last ones, 23 fill_pair, 24 queueing stores, 25 emit_pair, 26 queueing loads. 27 tokens, 28 pairs whose y came by DMA.
+ * Mixes that go the way of sc3_pp_hc_few.inc have only the first phase: 19 waiting for transfers there, 20 SiLU, 21 turning weights, the others as above */
 enum { SC3_PPH_D_ALL, SC3_PPH_D_COUNT, SC3_PPH_D_FLUSH, SC3_PPH_D_WORK, SC3_PPH_D_WAIT = 7, SC3_PPH_D_HMX = 11, SC3_PPH_D_LOAD = 19, SC3_PPH_D_FREE = 21, SC3_PPH_D_LAST, SC3_PPH_D_FILL, SC3_PPH_D_STORE, SC3_PPH_D_EMIT, SC3_PPH_D_QUEUE, SC3_PPH_D_M, SC3_PPH_D_PLACED, SC3_PPH_D_N };
 #ifdef SC3_PP_PROF
 static inline uint64_t sc3_pph_now(void) { uint64_t t; asm volatile("%0 = c31:30" : "=r"(t)); return t; }

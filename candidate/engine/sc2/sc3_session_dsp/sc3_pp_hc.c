@@ -38,7 +38,7 @@ static int store_pair(const struct sc3_pph *o, dma_ring *r, uint32_t base, uint3
 static int pop_one(dma_ring *r, uint32_t tid) { return gg_pop_timeout(r, 2000000ull) <= 0 ? -41 : 0; }
 #define DOWN_TILE 1152u
 /* tiles of 32 columns of signed bytes, 32 rows each, then a scale a row -> inputs as rows, outputs as columns */
-static void down_tiles(const struct sc3_pph *o, uint32_t tid) {
+INL void down_tiles(const struct sc3_pph *o, uint32_t tid) {
     if (tid == 0u) { *(HVX_Vector *)(o->vtcm + SC3_PPH_BIAS) = Q6_V_vsplat_R(0x3C00); *(HVX_Vector *)(o->vtcm + SC3_PPH_BIAS + 128u) = Q6_V_vzero(); gate_table(o->vtcm + SC3_PPH_TAB); }
     const uint32_t G = o->groups, g0 = 256u * tid / SC3_PPH_HVX, g1 = 256u * (tid + 1u) / SC3_PPH_HVX; const HVX_Vector *gam = (const HVX_Vector *)o->gamma;
     l2f(gam + g0, 128u, 128u, g1 - g0); for (uint32_t i = g0; i < g1; i++) ((HVX_Vector *)(o->vtcm + SC3_PPH_GAM))[i] = gam[i];
@@ -140,7 +140,13 @@ static inline uint32_t rounds(const struct sc3_pph *o) { return (o->M + SC3_PPH_
 #else
 #define INTS(o) 0u
 #endif
-static inline uint32_t last(const struct sc3_pph *o) { return INTS(o) ? 2u : o->x ? 4u * rounds(o) : 1u; }
+#ifdef SC3_PP_SMALL
+#define FEW(o) ((o)->few)
+static int few_ok(const struct sc3_pph *o); static int few_k0(const struct sc3_pph *o);
+#else
+#define FEW(o) 0u
+#endif
+static inline uint32_t last(const struct sc3_pph *o) { return FEW(o) ? 1u : INTS(o) ? 2u : o->x ? 4u * rounds(o) : 1u; }
 static inline uint32_t get(atomic_uint *a) { return atomic_load_explicit(a, memory_order_acquire); }
 static inline uint32_t take(struct sc3_pph *o) { return atomic_fetch_add_explicit(&o->next, 1u, memory_order_relaxed); }
 int sc3_pph_reset(struct sc3_pph *o) {
@@ -150,6 +156,10 @@ int sc3_pph_reset(struct sc3_pph *o) {
     o->ints = o->x && ints_ok(o) && INT_ON(2u); atomic_store(&o->low, 0u); atomic_store(&o->gates, 0u); atomic_store(&o->nmid, 0u); atomic_store(&o->nemit, 0u);
     for (uint32_t i = 0; i < 4u; i++) { atomic_store(&o->pass[i].in, 0u); atomic_store(&o->pass[i].mid, 0u); }
     for (uint32_t i = 0; i < 32u; i++) atomic_store(&o->out[i], 0u);
+#ifdef SC3_PP_SMALL
+    o->few = o->ints && o->keep && o->M <= SC3_PP_SMALL_M && few_ok(o) && FEW_ON(SC3_FEW_MIX2); if (o->few) o->k0 = few_k0(o);
+    atomic_store(&o->jobs, 0u); atomic_store(&o->there, 0u); atomic_store(&o->cols, 0u); atomic_store(&o->filled, 0u); atomic_store(&o->fmid, 0u); for (uint32_t i = 0; i < 64u; i++) atomic_store(&o->strips[i], 0u); memset(o->ft, 0, sizeof o->ft);
+#endif
 #endif
     atomic_store(&o->err, 0); atomic_store(&o->phase, 0u); atomic_store(&o->here, 0u); atomic_store(&o->next, 0u); atomic_store(&o->hmx, 0u);
     for (uint32_t i = 0; i < SC3_PPH_ROUND / 32u; i++) atomic_store(&o->full[i].v, 0u);
@@ -218,10 +228,17 @@ static int one_step(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t np) {
     *pushed += (uint32_t)rc; out[s] = *pushed; RELEASE(&o->pass[p % 4u].in); atomic_fetch_add_explicit(&o->pass[p % 4u].in, 1u, memory_order_release); *cur = (s + 1u) % ns; --*held; return 1;
 }
 #endif
+#ifdef SC3_PP_SMALL
+#include "sc3_pp_hc_few.inc"
+#endif
 /* one step of the thread's phase: 2 when it has nothing left there */
 static int step(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t phase) {
     if (!o->x) { if (tid == SC3_PPH_HVX) return 2; const uint32_t q = take(o); if (2u * q >= o->M) return 2; return add_pair(o, 2u * q, o->M); }
 #ifdef SC3_PP_INT
+#ifdef SC3_PP_SMALL
+    if (o->few) return tid == SC3_PPH_HVX ? few_unit(o) : few_step(o, r, tid);
+    if (o->ints && !phase && tid != SC3_PPH_HVX && small_ok(o)) return w_small(o, r, tid);
+#endif
     if (o->ints) { const uint32_t np = (o->M + 31u) / 32u; return phase ? tid == SC3_PPH_HVX ? unit_step(o, np) : one_step(o, r, tid, np) : tid == SC3_PPH_HVX ? 2 : w_step(o, take(o)); }
 #endif
     const uint32_t base = phase / 4u * SC3_PPH_ROUND, n = le(SC3_PPH_ROUND, o->M - base), mt = (n + 31u) / 32u;

@@ -60,10 +60,16 @@ int sc3_gdn_late_head(dma_ring *r, uint8_t *m, float *state, const float *q, con
 struct sc3_gdn_lazy {
     float del[SC3_GDN_LAZY_T][4096], k[SC3_GDN_LAZY_T][2048]; /* by token: delta of the 32 heads, k of the 16 */
     float c[32][SC3_GDN_LAZY_T], d[32];                       /* by head, each written by the thread that has the head */
+#ifdef SC3_PP_SMALL
+    float dec[32][SC3_GDN_LAZY_T];                            /* after a checked batch (sc3_ppg.next): every token's decay, so that c and d can be made for the accepted ones */
+#endif
     uint32_t n, cap, fold, pad[29];                           /* tokens in the list; fold at so many; fold with the present token: set between the phases */
 };
 _Static_assert(sizeof(struct sc3_gdn_lazy) % 128u == 0u, "lists of the state step");
 void sc3_gdn_lazy_init(struct sc3_gdn_lazy *z, uint32_t layer); /* layers fold at different tokens */
+#ifdef SC3_PP_SMALL
+void sc3_gdn_lazy_take(struct sc3_gdn_lazy *z, uint32_t n); /* the first n tokens of a checked batch are accepted: the list holds them, the others are gone */
+#endif
 void sc3_gdn_lazy_ahead(const struct sc3_gdn_lazy *z, uint32_t tid, uint32_t nth);
 /* One token of head h; M: its state in fast memory. Its update goes to the end of the list. */
 void sc3_gdn_lazy_step(const HVX_Vector *M, struct sc3_gdn_lazy *z, const float *q, const float *k, const float *v, float g, float beta, float *out, uint32_t h);

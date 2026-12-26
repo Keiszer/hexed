@@ -19,6 +19,9 @@ static inline uint32_t le(uint32_t a, uint32_t b) { return a < b ? a : b; }
 #include "sc3_pp_hvx.h"
 #include "sc3_pp_gate.h"
 #include "sc3_pp_hmx.h"
+#ifdef SC3_PXF
+#include "sc3_pp_small.h"
+#endif
 #define SYNC() asm volatile("syncht" ::: "memory")
 #define UNIT(o, u) ((o)->vtcm + SC3_PPA_UNIT + (size_t)((u) % SC3_PPA_RING) * SC3_PPA_UNIT_B)
 /* ---- shares ---- */
@@ -127,9 +130,26 @@ static void unit_out(const struct sc3_ppa *o, uint32_t u) {
     const HVX_Vector *t = (const HVX_Vector *)(UNIT(o, u) + SC3_PPA_O); const uint32_t t0 = u / 16u * 32u, h = u % 16u; const float *fac = (const float *)(o->vtcm + SC3_PPA_FAC) + (size_t)(u % SC3_PPA_RING) * 32u;
     for (uint32_t r = 0; r < 32u && t0 + r < o->M; r++) gated_row(t, r, (const HVX_Vector *)(o->qg + (size_t)(t0 + r) * 8192u + h * 512u + 256u), fac[r], (const HVX_Vector *)(o->vtcm + SC3_PPA_GATE), (HVX_Vector *)(o->gated + (size_t)(t0 + r) * 4096u + h * 256u));
 }
+#ifdef SC3_PXF
+#define FEW(o) ((o)->M <= SC3_PXF_M && FEW_ON(SC3_FEW_ATT))
+#endif
 static int matrix(struct sc3_ppa *o, uint32_t i, const __fp16 *x, uint32_t K, __fp16 *y, uint32_t R, uint32_t check) {
-    struct sc3_ppx *m = &o->mat; m->vtcm = o->vtcm; m->M = o->M; m->K = m->xs = K; m->R = m->ys = R; m->mode = o->mode[i]; m->check = check; m->w = o->w[i]; m->x = x; m->y = y; return sc3_ppx_reset(m, o->vtcm_size);
+    struct sc3_ppx *m = &o->mat; m->vtcm = o->vtcm; m->M = o->M; m->K = m->xs = K; m->R = m->ys = R; m->mode = o->mode[i]; m->check = check; m->w = o->w[i]; m->x = x; m->y = y;
+#ifdef SC3_PXF /* up to 8 tokens: every thread takes strips of its own (sc3_pp_mat_few.h), if the matrix's format allows it. Then the inputs come by DMA: from_memory */
+    const int rc = sc3_ppx_reset(m, o->vtcm_size); o->few_on = 0u; if (rc || !FEW(o)) return rc;
+    m->dma = 1u; o->few_on = !sc3_pxf_reset(&o->few, m, o->vtcm_size); m->dma = o->few_on; return 0;
+#else
+    return sc3_ppx_reset(m, o->vtcm_size);
+#endif
 }
+#endif
+#if defined SC3_PXF && !defined SC3_PPA_CTL
+#define MAT_POLL(o, r, tid) ((o)->few_on ? sc3_pxf_poll(&(o)->few, r, tid) : sc3_ppx_poll(&(o)->mat, r, tid))
+/* n bytes at p were written through the cache, and the next matrix loads them by DMA */
+static void from_memory(const struct sc3_ppa *o, const void *p, size_t n) { if (FEW(o)) qurt_mem_cache_clean((qurt_addr_t)(uintptr_t)p, (qurt_size_t)n, QURT_MEM_CACHE_FLUSH_INVALIDATE, QURT_MEM_DCACHE); }
+#else
+#define MAT_POLL(o, r, tid) sc3_ppx_poll(&(o)->mat, r, tid)
+#define from_memory(o, p, n) ((void)0)
 #endif
 /* ---- order ---- */
 static inline uint32_t get(struct sc3_ppa_at *a) { return atomic_load_explicit(&a->v, memory_order_acquire); }
@@ -140,7 +160,7 @@ static int prepare(struct sc3_ppa *o, uint32_t p) {
     case SC3_PPA_Q: return matrix(o, 0u, o->x, 2048u, o->qg, 8192u, 1u);
     case SC3_PPA_K: return matrix(o, 1u, o->x, 2048u, o->k, 512u, 0u);
     case SC3_PPA_V: return matrix(o, 2u, o->x, 2048u, o->v, 512u, 0u);
-    case SC3_PPA_OUT: return matrix(o, 3u, o->gated, 4096u, o->y, 2048u, 0u);
+    case SC3_PPA_OUT: return matrix(o, 3u, o->gated, 4096u, o->y, 2048u, 0u); /* then from_memory(o, o->gated) */
     default: return 0; }
 }
 int sc3_ppa_reset(struct sc3_ppa *o) {
@@ -158,6 +178,7 @@ int sc3_ppa_reset(struct sc3_ppa *o) {
     __fp16 *w = (__fp16 *)o->work; const size_t M = o->M; o->qg = w; w += M * 8192u; o->k = w; w += M * 512u; o->v = w; w += M * 512u; o->qn = w; w += M * 4096u; o->gated = w;
     o->blocks = (o->M + 31u) / 32u; o->units = o->blocks * SC3_PPA_HEADS;
     if (prepare(o, SC3_PPA_K) || prepare(o, SC3_PPA_V) || prepare(o, SC3_PPA_OUT) || prepare(o, SC3_PPA_Q)) return -77; /* refused before the cache changes; the first phase's last */
+    from_memory(o, o->x, M * 4096u); /* of Q, K and V */
     atomic_store(&o->err, 0); struct sc3_ppa_at *a[5] = { &o->phase, &o->here, &o->next, &o->scored, &o->summed }; for (uint32_t i = 0; i < 5u; i++) atomic_store(&a[i]->v, 0u);
     for (uint32_t i = 0; i < SC3_PPA_RING; i++) { atomic_store(&o->in[i].v, 0u); atomic_store(&o->soft[i].v, 0u); atomic_store(&o->out[i].v, 0u); }
     memset(o->th, 0, sizeof o->th); return 0;
@@ -188,7 +209,7 @@ static int step(struct sc3_ppa *o, dma_ring *r, uint32_t tid, uint32_t p) {
         return 1; }
     case SC3_PPA_TILES: { if (tid == SC3_PPA_HVX) return 2; const uint32_t nb = (o->pos + o->M + 31u) / 32u, b = take(o); if (b >= 2u * nb) return 2; if (!b) bias(o); tile_block(o, b / nb, b % nb); return 1; }
     case SC3_PPA_ATT: return attend(o, tid);
-    default: return sc3_ppx_poll(&o->mat, r, tid); }
+    default: return MAT_POLL(o, r, tid); }
 }
 int sc3_ppa_poll(struct sc3_ppa *o, dma_ring *r, uint32_t tid) {
 #ifdef SC3_QWEN4_QSA_BLOCKS
@@ -205,6 +226,7 @@ int sc3_ppa_poll(struct sc3_ppa *o, dma_ring *r, uint32_t tid) {
     *there = 1u; SYNC();
     if (atomic_fetch_add_explicit(&o->here.v, 1u, memory_order_acq_rel) == SC3_PPA_HVX) {
         if ((rc = prepare(o, now + 1u))) { sc3_ppa_fail(o, rc); return rc; }
+        if (now + 1u == SC3_PPA_OUT) from_memory(o, o->gated, (size_t)o->M * 8192u);
         atomic_store_explicit(&o->next.v, 0u, memory_order_relaxed); atomic_store_explicit(&o->here.v, 0u, memory_order_relaxed); atomic_store_explicit(&o->phase.v, now + 1u, memory_order_release);
     }
     return 1;
@@ -496,6 +518,7 @@ int sc3_ppa_poll_lists(struct sc3_ppa *o, dma_ring *r, uint32_t tid) {
     *there = 1u; SYNC();
     if (atomic_fetch_add_explicit(&o->here.v, 1u, memory_order_acq_rel) == SC3_PPA_HVX) {
         if ((rc = list_next(o))) { sc3_ppa_fail(o, rc); return rc; }
+        if (o->kind == SC3_PPA_OUT) from_memory(o, o->gated, (size_t)o->M * 8192u);
         atomic_store_explicit(&o->next.v, 0u, memory_order_relaxed); atomic_store_explicit(&o->here.v, 0u, memory_order_relaxed); atomic_store_explicit(&o->phase.v, now + 1u, memory_order_release);
     }
     return 1;

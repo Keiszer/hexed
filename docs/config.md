@@ -30,6 +30,8 @@ The first one that sets a value wins: flag, variable of your shell, `env` in the
 |---|---|---|---|---|
 | `-m, --model` | `model` |  |  | GGUF file to load |
 | `--table` | `table` |  |  | engram table, only for models with engram layers and only if it is not found by itself |
+| `-md, --model-draft` | `model-draft` |  |  | drafter's file (.df2, with its .books beside it): a small second model guesses tokens, the model checks them; faster for most texts, the same probabilities |
+| `--draft-max` | `draft-max` | `5` | 0 to 7 | most tokens guessed at a time; 0: no drafting |
 | `-a, --alias` | `alias` |  |  | model name in the API; otherwise the file name without .gguf |
 | `-c, --ctx-size` | `ctx-size` | `32768` | 16 to 1048576 | tokens of context, prompt and answer together, rounded up to a multiple of 16; about 15 KB of memory each |
 | `-n, --predict` | `predict` | `8192` | 1 to 1048576 | most tokens of one answer; a request may ask for fewer |
@@ -55,6 +57,8 @@ The first one that sets a value wins: flag, variable of your shell, `env` in the
 | `--no-sidebar` | not allowed |  |  | Pi alone, without the tabs Monitor and Terminal beside it (only here) |
 | `--no-sandbox` | not allowed |  |  | Pi sees all your files and the whole network (only here) |
 | `--power-mode` | `power-mode` | `"burst"` | burst, high_performance, sustained_high_performance, balanced, low_balanced, high_power_saver, power_saver, low_power_saver | clock and voltage of the DSP; also the variable `HOST_ENGINE_POWER_MODE` |
+| `--load-power-mode` | `load-power-mode` |  | burst, high_performance, sustained_high_performance, balanced, low_balanced, high_power_saver, power_saver, low_power_saver | the same while the model loads, for example low_power_saver against heat; otherwise power-mode counts there, too |
+| `--ram-headroom` | `ram-headroom` |  | 0 to 64 | GB of memory that stay free beside the model; idle memory of other programs goes to zram and swap for it. Given: at least that much, or no start; otherwise 1, or what the others can give up |
 | `--compact` | `compact` | `false` |  | smaller kernels: less memory, slower |
 | `--sessions` | `sessions` | `0` | 0 to 10 | DSP sessions, 0 or 2 to 10; 0: as few as fit. More sessions are slower |
 | `-t, --threads` | `threads` | `0` | 0 to 64 | threads that pack the weights while loading; 0: all |

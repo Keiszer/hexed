@@ -292,7 +292,7 @@ static int sc3_fat_all(struct sc3_ctx *c, uint32_t tid) {
 #endif
     while (rc == 0 && (rc = sc3_fat_step(c, tid)) != 1) { if (rc < 0) break; if (rc == 2) { rc = 0; idle = 0; t0 = 0; continue; }
         if ((rc = atomic_load_explicit(&c->qk_err, memory_order_relaxed)) != 0) break; /* another thread has given up */
-        SC3_FAT_IDLE((void)gg_dmpoll(); asm volatile("pause(#16)")); /* a transfer can pause until its thread looks */
+        SC3_FAT_IDLE((void)gg_dmpoll(); SC3_YIELD(); asm volatile("pause(#16)")); /* a transfer can pause until its thread looks */
         if ((++idle & 1023u) == 0u) { const uint64_t t = HAP_perf_get_qtimer_count(); if (!t0) t0 = t; else if (t - t0 > 384000000ull) rc = -38; } }
     sc3_fat_end(c, tid); return rc == 1 ? 0 : rc;
 }
@@ -429,7 +429,7 @@ static int sc3_fa_early_share(struct sc3_ctx *c, uint32_t kind, dma_ring *r, uin
         (void)atomic_fetch_add_explicit(&c->qk_ready, 1u, memory_order_acq_rel);
         const uint64_t t0 = HAP_perf_get_qtimer_count();
         while (atomic_load_explicit(&c->qk_ready, memory_order_acquire) < SC3_QK_NT * (p + 1u))
-            if (HAP_perf_get_qtimer_count() - t0 > 384000000ull) return -38;
+            if (SC3_YIELD(), HAP_perf_get_qtimer_count() - t0 > 384000000ull) return -38;
 #ifdef SC3_QK_PROF
         sc3_fae_pf[tid][p][2] += sc3_pf_cycles() - c1;
 #endif

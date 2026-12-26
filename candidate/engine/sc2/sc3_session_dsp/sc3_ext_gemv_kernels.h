@@ -54,10 +54,14 @@ typedef struct {
 } dma_descriptor_2d;
 #endif
 typedef struct { dma_addr_t dst; dma_addr_t src; } dma_data;
+#include "sc3_twin.h"
 typedef struct dma_ring_s dma_ring;
 struct dma_ring_s {
     dma_descriptor_2d *desc; dma_descriptor_2d *tail; dma_data *data;
     uint32_t push_idx, pop_idx, capacity, idx_mask;
+#ifdef SC3_TWINS
+    dma_descriptor_2d **at; /* the last descriptor of the thread: its own tail, or that of the share beside it */
+#endif
 #ifdef SC3_QK_PROF
     uint64_t pf_wait, pf_busy, pf_bytes; /* this thread: cycles waiting for transfers, cycles inside jobs, bytes queued */
     uint64_t pf_empty, pf_empty_at; /* cycles with nothing queued, seen when the next transfer is queued; since when */
@@ -93,12 +97,15 @@ static inline dma_ring *gg_ring_init(void *ptr, size_t capacity) {
     r->desc = (dma_descriptor_2d *)((uintptr_t)ptr + off_desc);
     r->data = (dma_data *)((uintptr_t)ptr + off_data);
     r->tail = &r->desc[capacity-1];
+#ifdef SC3_TWINS
+    r->at = &r->tail;
+#endif
     return r;
 }
 #if __HVX_ARCH__ < 75
 static inline bool gg_link(dma_ring *r, dma_descriptor_2d *d, dma_addr_t dst, dma_addr_t src) {
     SC3_PF_BYTES(r, d->desc_size ? d->row_size * d->nrows : d->dst_stride_1d); d->src=(uint32_t)src; d->dst=(uint32_t)dst; d->src_bypass=1; d->dst_bypass=1; r->data[r->push_idx].dst=dst; r->data[r->push_idx].src=src;
-    gg_dmlink(r->tail, d); r->tail=d; r->push_idx=(r->push_idx+1)&r->idx_mask; return true;
+    gg_dmlink(GG_TAIL(r), d); GG_TAIL(r)=d; r->push_idx=(r->push_idx+1)&r->idx_mask; return true;
 }
 static inline bool gg_push(dma_ring *r, dma_addr_t dst, dma_addr_t src, size_t size) {
     if (((r->push_idx+1) & r->idx_mask) == r->pop_idx || GG_DMA_TOO_FAR(dst, src) || size >= (1u<<24)) return false;
@@ -130,7 +137,7 @@ static inline bool gg_push(dma_ring *r, dma_addr_t dst, dma_addr_t src, size_t s
     desc->nrows_lo=1; desc->nrows_hi=0; desc->offset=0;
     SC3_PF_BYTES(r, size);
     r->data[r->push_idx].dst=dst; r->data[r->push_idx].src=src;
-    gg_dmlink(r->tail, desc); r->tail=desc;
+    gg_dmlink(GG_TAIL(r), desc); GG_TAIL(r)=desc;
     r->push_idx=(r->push_idx+1)&r->idx_mask;
     return true;
 }
@@ -153,7 +160,7 @@ static inline bool gg_push2d(dma_ring *r, dma_addr_t dst, dma_addr_t src, size_t
     desc->nrows_lo=(uint32_t)(nrows&0xff); desc->nrows_hi=(uint32_t)((nrows>>8)&0xff); desc->offset=0;
     SC3_PF_BYTES(r, row_size * nrows);
     r->data[r->push_idx].dst=dst; r->data[r->push_idx].src=src;
-    gg_dmlink(r->tail, desc); r->tail=desc;
+    gg_dmlink(GG_TAIL(r), desc); GG_TAIL(r)=desc;
     r->push_idx=(r->push_idx+1)&r->idx_mask;
     return true;
 }
@@ -168,7 +175,7 @@ static inline int gg_pop_timeout(dma_ring *r, uint64_t timeout_us) {
     const uint64_t pf0 = sc3_pf_cycles();
 #endif
     while (!desc->done) {
-        gg_dmpoll();
+        gg_dmpoll(); SC3_YIELD();
         if ((++rounds & 1023u) == 0u) { const uint64_t t=qurt_timer_get_ticks(); if (t0==0) t0=t; else if (QURT_TIMER_TIMETICK_TO_US(t-t0)>timeout_us) return -1; }
     }
 #ifdef SC3_QK_PROF

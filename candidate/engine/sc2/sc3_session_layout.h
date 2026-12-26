@@ -47,6 +47,7 @@
 #define SC3_MA_FLAG_HEAD 1024u /* bit10 output layer: head_desc and head_site (needs SC3_QWEN4_QUASAR) */
 #define SC3_MA_FLAG_PLE  2048u /* bit11 engram step: ple_off (needs SC3_QWEN4_PLE) */
 #define SC3_MA_FLAG_YIELD 4096u /* bit12 VTCM is held only while a request runs, so two sessions can alternate (SC3_SESSION_YIELD) */
+#define SC3_MA_FLAG_DF2 8192u /* bit13 memory for a drafter at the end of the session, SC3_DF2_AREA bytes (needs SC3_DFLASH2) */
 #define SC3_MA_FLAG_CHAIN 512u /* bit9 layer table for SC3_OP_QWEN4_CHAIN (needs SC3_QWEN4_CHAIN) */
 #define SC3_MA_MAX_S_ARENAS 4u  /* Q1-4: split-S FD bound (32K Q8 needs 2) */
 #define SC3_ARENA_KIND_W_NORMAL 0u
@@ -681,8 +682,18 @@ _Static_assert(sizeof(struct sc3_header) <= 131072u, "header must fit W reserve"
 #define SC3_OP_QWEN4_MOE_BATCH     17u /* SC3_PP_BATCH: token=MoE layer, pos=M (1..R), R=tokens the area after the session has room for (SC3_PP_*), flags=0 */
 #define SC3_OP_QWEN4_GDN_BATCH     18u /* SC3_PP_BATCH: the same for a GDN layer; its history and state are updated. After a refusal (aux 55, 56) they are unchanged */
 #define SC3_OP_QWEN4_CHAIN_BATCH   19u /* SC3_PP_BATCH: whole layers for mode=M tokens (even, 2..R) at pos, pos + 1, ...: token=first layer, flags=count, R=tokens the area has room for; residuals and engram rows at SC3_PP_RES_OFF and SC3_PP_ENG_OFF, residuals back in place. No output layer. Errors as in SC3_OP_QWEN4_CHAIN */
+/* with SC3_PP_SMALL a flag in mode: the batch is a draft, 2 to 8 tokens, also an odd number. The position of the next CHAIN or CHAIN_BATCH, inside or right behind it, tells how many are kept */
+#define SC3_PP_DRAFT               0x10000u
+#define SC3_PP_IS_DRAFT(req)       ((req)->mode >> 16 & 1u)
+/* and, in the session with the output layer, up to its last layer: the scores of all tokens of the draft, fp16[M][vocab] at rsp.logits_off. The area needs room for them (R of 112 and more) */
+#define SC3_PP_SCORES              0x20000u
+#define SC3_PP_HAS_SCORES(req)     ((req)->mode >> 17 & 1u)
+#define SC3_OP_QWEN4_DRAFT         21u /* SC3_DFLASH2: token = M + 256 n: the n tokens before pos become the drafter's context (their inner values are at SC3_DF2_TAP_OFF), then it proposes M - 1 tokens
+    * behind the known one at pos; M = 0: only context; n + M <= 16. flags = the weight area that holds the file of cli/quasar/df2_pack.c from its beginning. On GEMV_BAD: aux = code */
+#define SC3_OP_POWER               20u /* token = a level of sc3_power.h: the session asks the DSP for that one from now on, e.g. once the model is loaded. aux: a bit per request the DSP refused */
 #define SC3_OP_QWEN4_STATE_SYNC    12u /* lean-cache builds: full D-cache flush before the host touches state arenas. aux SC3_SYNC_SETTLED: postponed updates of the GDN states are written out, too */
 #define SC3_SYNC_SETTLED           0x534E5953u
+#define SC3_SYNC_AT                1u  /* token of a STATE_SYNC: pos says how many tokens the state holds, so that rejected ones of the last draft go before it is written out */
 #define SC3_FA_KV_ROW_BYTES        288u /* engine-blocked Q8_0 hd256: 256 int8 + 8 fp32 scales */
 #define SC3_FA_KV_BLOCK_TOKS       16u
 #define SC3_FA_KV_BLOCK_BYTES      (SC3_FA_KV_BLOCK_TOKS * SC3_FA_KV_ROW_BYTES)
@@ -740,6 +751,35 @@ static inline int sc3_pp_size_ok(uint64_t z, uint64_t base) {
     return 0;
 }
 
+#ifdef SC3_DFLASH2
+/* The drafter's memory (sc3_dflash2.h), the last bytes of a session with SC3_MA_FLAG_DF2, page-aligned: what it reads from the target, fp16[2048][5][2048], the row of position p
+ * at p % 2048 (sc3_dflash2_tap.inc writes it for every token the session reads); its keys and values; inputs and results of a drafting request. */
+#define SC3_DF2_TAP_ROW     20480ull
+#define SC3_DF2_TAP_BYTES   (2048ull * SC3_DF2_TAP_ROW)
+#define SC3_DF2_KV_BYTES    10485760ull
+#define SC3_DF2_IO_BYTES    45056ull
+#define SC3_DF2_AREA        (SC3_DF2_TAP_BYTES + SC3_DF2_KV_BYTES + SC3_DF2_IO_BYTES)
+#define SC3_DF2_TAP_OFF(h)  ((uint64_t)(h)->s_size - SC3_DF2_AREA)
+#define SC3_DF2_KV_OFF(h)   (SC3_DF2_TAP_OFF(h) + SC3_DF2_TAP_BYTES)
+#define SC3_DF2_IO_OFF(h)   (SC3_DF2_KV_OFF(h) + SC3_DF2_KV_BYTES)
+/* a drafting request's places from there on: the first page of the weight file; f32[2][2048], embeddings of the known token and of the mask (248,077); f32[n + M][2][64], cos and sin of
+ * position pos - n + i times (float)10^(-7 j / 64); results: u32[M][16] and f32[M][16], tokens and scores, falling; f32[M][256] of the selector. Row 0 of the results is not written */
+#define SC3_DF2_IO_EMB      4096u
+#define SC3_DF2_IO_CS       20480u
+#define SC3_DF2_IO_IDS      28672u
+#define SC3_DF2_IO_SCORE    29184u
+#define SC3_DF2_IO_GATE     29696u
+/* in a chain layer's flags (GDN layers only): the input of its attention step is the drafter's value k, 0 to 4 */
+#define SC3_CHAIN_F_TAP(k)  (((uint32_t)(k) + 1u) << 4)
+#define SC3_CHAIN_TAP(f)    ((f) >> 4 & 7u) /* 0 or k + 1 */
+#define SC3_CHAIN_REST(f)   ((f) & ~0x70u)
+#define SC3_S_END(c)        ((c)->s_size - (((c)->hdr->ma_flags & SC3_MA_FLAG_DF2) ? SC3_DF2_AREA : 0ull)) /* where the rest of the session ends */
+#define SC3_CHAIN_TAP_OK(f, m) (SC3_CHAIN_TAP(f) <= 5u && (!SC3_CHAIN_TAP(f) || ((m) & SC3_MA_FLAG_DF2)))
+#else
+#define SC3_S_END(c)        ((c)->s_size)
+#define SC3_CHAIN_REST(f)   (f)
+#define SC3_CHAIN_TAP_OK(f, m) 1
+#endif
 #define SC3_FLAG_TRANSPORT_ONLY 1u /* SUBMIT bit0; zero inference */
 #define SC3_FLAG_LIVE_EMB       4u /* SUBMIT bit2; host-staged embedding in stage_emb_off */
 

@@ -16,6 +16,11 @@ int main(void) {
 #ifdef SC3_PP_INT /* one pair of tokens down and up in one phase; mid: 32 tokens */
     gate_table(vt + H1_TAB); for (int i = 0; i < 256; i++) ((HVX_Vector *)(vt + H1_GAM))[i] = Q6_Vhf_vcvt_VsfVsf(((HVX_Vector *)gam)[i], ((HVX_Vector *)gam)[i]); o.k0 = 8; for (int i = 0; i < 16384; i++) ((float *)slot1(&o, 0, 0))[i] = (i % 97 - 48) * 0.01f; for (int i = 0; i < 8192; i++) ((__fp16 *)gap1(&o, 0, 0))[i % 4096] = (i % 89 - 44) * 0.01f; for (int i = 0; i < 256; i++) ((HVX_Vector *)(vt + H1_SU))[i] = ((HVX_Vector *)(vt + H1_SD))[i % 16] = Q6_Vh_vsplat_R(0x2000);
     TIME("fill1", rc |= fill_int(&o, 0, 0, 0)); TIME("mid1", mid_int(&o, 0)); TIME("emit1", emit_int(&o, 0));
+#ifdef SC3_PP_SMALL /* a few tokens, 6: units of the first (36 tiles) and the second matrix (32 tiles) as before and with kept factors, two lines of the sums for all tokens against a pair's 32 */
+    static uint8_t raw[4 * 9 * DOWN_TILE] A; for (int i = 0; i < sizeof raw; i++) raw[i] = i * 37 % 251 - 125; for (int k = 0; k < 36; k++) for (int j = 0; j < 32; j++) ((float *)(raw + k * DOWN_TILE + 1024))[j] = 1e-3f * (j + 3); for (int i = 0; i < 265; i++) ((HVX_Vector *)(vt + H1_INV))[i] = fl(126.5f * 128.0f / 0.035f); o.M = 6;
+    static struct small_group z; z.inv = fl(126.5f * 128.0f / 0.035f); z.sum = z.sq = Q6_V_vzero(); TIME("piece", small_piece(&o, 0, 0, raw, &z)); TIME("few-1", few_down(&o, 3, raw)); for (int k = 0; k < 4; k++) for (int j = 0; j < 256; j++) ((__fp16 *)(raw + k * 8704 + 8192))[j] = 0.001f * (j % 32 + 3);
+    TIME("four", up_four(&o, raw, 0)); TIME("few-2", few_strips(&o, 0, raw)); TIME("few-e", few_emit(&o, 5));
+#endif
 #endif
     printf("DONE %d\n", rc); return 0;
 }

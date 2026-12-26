@@ -82,4 +82,13 @@ C7 HVX_Vector c7_toint(HVX_Vector h) { const HVX_VectorPair p = c7_widen(h); ret
 #define Q6_Vsf_vabs_Vsf(a) Q6_V_vand_VV(a, Q6_V_vsplat_R(0x7FFFFFFF))
 #undef C7
 #endif /* before v79 */
+#ifdef SC3_CHIP_NPU /* the library itself, not the tests in the simulator */
+/* Two functions that the system of a Snapdragon 8 Elite's NPU does not have (AYN Odin 3 Portal, 2026-12-26). A loader there takes the address of a missing optional function for one outside the
+ * library and refuses it all: "RX VA 0xFFF00000 outside ELF segment". sim-test/chip/loads.sh compares with the list of what it has. */
+#include <qurt_sem.h>
+#include <HAP_compute_res.h>
+/* without the end of the wait: every wake-up of a sleeping thread signals its semaphore, the end of the pool, too */
+#define qurt_sem_down_timed(sem, us) ((void)(us), qurt_sem_down(sem), 0)
+#define HAP_compute_res_attr_init(attr) (compute_resource_attr_init ? compute_resource_attr_init(attr) : HAP_COMPUTE_RES_NOT_SUPPORTED)
+#endif
 #endif

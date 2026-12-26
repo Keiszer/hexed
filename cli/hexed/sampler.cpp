@@ -105,4 +105,19 @@ int64_t Sampler::pick(float * row, uint32_t n) {
     return list[i].id;
 }
 
+int64_t Sampler::judge(float * row, uint32_t n, const uint32_t * ids, const float * q, uint32_t nq, uint32_t x) {
+    const int64_t own = pick(row, n);
+    if (own < 0 || s.temp <= 0) return own;
+    const auto of = [&](uint32_t id) { for (uint32_t i = 0; i < nq; i++) if (ids[i] == id) return (double) q[i]; return 0.0; };
+    double p = 0, sum = 0;
+    for (const auto & c : list) if (c.id == x) p = c.p;
+    if (chance() * of(x) < p) return x;
+    // What pick would choose more often than the draft offered it.
+    for (auto & c : list) sum += c.p = std::max(0.0, c.p - of(c.id));
+    if (!(sum > 0)) return own;
+    double r = chance() * sum; size_t i = 0;
+    for (; i + 1 < list.size(); i++) if ((r -= list[i].p) < 0) break;
+    return list[i].id;
+}
+
 } // namespace hexed

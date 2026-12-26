@@ -434,3 +434,6 @@ int sc3_ppm_poll(struct sc3_ppm *o, dma_ring *r, uint32_t tid) {
     else if (rc < 0) sc3_ppm_fail(o, rc);
     return rc;
 }
+#if defined SC3_PP_SMALL && defined SC3_PP_INT
+#include "sc3_moe_unit.inc"
+#endif

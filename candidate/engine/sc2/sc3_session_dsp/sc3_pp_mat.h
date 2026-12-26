@@ -77,6 +77,7 @@ void sc3_ppx_long(struct sc3_ppx *o); /* after reset: passes of up to twice as m
 int sc3_ppx_poll(struct sc3_ppx *o, dma_ring *r, uint32_t tid);
 #endif
 void sc3_ppx_fail(struct sc3_ppx *o, int rc);
+#include "sc3_pp_mat_few.h"
 /* what the thread's next step does, for timing */
 enum { SC3_PPX_T_ACT, SC3_PPX_T_DEC, SC3_PPX_T_OUT, SC3_PPX_T_HMX, SC3_PPX_T_WAIT, SC3_PPX_T_N };
 uint32_t sc3_ppx_kind(const struct sc3_ppx *o, uint32_t tid);

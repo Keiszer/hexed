@@ -136,6 +136,9 @@ void fit_to_model(Config & c, const ModelFile & m, int family) {
         adapt("ubatch-size", 0, "Qwen3 reads prompts in its own groups of up to 64 tokens; larger batches are not available for it yet");
         adapt("sessions", 0, "Qwen3 always runs in one session");
         adapt("threads", 0, "the engine's part for Qwen3 loads in its own way");
+        if (c.has("model-draft")) { c.notes.push_back("model-draft is ignored: drafting works with Quasar only"); c.values.erase("model-draft"); }
+        if (c.has("load-power-mode")) { c.notes.push_back("load-power-mode is ignored: the engine's part for Qwen3 has no level of its own for loading yet"); c.values.erase("load-power-mode"); }
+        if (c.has("ram-headroom")) { c.notes.push_back("ram-headroom is ignored: the engine's part for Qwen3 does not make room yet"); c.values.erase("ram-headroom"); }
         if (c.has("ssd-awake")) adapt("ssd-awake", "off", "Qwen3 reads nothing from the SSD while it answers");
         if (c.has("table")) { c.notes.push_back("the table is ignored: this model has no engram layers"); c.values.erase("table"); }
     } else if (c.integer("ubatch-size") > ctx) adapt("ubatch-size", ctx / 2 * 2, "it cannot be larger than the context");

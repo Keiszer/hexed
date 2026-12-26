@@ -20,8 +20,13 @@ typedef struct { int in, out; } dma_ring;
 #define QURT_HVX_MODE_128B 0
 #define DIE(...) do { printf("FAIL " __VA_ARGS__); printf("\n"); fflush(stdout); _Exit(1); } while (0)
 struct sc3_p3_job { uint32_t job_kind; }; struct sc3_ctx; struct sc3_p3_worker { struct sc3_ctx *c; uint32_t idx; dma_ring *ring; };
+#include <malloc.h>
+#ifndef SC3_PP_KIND0
+#define SC3_PP_KIND0 48u
+#endif
+struct sc3_gdn_lazy { uint32_t n; }; static void sc3_gdn_lazy_init(struct sc3_gdn_lazy *z, uint32_t layer) { z->n = 0u; } /* nothing is ever postponed here */
 struct sc3_ctx { struct sc3_ppl ppl; uint64_t pp_ticks[8][SC3_PPM_T_N]; struct sc3_header *hdr; uint32_t pp_awake; uint8_t *s_base, *w_base, *arena_base[4], *vtcm_base; uint64_t s_size; uint32_t vtcm_size, vtcm_rctx, nth, pool_created, last_act_mode; dma_ring *ring; struct sc3_p3_job p3_job;
-    atomic_uint pool_done, pool_gen, pool_active, pool_abort, pool_exited, pool_hvx_locked, guard_refusals, bad_packets, gemv_calls, gemv_bad; atomic_int pool_bad; sem_t pool_go[7]; struct sc3_p3_worker pool_workers[7]; };
+    atomic_uint pool_done, pool_gen, pool_active, pool_abort, pool_exited, pool_hvx_locked, guard_refusals, bad_packets, gemv_calls, gemv_bad; atomic_int pool_bad; sem_t pool_go[7]; struct sc3_p3_worker pool_workers[7]; struct sc3_gdn_lazy *gdn_lazy, *gdn_lz; uint32_t gdn_lazy_none; };
 static struct sc3_ctx ctx;
 static uint64_t HAP_perf_get_qtimer_count(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return ((uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec) * 96 / 1000; } /* five times too fast */
 static int lock_rc; static int no_unit(void) { return lock_rc; } static atomic_int locks, asleep; static dma_ring R[8]; static uint64_t in_, out_;

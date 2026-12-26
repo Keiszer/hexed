@@ -28,13 +28,13 @@ INL HVX_Vector *gap1(const struct sc3_pph *o, uint32_t tid, uint32_t s) { return
 INL HVX_Vector *act1(const struct sc3_pph *o, uint32_t q) { return (HVX_Vector *)(o->vtcm + H1_ACT + (q / 16u & 1u) * H1_BUF) + q % 16u; }
 INL uint8_t *lo1(const struct sc3_pph *o, uint32_t p) { return o->vtcm + H1_LO + p % 3u * H1_LO_B; }
 /* the residuals of pair q and the block before; returns the transfers queued */
-static int load1(const struct sc3_pph *o, dma_ring *r, uint32_t q, uint32_t tid, uint32_t s) {
+INL int load1(const struct sc3_pph *o, dma_ring *r, uint32_t q, uint32_t tid, uint32_t s) {
     const uint32_t a = 2u * q; if (a >= o->M) return 0;
     const uint32_t m = le(2u, o->M - a); l2f(o->inj + (size_t)a * 32u, 128u, 128u, m);
     if (o->y && !gg_push2d(r, (dma_addr_t)(uintptr_t)gap1(o, tid, s), (dma_addr_t)(uintptr_t)(o->y + (size_t)a * 2048u), 1024u, 1024u, 2048u, 4u * m)) return -41;
     return gg_push2d(r, (dma_addr_t)(uintptr_t)slot1(o, tid, s), (dma_addr_t)(uintptr_t)(o->res + (size_t)a * 8192u), 4096u, 4096u, 4096u, m * 8u) ? 1 + (o->y != NULL) : -41;
 }
-static int store1(const struct sc3_pph *o, dma_ring *r, uint32_t q, uint32_t tid, uint32_t s) {
+INL int store1(const struct sc3_pph *o, dma_ring *r, uint32_t q, uint32_t tid, uint32_t s) {
     const uint32_t a = 2u * q; return a >= o->M ? 0 : gg_push2d(r, (dma_addr_t)(uintptr_t)(o->res + (size_t)a * 8192u), (dma_addr_t)(uintptr_t)slot1(o, tid, s), 4096u, 4096u, 4096u, le(2u, o->M - a) * 8u) ? 1 : -41;
 }
 /* Both matrices are stored as bytes with a scale for every 32 inputs of an output; here an output has one scale. The factors have 16 bits, since these conversions happen once for
@@ -66,8 +66,8 @@ static void down_bytes(const struct sc3_pph *o, uint32_t g) {
     *(HVX_Vector *)su = sum; int_bank_fit(o->vtcm + H1_BKD + g * 256u, (HVX_Vector *)(o->vtcm + H1_SD) + g, su, sq, sc);
 }
 /* strip i, 32 outputs, of the second matrix in layout 753: 8 tiles of 1 KB, four inputs a word, then 8 x 32 scales as halves, outputs 0 to 15 at the even places */
-static void up_strip(const struct sc3_pph *o, uint32_t i) {
-    const uint8_t *w = o->up + (size_t)i * 8704u; const HVX_Vector *a = (const HVX_Vector *)w, *hs = (const HVX_Vector *)(w + 8192u); const HVX_VectorPred half = Q6_Q_vsetq_R(64); HVX_Vector ds[8], top = Q6_V_vzero(), sum = top, sq = top; float sc[32] __attribute__((aligned(128))); int32_t su[32] __attribute__((aligned(128)));
+static void up_strip(const struct sc3_pph *o, const uint8_t *up, uint32_t i) {
+    const uint8_t *w = up + (size_t)i * 8704u; const HVX_Vector *a = (const HVX_Vector *)w, *hs = (const HVX_Vector *)(w + 8192u); const HVX_VectorPred half = Q6_Q_vsetq_R(64); HVX_Vector ds[8], top = Q6_V_vzero(), sum = top, sq = top; float sc[32] __attribute__((aligned(128))); int32_t su[32] __attribute__((aligned(128)));
     for (uint32_t t = 0; t < 8u; t++) { const HVX_VectorPair p = Q6_Wsf_vcvt_Vhf(t & 1u ? Q6_V_vror_VR(hs[t / 2u], 64) : hs[t / 2u]); ds[t] = Q6_V_vmux_QVV(half, Q6_V_lo_W(p), Q6_V_vror_VR(Q6_V_hi_W(p), 64)); top = Q6_Vsf_vfmax_VsfVsf(top, Q6_Vsf_vabs_Vsf(ds[t])); }
     const HVX_Vector inv = one_scale(top, sc); HVX_Vector *d = (HVX_Vector *)(o->vtcm + H1_WU + (size_t)(i / 2u) * 0x4000u + (i & 1u) * 1024u);
     for (uint32_t t = 0; t < 8u; t++, d += 16, a += 8) { const HVX_Vector f = ratio(ds[t], inv);
@@ -75,24 +75,71 @@ static void up_strip(const struct sc3_pph *o, uint32_t i) {
         for (uint32_t j = 0; j < 8u; j++) { const HVX_Vector v = rescale(a[j % 4u * 2u + j / 4u], f); d[j] = v; SUMS(v); } }
     *(HVX_Vector *)su = sum; int_bank_fit(o->vtcm + H1_BKU + i * 256u, (HVX_Vector *)(o->vtcm + H1_SU) + i, su, sq, sc);
 }
+static void up_four(const struct sc3_pph *o, const uint8_t *up, uint32_t s) { /* strips s to s + 3 of the matrix that begins at up */
+    float sc[32] __attribute__((aligned(128))); int32_t su[32] __attribute__((aligned(128))); 
+    for (uint32_t i = s; i < s + 4u; i++) { if (o->up_mode == 753u) { up_strip(o, up, i); continue; }
+        sc3_qk_bytes(o->up_mode, up, 256u, o->up_ord, i, i + 1u, o->vtcm + H1_WU, (float *)((uintptr_t)sc - i * 128u), (int32_t *)((uintptr_t)su - i * 128u)); int_bank(o->vtcm + H1_BKU + i * 256u, (HVX_Vector *)(o->vtcm + H1_SU) + i, su, sc, int_e(256u), 1.0f); }
+}
 static void up_bytes(const struct sc3_pph *o, uint32_t s) { /* four strips */
-    float sc[32] __attribute__((aligned(128))); int32_t su[32] __attribute__((aligned(128))); const uint32_t sb = 8u * sc3_qk_tile_bytes(o->up_mode), ahead = s + 32u; if (ahead < 256u) l2f(o->up + (size_t)ahead * sb, 512u, 512u, le(255u, 4u * sb / 512u)); /* eight units: the other threads take the next ones now */
-    for (uint32_t i = s; i < s + 4u; i++) { if (o->up_mode == 753u) { up_strip(o, i); continue; }
-        sc3_qk_bytes(o->up_mode, o->up, 256u, o->up_ord, i, i + 1u, o->vtcm + H1_WU, (float *)((uintptr_t)sc - i * 128u), (int32_t *)((uintptr_t)su - i * 128u)); int_bank(o->vtcm + H1_BKU + i * 256u, (HVX_Vector *)(o->vtcm + H1_SU) + i, su, sc, int_e(256u), 1.0f); }
+    const uint32_t sb = 8u * sc3_qk_tile_bytes(o->up_mode), ahead = s + 32u; if (ahead < 256u) l2f(o->up + (size_t)ahead * sb, 512u, 512u, le(255u, 4u * sb / 512u)); /* eight units: the other threads take the next ones now */
+    up_four(o, o->up, s);
+}
+INL void gamma_unit(struct sc3_pph *o) {
+    gate_table(o->vtcm + H1_TAB); const HVX_Vector *g = (const HVX_Vector *)o->gamma; HVX_Vector top = Q6_V_vzero(); for (uint32_t i = 0; i < 256u; i++) top = Q6_Vsf_vfmax_VsfVsf(top, Q6_Vsf_vabs_Vsf(g[i]));
+        for (int r = 64; r >= 4; r >>= 1) top = Q6_Vsf_vfmax_VsfVsf(top, Q6_V_vror_VR(top, r)); const int32_t b = Q6_R_vextract_VR(top, 0); float f; memcpy(&f, &b, 4);
+        int k = 15; while (k > -5 && (float)(1 << (k + 5)) / 32.0f * 22.63f * f > 185363.0f) k--; o->k0 = k; /* a normalized token is at most 22.63 max |gamma| long */
+        const HVX_Vector two_k = fl(k >= 0 ? (float)(1 << k) : 1.0f / (float)(1 << -k)); for (uint32_t i = 0; i < 256u; i++) { const HVX_Vector v = MUL(g[i], two_k); ((HVX_Vector *)(o->vtcm + H1_GAM))[i] = Q6_Vhf_vcvt_VsfVsf(v, v); } /* gamma times 2^k0, at most 8,192, as halves, twice a word: with it a normalized value needs no factor that could leave the range of halves */
 }
 static int w_step(struct sc3_pph *o, uint32_t u) { /* unit u of the first phase */
     if (u < 7u) { const uint32_t sb = 32u * sc3_qk_tile_bytes(o->up_mode); l2f(o->up + (size_t)u * sb, 512u, 512u, le(255u, sb / 512u)); } /* the first units of the second matrix, which nobody asks for ahead */
     if (u >= 9u + 64u + 1u) return 2;
     if (u < 9u) down_bytes(o, u);
     else if (u < 73u) up_bytes(o, (u - 9u) * 4u);
-    else { gate_table(o->vtcm + H1_TAB); const HVX_Vector *g = (const HVX_Vector *)o->gamma; HVX_Vector top = Q6_V_vzero(); for (uint32_t i = 0; i < 256u; i++) top = Q6_Vsf_vfmax_VsfVsf(top, Q6_Vsf_vabs_Vsf(g[i]));
-        for (int r = 64; r >= 4; r >>= 1) top = Q6_Vsf_vfmax_VsfVsf(top, Q6_V_vror_VR(top, r)); const int32_t b = Q6_R_vextract_VR(top, 0); float f; memcpy(&f, &b, 4);
-        int k = 15; while (k > -5 && (float)(1 << (k + 5)) / 32.0f * 22.63f * f > 185363.0f) k--; o->k0 = k; /* a normalized token is at most 22.63 max |gamma| long */
-        const HVX_Vector two_k = fl(k >= 0 ? (float)(1 << k) : 1.0f / (float)(1 << -k)); for (uint32_t i = 0; i < 256u; i++) { const HVX_Vector v = MUL(g[i], two_k); ((HVX_Vector *)(o->vtcm + H1_GAM))[i] = Q6_Vhf_vcvt_VsfVsf(v, v); } /* gamma times 2^k0, at most 8,192, as halves, twice a word: with it a normalized value needs no factor that could leave the range of halves */ }
+    else gamma_unit(o);
     return 1;
 }
+#ifdef SC3_PP_SMALL
+/* A small batch (up to SC3_PP_SMALL_M tokens, to check a draft): converting the weights is nearly all of the mix, and through the cache they come at about 20 GB/s. Here every thread
+ * loads its units by DMA into two buffers of its own, one being converted while the other fills. The buffers lie where a second pass of 32 tokens would be. The same bytes come out.
+ * A unit is a group of the first matrix, in 8 pieces of 32 tiles that lie nine tiles apart, or four strips of the second. The largest scales of a group are needed before its first
+ * tile: they still come through the cache. */
+#include "sc3_pp_small.h"
+#define SMALL_B 0xA000u
+INL uint8_t *small_buf(const struct sc3_pph *o, uint32_t tid, uint32_t b) { const uint32_t i = 2u * tid + b; return o->vtcm + (i < 12u ? H1_ACT + H1_BUF + i * SMALL_B : H1_GATE + H1_BUF + (i - 12u) * SMALL_B); }
+static int small_ok(const struct sc3_pph *o) { return FEW_ON(SC3_FEW_MIX) && o->M <= SC3_PP_SMALL_M && 32u * sc3_qk_tile_bytes(o->up_mode) <= SMALL_B; }
+struct small_group { HVX_Vector inv, sum, sq; float sc[32] __attribute__((aligned(128))); };
+static void small_top(const struct sc3_pph *o, uint32_t g, struct small_group *z) {
+    const uint32_t G = o->groups; const uint8_t *w = o->down + (size_t)g * DOWN_TILE; HVX_Vector top = Q6_V_vzero(); z->sum = z->sq = top;
+    for (uint32_t k = 0; k < 256u; k++) top = Q6_Vsf_vfmax_VsfVsf(top, Q6_Vsf_vabs_Vsf(((const HVX_Vector *)(w + (size_t)k * G * DOWN_TILE))[8]));
+    z->inv = one_scale(top, z->sc); }
+static void small_piece(const struct sc3_pph *o, uint32_t g, uint32_t piece, const uint8_t *raw, struct small_group *z) { /* as in down_bytes */
+    HVX_Vector sum = z->sum, sq = z->sq, *d = (HVX_Vector *)(o->vtcm + H1_WD + (size_t)(g / 2u) * 0x80000u + (g & 1u) * 1024u) + (size_t)piece * 32u * 16u;
+    for (uint32_t k = 0; k < 32u; k++, d += 16) { const HVX_Vector *a = (const HVX_Vector *)(raw + (size_t)k * DOWN_TILE), f = ratio(a[8], z->inv);
+        #pragma unroll
+        for (uint32_t j = 0; j < 8u; j++) { const HVX_Vector c = Q6_Vb_vshuff_Vb(Q6_Vb_vshuff_Vb(a[j])), v = g == 8u ? two_digits(c, f) : rescale(c, f); d[j] = v; SUMS(v); } }
+    z->sum = sum; z->sq = sq; }
+static void small_end(const struct sc3_pph *o, uint32_t g, struct small_group *z) {
+    int32_t su[32] __attribute__((aligned(128))); if (g == 8u) for (uint32_t i = 0; i < 4u; i++) z->sc[4u + i] = z->sc[i] / 128.0f;
+    *(HVX_Vector *)su = z->sum; int_bank_fit(o->vtcm + H1_BKD + g * 256u, (HVX_Vector *)(o->vtcm + H1_SD) + g, su, z->sq, z->sc); }
+static int w_small(struct sc3_pph *o, dma_ring *r, uint32_t tid) { /* all of the first phase that this thread gets */
+    const uint32_t G = o->groups, sb = 32u * sc3_qk_tile_bytes(o->up_mode); struct small_group z; uint32_t unit[2] = { 0u, 0u }, piece[2] = { 0u, 0u }, held = 0u, cur = 0u, u = 0u, pc = 8u, end = 0u; int rc;
+    for (;;) {
+        while (held < 2u && !end) { /* the next transfer: another piece of the group, or a new unit */
+            if (pc == 8u) { if ((u = atomic_fetch_add_explicit(&o->next, 1u, memory_order_relaxed)) >= 74u) { end = 1u; break; } if (u == 73u) { gamma_unit(o); continue; } if (u < 9u) { pc = 0u; l2f(o->down + (size_t)u * DOWN_TILE + 1024u, 128u, G * DOWN_TILE, 255u); } }
+            const uint32_t b = (cur + held) % 2u; uint8_t *v = small_buf(o, tid, b); unit[b] = u; piece[b] = pc;
+            if (u < 9u ? !gg_push2d(r, (dma_addr_t)(uintptr_t)v, (dma_addr_t)(uintptr_t)(o->down + ((size_t)pc * 32u * G + u) * DOWN_TILE), DOWN_TILE, G * DOWN_TILE, DOWN_TILE, 32u)
+                       : !gg_push2d(r, (dma_addr_t)(uintptr_t)v, (dma_addr_t)(uintptr_t)(o->up + (size_t)(u - 9u) * sb), sb / 8u, sb / 8u, sb / 8u, 8u)) return -41;
+            if (u < 9u) pc++; held++; }
+        if (!held) return 2;
+        const uint32_t n = unit[cur]; const uint8_t *v = small_buf(o, tid, cur);
+        if (n < 9u && piece[cur] == 0u) small_top(o, n, &z);
+        if ((rc = pop_one(r, tid))) return rc;
+        if (n >= 9u) up_four(o, v - (size_t)(n - 9u) * sb, (n - 9u) * 4u); else { small_piece(o, n, piece[cur], v, &z); if (piece[cur] == 7u) small_end(o, n, &z); }
+        cur ^= 1u; held--; }
+}
+#endif
 /* step 1: tokens 2 q and 2 q + 1 */
-static int fill_int(struct sc3_pph *o, uint32_t q, uint32_t tid, uint32_t slot_) {
+INL int fill_int(struct sc3_pph *o, uint32_t q, uint32_t tid, uint32_t slot_) {
     HVX_Vector *restrict t = act1(o, q), *restrict r0 = (HVX_Vector *)slot1(o, tid, slot_), *restrict r1 = r0 + 256; const uint32_t a = 2u * q, two = a + 1u < o->M; if (a >= o->M) return 1; if (!two) for (uint32_t j = 0; j < 256u; j++) r1[j] = Q6_V_vzero();
     float *w = o->inj + (size_t)a * 32u, c0[4], c1[4]; const HVX_Vector *y0 = o->y ? gap1(o, tid, slot_) : NULL, *y1 = two ? y0 + 64 : y0, *g = (const HVX_Vector *)(o->vtcm + H1_GAM);
     for (uint32_t s = 0; s < 4u; s++) { float ss[2]; uint32_t b[2]; add_squares(r0 + 64u * s, r1 + 64u * s, y0, y1, 1u, 24u, w[s], two ? w[32u + s] : 0.0f, ss); memcpy(b, ss, 8); if ((b[0] & 0x7F800000u) == 0x7F800000u || (b[1] & 0x7F800000u) == 0x7F800000u) return -55;

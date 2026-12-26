@@ -1,0 +1,66 @@
+#ifndef SC3_MOE_FEW_H
+#define SC3_MOE_FEW_H
+/* The MoE block for a few tokens, 1 to SC3_MOEF_M, to check a draft (SC3_PP_SMALL, default OFF; needs SC3_QWEN4_MOE_OPT, SC3_QWEN4_MOE_LEAN and SC3_TWO_TOK).
+ *
+ * The block for whole batches (sc3_pp_moe.h) turns every weight into a matrix tile first, which costs about as much as multiplying it with two tokens directly, and most experts
+ * have only one or two tokens here. So this one multiplies directly, with the kernels of single tokens: every matrix is loaded once, its tokens are served two at a time where the
+ * format has a two-token kernel. Each token gets the bits that sc3_moeo_run (SC3_QWEN4_MOE_LEAN) gives it for the same input, before its result is rounded to 16 bits.
+ *
+ * A piece is a thread's whole share of a matrix, 128 tiles; four are under way in each thread. The parts of the map are as large as the layer's formats need them, and parts that
+ * are not needed at the same time share their place: the inputs of gate and up with the shared expert's down, whose transfers begin when those are done, and the router's inputs and the
+ * shared gate and up with the hidden values and the results of down, which begin after the meeting point behind SC3_MOEO_GU.
+ *
+ * The shared expert has all tokens, so from SC3_MOEU_LEAST tokens on, if it is stored as 753, it goes through the matrix unit (bit SC3_FEW_EXPERTS2, needs SC3_PP_INT; sc3_moe_unit.inc), with the
+ * numbers of the prompt batches: 16-bit inputs, 8-bit weights. The tokens' results then are not the bits of single tokens. The steps stay the same; the vector threads turn the stored strips
+ * into bytes where they multiplied them before, and thread 7 multiplies all pairs at once when it finds them ready between two pieces of its own. To make up for that the others unpack its strips.
+ * Nobody waits for these products but at the end of a step: gate's and up's are read after the meeting point behind SC3_MOEO_GU, and the shared down comes behind the experts' first pieces
+ * instead of last. Its transfers therefore begin with SC3_MOEO_SWIGLU, in room that is free then. */
+#include "sc3_qwen4_moe_opt.h"
+#include "sc3_pp_small.h"
+#define SC3_MOEF_M    8u
+#if defined SC3_PP_INT
+#define SC3_MOEU 1
+#define SC3_MOEU_LEAST 3u
+#endif
+#define SC3_MOEF_NE   (SC3_MOEF_M * SC3_MOEP_TOPK)
+struct sc3_moef {
+    struct sc3_moeo sync;                 /* err, routed and the steps' meeting points */
+    atomic_uint next, chosen;             /* SwiGLU's work; tokens whose experts are picked */
+    atomic_uint pick;
+    /* set by the caller; pointers 128-aligned */
+    uint8_t *vtcm; uint32_t vtcm_size, M, n_exp, mode[7]; /* mode: SC3_MOEQ_* */
+    uint64_t router, sh[3], base[3], stride[3]; /* gate, up, down; stride: from one expert to the next */
+    const float *gate_vec; const __fp16 *x; __fp16 *y; /* [M][2048] */
+#ifdef SC3_PP_PROF
+    uint64_t pf[8][SC3_MOEO_NSTEP][3]; uint32_t ps[8];
+#endif
+    /* results */
+    uint32_t ids[SC3_MOEF_M][SC3_MOEP_TOPK]; float wgt[SC3_MOEF_M][SC3_MOEP_TOPK], g[SC3_MOEF_M];
+    /* state */
+    uint32_t ne, expert[SC3_MOEF_NE]; uint8_t users[SC3_MOEF_NE], user[SC3_MOEF_NE][SC3_MOEF_M]; /* the distinct experts in loading order; for each the results it gives: token * 8 + rank */
+    uint32_t nx, at_x[7], slot_b, sh_b, shd_b, act_x_b, act_h_b, o_sh, o_x, o_xf, o_lg, o_r, o_h, o_gu, o_dn, need;
+#ifdef SC3_MOEU
+    uint32_t unit; /* 1: the shared expert goes through the matrix unit, whose lock thread 7 then holds. Places: the inputs, x and hidden values; results, banks and scales of its products; pairs of strips of gate and up; stored strips and pairs of down */
+    uint32_t u_ax, u_ah, u_out, u_bank, u_scl, u_pair, u_raw, u_dpair; int u_kx[SC3_MOEF_M], u_kh[SC3_MOEF_M]; /* exponents of the tokens' factors */
+    struct { _Alignas(128) atomic_uint bytes, there, done; } us[2]; /* SC3_MOEO_GU and SC3_MOEO_DOWN: strips turned into bytes; 1: thread 7's stored strips have landed; 1: the products are made */
+    struct { _Alignas(128) uint32_t i, k, first, helped; } ut[8][2]; /* a thread in these steps: its next piece, its stored shares taken; 1: asked for the experts' first pieces, 1: took a strip of thread 7 */
+#endif
+};
+int sc3_moef_ok(struct sc3_moef *o);      /* 1 if the formats and the number of tokens fit; lays out the map */
+void sc3_moef_reset(struct sc3_moef *o);  /* before the threads start */
+int sc3_moef_run(struct sc3_moef *o, dma_ring *r, uint32_t tid); /* as sc3_moeo_run */
+/* For tests that run the threads one after another: */
+int sc3_moef_step(struct sc3_moef *o, dma_ring *r, uint32_t tid, uint32_t step); /* as sc3_moeo_step */
+int sc3_moef_choose(struct sc3_moef *o);  /* before SC3_MOEO_GU: picks the experts of tokens that nobody has taken yet */
+int sc3_moef_route(struct sc3_moef *o);   /* then the distinct experts */
+#ifdef SC3_MOEU
+#include <hexagon_types.h>
+/* With unit SC3_MOEO_GU and SC3_MOEO_DOWN are not for sc3_moef_step but go piece by piece: 1 something done, 0 waiting for another thread, 2 finished, negative: an error. */
+int sc3_moef_poll(struct sc3_moef *o, dma_ring *r, uint32_t tid, uint32_t step);
+/* sc3_moe_unit.inc */
+int sc3_moeu_x(struct sc3_moef *o, uint32_t t); int sc3_moeu_h(struct sc3_moef *o, uint32_t t, const float *hid); /* the inputs of token t; -55: not finite */
+void sc3_moeu_gu_strip(const struct sc3_moef *o, uint32_t t, uint32_t up, uint32_t h); void sc3_moeu_dn_strip(const struct sc3_moef *o, uint32_t t, uint32_t h); /* strip h of thread t's share */
+void sc3_moeu_gu_mul(const struct sc3_moef *o); void sc3_moeu_dn_mul(const struct sc3_moef *o);
+void sc3_moeu_gu(const struct sc3_moef *o, uint32_t t, uint32_t up, float *d); void sc3_moeu_dn(const struct sc3_moef *o, uint32_t t, uint32_t tid, HVX_Vector *d); /* results of token t: 512, or thread tid's 256 */
+#endif
+#endif

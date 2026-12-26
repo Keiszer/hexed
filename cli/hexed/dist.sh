@@ -19,7 +19,7 @@ bash cli/hexed/build-brew.sh "$WORK/hexed" "$LLAMA_SRC" "$LLAMA_STATIC"
 N=$(mktemp -d "$(dirname "$O")/.hexed-dist.XXXXXX"); trap 'rm -rf -- "${N:?}"' EXIT; mkdir "$N"/{lib,docs,licences,extras}; install -m 755 cli/hexed/extras/npu-power.sh "$N/extras/"; mkdir -m 700 "$N/configs" # hexed keeps its settings there
 install -m 755 "$WORK/hexed"/hexed{,-summon,-brew} "$WORK/engine/hexed-engine" "$N/"; strip --strip-debug "$N"/hexed{,-summon,-brew,-engine}; install -m 644 "${SO[@]}" "$N/"
 for f in "$RPC/libcdsprpc.so.1" "$G/libggml-cpu.so.1" "$G/libggml-base.so.1"; do install -m 644 "$(realpath "$f")" "$N/lib/$(basename "$f")"; strip --strip-debug "$N/lib/$(basename "$f")"; done
-install -m 644 docs/config.md docs/here.md "$N/docs/"; install -m 644 cli/hexed/dist-README.md "$N/README.md"; install -m 644 "$LICENSE_FILE" "$N/licences/hexed.txt"
+install -m 644 docs/config.md docs/here.md docs/drafting.md "$N/docs/"; install -m 644 cli/hexed/dist-README.md "$N/README.md"; install -m 644 "$LICENSE_FILE" "$N/licences/hexed.txt"
 install -m 644 cli/vendor/LICENSE.llama.cpp "$N/licences/llama.cpp.txt"; install -m 644 "$LLAMA_SRC/licenses/LICENSE-jsonhpp" "$N/licences/json.txt"
 install -m 644 "$FASTRPC_LICENSE" "$N/licences/fastrpc.txt"
 chmod 755 "$N" "$N"/{lib,docs,licences,extras}

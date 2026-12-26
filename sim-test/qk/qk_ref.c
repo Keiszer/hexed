@@ -8,7 +8,7 @@ static float gauss(void) { double a = 0; for (int i = 0; i < 12; i++) a += rnd()
 static const struct { int mode, type, bb, bs, o, o2; } T[] = { /* block bytes, block length, scale offsets */
     {646,23,136,256,0,0}, {649,21,110,256,0,0}, {740,11,110,256,108,108}, {748,18,98,256,0,0}, {750,18,98,256,0,0}, {751,21,110,256,0,0}, {761,18,98,256,0,0}, {762,21,110,256,0,0},
     {628,2,18,32,0,0}, {647,20,18,32,0,0}, {650,6,22,32,0,0}, {684,39,17,32,0,0}, {685,40,36,64,0,0}, {687,41,18,128,0,0}, {688,41,18,128,0,0}, {700,1,2,1,0,0}, {707,42,18,64,0,0}, {719,43,1,1,0,0},
-    {741,10,84,256,80,82}, {742,19,50,256,0,0}, {743,29,56,256,0,0}, {744,17,74,256,0,0}, {746,16,66,256,0,0}, {747,16,66,256,0,0}, {754,3,20,32,0,2}, {755,7,24,32,0,2}, {758,17,74,256,0,0},
+    {741,10,84,256,80,82}, {742,19,50,256,0,0}, {743,29,56,256,0,0}, {744,17,74,256,0,0}, {746,16,66,256,0,0}, {747,16,66,256,0,0}, {754,3,20,32,0,2}, {755,7,24,32,0,2}, {758,17,74,256,0,0}, {763,17,74,256,0,0}, {764,22,82,256,0,0},
     {752,13,176,256,0,2}, {753,8,34,32,0,0}, {756,14,210,256,208,208}, {733,12,144,256,0,2}, {745,22,82,256,0,0}, {757,22,82,256,0,0}, {701,30,2,1,0,0}, {702,0,4,1,0,0} };
 static void decode(int type, const void *q, float *y, int64_t n) {
     if (type != 30 && type != 0) { ggml_row((uint32_t)type, q, y, n); return; }
@@ -40,7 +40,7 @@ int main(int ac, char **av) {
         for (uint64_t r = 0; r < R; r++) { decode(T[e].type, q + r * K / T[e].bs * T[e].bb, y, (int64_t)K); fwrite(y, 4, K, g); } fclose(g); return 0; }
     float *x = malloc(K * 4), *w = malloc(K * 4); double *xq = malloc(K * 8);
     for (uint64_t i = 0; i < K; i++) { x[i] = gauss() * (float)(1 + (i / 256) % 3); if (rnd() % 97 == 0) x[i] *= 20; if (i / 256 == 1 && K > 512) x[i] = 0; if (i / 32 == 21) x[i] *= 1e-36f; }
-    const uint64_t g = (mode == 646 || mode == 649 || mode == 740 || mode == 748 || mode == 750 || mode == 751 || mode == 761 || mode == 762 || mode == 752 || mode == 756 || mode == 733 || mode == 753 || mode == 628 || mode == 647 || mode == 650 || mode == 684 || mode == 685 || mode == 754 || mode == 755 || (mode >= 741 && mode <= 747) || mode == 757 || mode == 758) ? 32 : 256;
+    const uint64_t g = (mode == 646 || mode == 649 || mode == 740 || mode == 748 || mode == 750 || mode == 751 || mode == 761 || mode == 762 || mode == 752 || mode == 756 || mode == 733 || mode == 753 || mode == 628 || mode == 647 || mode == 650 || mode == 684 || mode == 685 || mode == 754 || mode == 755 || (mode >= 741 && mode <= 747) || mode == 757 || mode == 758 || mode == 763 || mode == 764) ? 32 : 256;
     for (uint64_t i = 0; i < K; i += g) { float a = 0; for (uint64_t j = 0; j < g; j++) a = fmaxf(a, fabsf(x[i+j])); const int z = a < 1e-30f; const float is = z ? 0 : 127.0f / a, s = z ? 0 : a / 127.0f;
         for (uint64_t j = 0; j < g; j++) { float v = x[i+j] * is; int c = (int)(v + copysignf(0.5f, v)); c = c > 127 ? 127 : c < -127 ? -127 : c; if (f16) { xq[i+j] = z ? 0 : (double)sc3_fp16_to_f32(ggml_compute_fp32_to_fp16(x[i+j] * (1.0f / a))) * a; continue; } xq[i+j] = (mode == 701 || mode == 702) ? (double)x[i+j] : (double)c * s; } }
     FILE *f = fopen(av[1], "wb"); uint64_t h[16] = { (uint64_t)mode, R, K, p.bytes }; fwrite(h, 8, 16, f); fwrite(x, 4, K, f);

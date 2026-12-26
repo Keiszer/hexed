@@ -13,8 +13,8 @@ static inline bool chain_push2d(dma_ring *r, struct dma_chain *c, dma_addr_t dst
     *d = (dma_descriptor_2d){ .next = NULL, .dst_stride = (uint32_t)dst_stride, .desc_size = 1, .dst_bypass = 1, .src_bypass = 1, .src = (uint32_t)src, .dst = (uint32_t)dst, .desc_type = (sh | dh) ? 10 : 9, .src_upper = sh, .dst_upper = dh,
                               .row_size = (uint32_t)row_size, .nrows_lo = (uint32_t)(nrows & 0xFF), .nrows_hi = (uint32_t)(nrows >> 8 & 0xFF), .src_stride = (uint32_t)src_stride };
     r->data[r->push_idx].dst = dst; r->data[r->push_idx].src = src;
-    if (c->first) ((dma_descriptor_2d *)r->tail)->next = d; else { c->tail = r->tail; c->first = d; }
-    r->tail = d; r->push_idx = (r->push_idx + 1) & r->idx_mask; return true;
+    if (c->first) ((dma_descriptor_2d *)GG_TAIL(r))->next = d; else { c->tail = GG_TAIL(r); c->first = d; }
+    GG_TAIL(r) = d; r->push_idx = (r->push_idx + 1) & r->idx_mask; return true;
 }
 static inline void chain_go(struct dma_chain *c) { if (c->first) { gg_dmlink(c->tail, c->first); c->first = NULL; } }
 #endif

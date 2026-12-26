@@ -1,0 +1,15 @@
+#!/bin/bash
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/hexed-env.sh"; need HEXAGON_SDK_ROOT
+# ppgdn/undo.sh: a checked draft is partly rejected, then the text goes on: outputs and state against the exact ones, in the simulator (undo_main.c). No DSP.
+# CASES = "KEEP:ORDER:HEADS[:FAULT] ..." KEEP of 5 checked tokens are right (0 to 5). FAULT: past | store | decay | keep | same must FAIL.
+H=$(cd "$(dirname "$0")" && pwd); W=$(cd $H/../../candidate/engine && pwd); P=$W/sc2/sc3_session_dsp; S=${SIMDIR:?}; mkdir -p $S; cd $S; SDK=$HEXAGON_SDK_ROOT; B=$SDK/tools/HEXAGON_Tools/21.0.04/Tools/bin; Q=$(ls -d $SDK/rtos/qurt/computev81*/include/qurt | head -1); X=${X86-/usr/bin/FEX}; export H W P S B X QEMU_LD_PREFIX=$FEX_MNT
+export F="-mcpu=v81 -mv81 -mhvx=v81 -mhvx-length=128B -mhmx -fvectorize -fno-lto -G0 -fdata-sections -ffunction-sections -mllvm -enable-xqf-gen=true -O2 -w -DSC3_PPM_SOFT_HMX=1 -DSC3_PP_SMALL=1 -DSC3_QWEN4_QUASAR=1 -DSC3_ALL_FORMATS=1 -DSC3_QWEN4_GDN=1 -DSC3_QWEN4_GDN_OPT=1 -DSC3_QWEN4_GDN_OPT2=1 -DSC3_QWEN4_GDN_EARLY=1 -DSC3_QWEN4_GDN_LATE_Z=1 -DSC3_QWEN4_GDN_LAZY=1 -I$H -I$P -I$W/sc2 -I$W/dsp -I$Q -I$Q/.. -I$SDK/incs -I$SDK/incs/stddef"
+gcc -O2 -march=native -w -o ref $H/ref.c -lm && ./ref 8 5 u8.bin || exit 8
+for f in $W/dsp/elem_hvx.c:el $P/sc3_gdn.c:gd $W/dsp/gemv_kernels.c:gk; do $X $B/hexagon-clang $F -c ${f%:*} -o ${f#*:}.o < /dev/null & done; wait
+one() { IFS=: read -r k q e f <<< "$1"; n=u$k-o$q-h$e${f:+-$f}; cp $P/sc3_pp_gdn.c $n.c; cp $P/sc3_gdn_opt.c $n.opt.c; D=
+  case $f in "") ;; past) sed -i 's/^    if (o->past \&\& o->past->n) sc3_gdn_lazy_fold(.*$//' $n.c;; store) sed -i 's/if (o->past \&\& o->past->n \&\& !gg_push2d(/if (0 \&\& !gg_push2d(/' $n.c;; decay) sed -i 's/ p \*= z->dec\[h\]\[j\]; }/ }/' $n.opt.c;; keep) sed -i 's/if (h < 16u) { x = (HVX_Vector \*)(z->k\[t\]/if (h < 15u) { x = (HVX_Vector *)(z->k[t]/' $n.c;; same) D=1;; esac
+  [ -z "$f$D" ] || [ -n "$D" ] || ! { cmp -s $n.c $P/sc3_pp_gdn.c && cmp -s $n.opt.c $P/sc3_gdn_opt.c; } || { echo "$n fault not planted"; return; }
+  sed -i 's/gg_push2d(/sim_push2d(/g; s/gg_pop_timeout(/sim_pop(/; s/gg_dmpoll(/sim_dmpoll(/' $n.c
+  $X $B/hexagon-clang $F -include $H/sim_dma.h -c $n.c -o $n.k.o < /dev/null && $X $B/hexagon-clang $F -c $n.opt.c -o $n.opt.o < /dev/null && $X $B/hexagon-clang $F -DMM=8 -DKEEP=$k -DSAME=${D:-0} -DORDER=$q -DHEADS=$e -DJUNK=0xA5 "-DNAME=\"-$n\"" '-DCASE="u8.bin"' -c $H/undo_main.c -o $n.o < /dev/null && $X $B/hexagon-clang -mcpu=v81 -mv81 -mhvx=v81 -mhmx -G0 -w -Wl,--no-threads -Wl,--gc-sections $n.o $n.k.o $n.opt.o el.o gd.o gk.o -lhexagon -lm -o $n.elf < /dev/null || { echo "$n BUILD FAILED"; return; }
+  timeout ${LIMIT:-80} $X $B/hexagon-sim --mv81 --simulated_returnval $n.elf > $n.log 2>&1 < /dev/null; echo "$n $(grep -E '^FAIL' $n.log | head -2 | tr '\n' ' ')$(grep -q ^DONE $n.log && ./ref ./u8.bin u8.bin.out-$n $e || echo 'FAIL no verdict')"; rm -f $n.elf $n.o $n.k.o $n.opt.o; }
+export -f one; printf '%s\n' ${CASES:-1:0:32 2:3:9 3:1:20 5:0:9 0:5:9 3:0:20:past 3:0:20:store 3:0:20:decay 3:0:32:keep 3:0:32:same} | xargs -P ${JOBS:-4} -I{} bash -c 'one {}'

@@ -60,4 +60,5 @@ int main(void) {
 #define WORST_X 3e-3
 #endif
     if (!(wr < 1e-4 /* the weights of the injected block are halves: 2^-12 of each; the weights themselves are off by some 1e-3 */ && wi < WORST_I && wx < WORST_X)) { printf("FAIL accuracy\n"); fails++; }
+    { unsigned long long h = 1469598103934665603ull; for (size_t i = 0; i < (size_t)M * 4096u; i++) h = (h ^ ((const uint8_t *)x)[i]) * 1099511628211ull; for (size_t i = 0; i < (size_t)M * 32768u; i++) h = (h ^ ((const uint8_t *)o.res)[i]) * 1099511628211ull; for (size_t i = 0; i < (size_t)M * 128u; i++) h = (h ^ ((const uint8_t *)o.inj)[i]) * 1099511628211ull; printf("bytes %016llx\n", h); }
     printf("error against exact, worst token: residual %.1e scatter %.1e x %.1e; cycles of all threads: down tiles %llu, down %llu, mid %llu, up %llu, add %llu\n%s\n", wr, wi, wx, busy[0], busy[1], busy[2], busy[3], busy[4], fails ? "FAIL" : "PASS"); return fails != 0; }

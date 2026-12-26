@@ -5,6 +5,7 @@
 #     563 = 37.7 GB/s total).
 # Kernels 754-756, 757, 758, 688 and 669 come from kernel test programs that are not published; of these only 756 and 757 are also in the engine. Copy the others into the library before the engine uses them.
 # 761 and 762 exist only in the engine (sc3_iq3_loops.inc, made by sim-test/iq3/gen.py); kbench/ timed them and 748-751, 649 on the engine's own code.
+# 763 and 764 (sc3_quasar_kern.c, pk_dense) too: the bits of the file, for little memory; times scaled from 757 by the simulator (177 and 281 cycles a tile, 115).
 # status: use = loadable | fold = mixes the input into the weights, so it cannot be prepared at load | approx = rounded scales while an exact kernel exists
 #         coarse = rounds its inputs with one scale per 256 numbers although a finer kernel of the same size exists: less accurate, never picked
 #         new = built and simulator-checked, waiting for a recorded DSP time; never picked until then
@@ -50,6 +51,7 @@ IQ2_XS	17	711	138	74	421	use
 IQ2_XS	17	720	106	74	450	use
 IQ2_XS	17	744	106	74	334	use
 IQ2_XS	17	758	94	74	493	use
+IQ2_XS	17	763	74	74	~754	use
 IQ3_XXS	18	648	138	98	420	use
 IQ3_XXS	18	748	134	98	433	use
 IQ3_XXS	18	749	102	98	617	use
@@ -66,6 +68,7 @@ IQ2_S	22	718	138	82	420	use
 IQ2_S	22	721	106	82	450	use
 IQ2_S	22	745	106	82	333	use
 IQ2_S	22	757	94	82	489	use
+IQ2_S	22	764	82	82	~1198	use
 IQ4_XS	23	621	160	136	516	use
 IQ4_XS	23	640	144	136	460	approx
 IQ4_XS	23	646	138	136	438	use
