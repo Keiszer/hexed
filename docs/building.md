@@ -9,8 +9,8 @@ on an x86-64 PC yet.
 
 - Hexagon SDK 6.7.0.0 with Hexagon Tools 21.0.04, from Qualcomm, under Qualcomm's terms. It is not included. See [sdk.md](sdk.md).
 - On an ARM64 host: FEX (the SDK tools are x86-64) and its root file system mounted at `$XDG_RUNTIME_DIR/llama-x86root`.
-- llama.cpp b12977 three times: its source, an installed build with shared libraries (`include/`, `lib/`), and a static build folder
-  (`-DBUILD_SHARED_LIBS=OFF`), which `hexed quantize` is made from.
+- the source of llama.cpp b12977. `cli/build-llama.sh LLAMA_SRC OUT` makes the two builds of it that hexed needs: `LLAMA_BUILD=OUT/shared`,
+  `LLAMA_STATIC=OUT/static`.
 - `libcdsprpc` from fastrpc 1.0.10 (the build checks its hash).
 - gcc, g++, CMake, Python 3, bash.
 
@@ -35,6 +35,22 @@ WORK="$PWD/out/work" bash cli/hexed/dist.sh "$PWD/out/hexed" candidate/engine/sc
 Both commands were run from a fresh clone on the development laptop, with the outside parts already there; installing those from scratch
 has not been tried. **Do not pass the folder on**: it holds paths of your machine, and what
 Qualcomm's terms say about built files is not clear to us ([sdk.md](sdk.md)).
+
+## For other devices
+
+The folder can also run on another ARM64 Linux machine, if its NPU is a Hexagon v81 or v79 ([Snapdragon 8 Elite](snapdragon-8-elite.md), not tried there yet).
+A second library is added, and `PORTABLE=1` refuses anything that only this laptop's processor or system has:
+
+```sh
+KEEP_MNT=1 SC3_DSP=v79 SC3_UNIVERSAL=1 SC3_SESSION_BUILD_DIR="$PWD/candidate/engine/sc2/build-sc3-session-v79" \
+  bash candidate/engine/sc2/build_sc3_session.sh
+bash sim-test/chip/loads.sh candidate/engine/sc2/build-sc3-session-v79/libsc3session-v79.so \
+  candidate/engine/sc2/build-sc3-session-hexed/libsc3session-v81.so        # does the NPU have every function it asks for?
+
+PORTABLE=1 WORK="$PWD/out/work" bash cli/hexed/dist.sh "$PWD/out/hexed-portable" \
+  candidate/engine/sc2/build-sc3-session-hexed candidate/engine/sc2/build-sc3-session-v79
+tar --zstd -cf out/hexed-portable.tar.zst -C out hexed-portable
+```
 
 ## For work on the engine
 

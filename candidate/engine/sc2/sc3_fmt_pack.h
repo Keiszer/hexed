@@ -20,7 +20,11 @@ static uint64_t strip_tile(int m) { if (m == 761) return 408; if (m == 762) retu
 /* Kernels the session engine contains (sc3_quasar_kern.c, sc3_qk_tile_bytes; test/engine_kernels.py keeps this list equal to it).
  * plan, blob and check cover every kernel in the pairs table; pack writes weights for the engine, so it takes only these. */
 static const int engine_kernels[] = { 628, 646, 647, 649, 650, 684, 685, 687, 688, 700, 701, 702, 707, 719, 733, 740, 741, 742, 743, 744, 745, 746, 747, 748, 750, 751, 752, 753, 754, 755, 756, 757, 758, 761, 762 };
-static int pick(int i, int compact) { return compact ? kern_pairs[i].compact : kern_pairs[i].fast; }
+static int g_dsp = 81; /* version of the DSP the weights are for: sc3_fmt_dsp(), sc3_ql_dsp() */
+static int pick(int i, int compact) {
+    const int m = compact ? kern_pairs[i].compact : kern_pairs[i].fast;
+    return g_dsp >= 79 ? m : m == 761 ? 750 : m == 762 ? 751 : m; /* the loops of 761 and 762 need two shifts a packet */
+}
 static int engine_has(int m) { if (m < 500 || m == L_HC) return 1; for (size_t i = 0; i < sizeof engine_kernels/sizeof *engine_kernels; i++) if (engine_kernels[i] == m) return 1; return 0; }
 static place place_of(const sc3_tensor_t *t) {
     place p = { L_BAD, t->dims[0], t->ndims > 1 ? t->dims[1] : 1, t->ndims > 2 ? t->dims[2] : 1, 0, 0 };

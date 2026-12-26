@@ -25,6 +25,7 @@ static const uint32_t want_r[SC3_DK_NKIND] = { SC3_N_HEAD * SC3_HEAD_DIM, SC3_N_
 static const sc3_tensor_t *find(const char *n) { for (uint64_t i = 0; i < F.g.n_tensors; i++) if (!strcmp(F.g.tensors[i].name, n)) return F.g.tensors + i; return NULL; }
 static int no(const char *n, const char *why) { printf("SC3FMT_REFUSE %s: %s\n", n, why); fflush(stdout); return -1; }
 static uint32_t take(uint64_t n) { const uint64_t o = F.bytes; F.bytes = (F.bytes + n + 127u) & ~127ull; return (uint32_t)o; }
+void sc3_fmt_dsp(int version) { g_dsp = version; }
 int sc3_fmt_open(const char *gguf, int compact) {
     char e[400], n[96]; int nsc = 0; memset(&F, 0, sizeof F); g_compact = compact; F.bytes = HDR_BYTES;
     if (sc3_gset_open(&F.set, gguf, 1, e, sizeof e)) return no("model", e);

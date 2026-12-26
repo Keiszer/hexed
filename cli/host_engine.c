@@ -5,7 +5,6 @@ static void he_exit(int rc) __attribute__((noreturn));
 #define SC3_HOST_ENGINE 1
 #define main sc3_probe_main
 #define _exit he_exit
-#include "gguf_part.h"
 #include "sc3_session_main.c"
 #ifndef SC3_HOST_ENGINE_HOOKS
 #error "sc3_session_main.c lacks the text-interface hooks (lost in a merge?): the program would generate but show nothing"
@@ -18,6 +17,8 @@ static void he_exit(int rc) __attribute__((noreturn));
 #include <stdarg.h>
 #include "he_vocab.h"
 #include "he_pins.h"
+#include "gguf_part.h"
+#include "dsp_chip.h"
 #if !defined(SC3_ACTB_B) || !defined(SC3_P3_LIVE) || !defined(SC3_M5_PREFILL)
 #error "host_engine needs SC3_ACTB_B, SC3_P3_LIVE and SC3_M5_PREFILL"
 #endif
@@ -182,7 +183,11 @@ int main(int argc, char **argv) {
     if (!g_nids) return refuse("the prompt is empty");
     if (tokz) { for (uint32_t i = 0; i < g_nids; i++) printf("%s%u", i ? "," : "", g_ids[i]); puts(""); return fflush(stdout) ? 1 : 0; }
     if (g_nids >= SC3_SEQ_MAX) return refuse("the prompt is too long: %u tokens, and this engine holds %u including the answer", g_nids, (unsigned)SC3_SEQ_MAX);
-    char self[PATH_MAX], lib[PATH_MAX]; if (!so) { const ssize_t k = readlink("/proc/self/exe", self, sizeof self - 32); if (k < 0) return refuse("--engine is required here"); self[k] = 0; strcpy(strrchr(self, '/') + 1, "libsc3session-v81.so"); so = self; }
+    char self[PATH_MAX], lib[PATH_MAX], chip[400]; int dsp = 81; if (dsp_library(so, 0, self, &dsp, chip, sizeof chip)) return refuse("%s", chip);
+    so = self;
+#ifdef SC3_ALL_FORMATS
+    sc3_fmt_dsp(dsp);
+#endif
     if (!realpath(so, lib)) return refuse("--engine: cannot find %s", so);
     char pp[5][PATH_MAX]; he_file F[8] = {{gguf, HE_PIN_GGUF, "--gguf", "", 0}, {blobs, HE_PIN_BLOBS, "--blobs", "", 0}, {a1, HE_PIN_A1ACT, "--a1act", "", 0}};
     for (int i = 0; i < 5; i++) { if (snprintf(pp[i], PATH_MAX, "%s/%s", plan, he_plan_pins[i][0]) >= PATH_MAX) return refuse("--plan-dir: path too long"); F[3 + i] = (he_file){pp[i], he_plan_pins[i][1], "--plan-dir", "", 0}; }

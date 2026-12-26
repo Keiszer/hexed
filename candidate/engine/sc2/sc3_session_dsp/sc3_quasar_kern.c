@@ -82,7 +82,9 @@ uint32_t sc3_qk_tile_bytes(uint32_t mode) {
     case 743u: return 312u;  case 744u: return 424u;  case 746u: return 408u;
     case 747u: return 280u;  case 754u: return 640u;  case 755u: return 768u;
     case 758u: return 376u;
+#if __HVX_ARCH__ >= 79 /* their loops are scheduled by hand for two shifts a packet; before, the host takes 750 and 751 (sc3_fmt_pack.h) and these are refused */
     case 761u: return 408u;  case 762u: return 472u;
+#endif
 #endif
     case 646u: return 552u;  case 649u: return 536u;  case 740u: return 456u;
     case 748u: return 536u;  case 750u: return 408u;  case 751u: return 472u;
@@ -626,11 +628,15 @@ FT(628) FT(647) FT(650) FT(684) FT(685) FT(687) FT(688) FT(707) FT(754) FT(755)
 STRIPS(700, fk_float(700u, s, act, nb)) STRIPS(719, fk_float(719u, s, act, nb)) STRIPS(741, fk_two_bit(741u, s, act, nb)) STRIPS(742, fk_two_bit(742u, s, act, nb))
 STRIPS(743, fk_two_bit(743u, s, act, nb)) STRIPS(746, strip_pk(746u, s, act, nb)) STRIPS(747, strip_747(s, act, nb))
 #endif
+#if __HVX_ARCH__ >= 79
 #include "sc3_iq3_loops.inc"
+#endif
 void sc3_qk_strips(uint32_t mode, const uint8_t *s, const uint8_t *act, uint32_t K, uint32_t n, HVX_Vector *out) {
     const uint32_t nb = K / 256u;
+#if __HVX_ARCH__ >= 79
     if (mode == 761u) { strips_761(s, act, nb, n, out); return; }
     if (mode == 762u) { strips_762(s, act, nb, n, out); return; }
+#endif
     switch (canon(mode)) {
 #define C(M) case M##u: strips_##M(s, act, nb, n, out); break;
     C(733) C(745) C(757) C(646) C(649) C(740) C(748) C(750) C(751) C(752) C(753) C(756)

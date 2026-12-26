@@ -7,18 +7,21 @@ extern "C" {
 #include "../model_info.h"
 }
 #include <arpa/inet.h>
+#include <chrono>
 #include <climits>
 #include <csignal>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <poll.h>
+#include <spawn.h>
 #include <sys/file.h>
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace hexed {
@@ -171,6 +174,15 @@ static std::string read_text(const std::string & path, size_t most) {
     close(fd); if (s.empty() || s.find('\0') != std::string::npos) throw Refusal("the file " + printable(path) + " is empty or not a text"); return s;
 }
 
+static std::string engine_library(const std::string & engine, const std::vector<std::string> & have) {
+    int p[2]; if (pipe2(p, O_CLOEXEC)) return {}; posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa); posix_spawn_file_actions_adddup2(&fa, p[1], 1); posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    char * const argv[] = { const_cast<char *>(engine.c_str()), const_cast<char *>("--npu"), nullptr }; pid_t pid = -1; const int rc = posix_spawn(&pid, engine.c_str(), &fa, nullptr, argv, environ); posix_spawn_file_actions_destroy(&fa); close(p[1]);
+    std::string out; char b[1024]; struct pollfd w = { p[0], POLLIN, 0 }; const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!rc) { const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(end - std::chrono::steady_clock::now()).count(); if (left <= 0 || poll(&w, 1, (int) left) <= 0) { kill(pid, SIGKILL); break; } const ssize_t n = read(p[0], b, sizeof b); if (n <= 0 || out.size() > 8192) break; out.append(b, (size_t) n); }
+    close(p[0]); if (!rc) while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+    for (const auto & f : have) if (out.find("with " + f + "\n") != std::string::npos) return f;
+    return {};
+}
 int run_server(Command mode, const std::vector<std::string> & args) {
     if (geteuid() == 0) throw Refusal("hexed does not run as root");
     signal(SIGPIPE, SIG_IGN); setvbuf(stdout, nullptr, _IOLBF, 0);
@@ -214,7 +226,10 @@ int run_server(Command mode, const std::vector<std::string> & args) {
     char ve[300] = ""; const std::unique_ptr<he_vocab, void (*)(he_vocab *)> vocab(he_vocab_open(model.c_str(), ve, sizeof ve), he_vocab_close); if (!vocab) throw Refusal("cannot read the vocabulary of " + printable(model) + ": " + printable(ve));
 
     Service::Options so; so.command = command; so.env = c.env; so.queue = (size_t) limit("queue"); so.conversations = (size_t) limit("conversations"); so.forget_after = limit("conversation-timeout"); so.turn = limit("turn-minutes") * 60;
-    so.library = command[0].substr(0, command[0].rfind('/') + 1) + "libsc3session-v81.so"; if (access(so.library.c_str(), R_OK)) so.library.clear();
+    { // the engine's library, only to name places in a crash report. With several in the folder the engine takes the one that fits the NPU and says which with --npu
+        const std::string at = command[0].substr(0, command[0].rfind('/') + 1); std::vector<std::string> have; for (const char * v : { "81", "79", "73" }) if (const std::string f = at + "libsc3session-v" + v + ".so"; access(f.c_str(), R_OK) == 0) have.push_back(f);
+        if (have.size() == 1) so.library = have[0]; else if (have.size() > 1) so.library = engine_library(command[0], have);
+    }
     if (const char * x = getenv("HEXED_JOURNAL")) so.journal = x; // for tests
     if (const char * x = getenv("HEXED_ENGINE_SILENCE")) so.silence = std::max(1.0, atof(x)); // for tests
     Service service(so, log); Api::Options ao; ao.key = key; ao.power = c.text("power-mode"); ao.host = host; ao.port = port; ao.loopback = loopback; ao.context = (uint32_t) c.integer("ctx-size"); ao.predict = (uint32_t) c.integer("predict"); ao.effort = c.text("reasoning-effort");

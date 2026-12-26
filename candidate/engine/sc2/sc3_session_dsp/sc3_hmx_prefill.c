@@ -72,7 +72,7 @@ static inline void sc3_syncht(void) {
     asm volatile(" syncht\n" ::: "memory");
 }
 
-/* ===== Hexagon v81 2D DMA ring ===== */
+#include "sc3_dma_old.inc" /* ===== Hexagon v81 2D DMA ring ===== */
 typedef uint64_t sc3_dma_addr_t;
 
 typedef struct {
@@ -161,7 +161,7 @@ static inline bool sc3_dma_push2d(sc3_dma_ring_t *r,
                                   uint32_t dst_stride,
                                   uint32_t nrows,
                                   uint32_t tag) {
-    if (((r->push_idx + 1u) & r->idx_mask) == r->pop_idx) return false;
+    if (((r->push_idx + 1u) & r->idx_mask) == r->pop_idx) return false; SC3_DMA_OLD(r, dst, src, row_size, src_stride, dst_stride, nrows, tag)
     sc3_dma_desc_2d_t *desc = &r->desc[r->push_idx];
     const uint32_t src_hi = (uint32_t) (src >> 32);
     const uint32_t dst_hi = (uint32_t) (dst >> 32);

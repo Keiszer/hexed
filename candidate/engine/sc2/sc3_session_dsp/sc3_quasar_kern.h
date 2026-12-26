@@ -22,7 +22,7 @@
 #include <stdint.h>
 #include "gemv_kernels.h"
 
-#define SC3_QK_NT       8u
+#define SC3_QK_NT       SC3_POOL_THREADS /* gemv_kernels.h */
 #ifdef SC3_ALL_FORMATS /* every fast and --compact pick of the table (sc3_fmt_kern.inc), any row count, wide matrices */
 #define SC3_QK_AV_MAX   129u
 #else

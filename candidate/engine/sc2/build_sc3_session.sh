@@ -40,7 +40,17 @@ fi
 #                                 newer single-token options (older comparison builds). They are in the shared
 #                                 library (SC3_UNIVERSAL=1), too; Qwen3 gives the same tokens at the same speed
 #                                 with them (2026-12-25-a1-q3uni-dev).
-sc3_given=$(env | grep -E '^SC3_[A-Z0-9_]+=' | grep -vE '^SC3_(SESSION_BUILD_DIR|DEFAULTS|QUASAR_FAST)=|=0?$' || true)
+#   SC3_DSP=v81|v79|v73           the DSP to build for (default v81: Snapdragon X2). v79: Snapdragon 8 Elite, v73: Snapdragon X, first
+#                                 generation. Not run on such devices yet, only in the simulator (docs/development.md).
+SC3_DSP=${SC3_DSP:-v81}
+case $SC3_DSP in
+  v81|v79) ;;
+  v73) # four vector units: four threads. Quasar's steps are laid out for eight, so only Qwen3 is built.
+    if [ "${SC3_UNIVERSAL:-0}" = "1" ] || env | grep -qE '^SC3_(QWEN4_[A-Z0-9_]+|MULTI_PD_EXTVA|PP_BATCH)=[^0]'; then echo "build_sc3_session: v73 has four vector units; Quasar's steps need eight" >&2; exit 2; fi
+    export SC3_HVX4=1 ;;
+  *) echo "build_sc3_session: SC3_DSP is v81, v79 or v73, not $SC3_DSP" >&2; exit 2 ;;
+esac
+sc3_given=$(env | grep -E '^SC3_[A-Z0-9_]+=' | grep -vE '^SC3_(SESSION_BUILD_DIR|DEFAULTS|QUASAR_FAST|DSP|HVX4)=|=0?$' || true)
 sc3_model=
 if [ "${SC3_DEFAULTS:-1}" = "1" ] && [ "${BUILD_REF_ONLY:-0}" != "1" ]; then
   if [ "${SC3_UNIVERSAL:-0}" = "1" ] || [ "${SC3_QWEN4_QUASAR:-0}" = "1" ]; then sc3_model=quasar; elif [ -z "$sc3_given" ]; then sc3_model=qwen3; fi
@@ -1014,16 +1024,16 @@ cmake -S "$DSP_SRC" -B "$BUILD_DIR/dsp" ${LAUNCH[@]+"${LAUNCH[@]}"} \
   -DCMAKE_BUILD_TYPE=Release \
   -DHEXAGON_SDK_ROOT="$HEXAGON_SDK_ROOT" \
   -DHEXAGON_TOOLS_ROOT="$HEXAGON_TOOLS_ROOT" \
-  -DDSP_VERSION=v81 \
-  -DPREBUILT_LIB_DIR=toolv21_v81 \
+  -DDSP_VERSION=$SC3_DSP -DSC3_HVX4=$([ "${SC3_HVX4:-0}" = 1 ] && echo ON || echo OFF) \
+  -DPREBUILT_LIB_DIR=toolv21_$SC3_DSP \
   $EXTRA_CMAKE_FLAGS \
   -DCMAKE_SHARED_LINKER_FLAGS="$LDFLAGS"
 cmake --build "$BUILD_DIR/dsp" -j "$(nproc)"
-if [ -e "$BUILD_DIR/libsc3session-v81.so" ]; then
-  echo "build_sc3_session: REFUSING overwrite: $BUILD_DIR/libsc3session-v81.so" >&2
+if [ -e "$BUILD_DIR/libsc3session-$SC3_DSP.so" ]; then
+  echo "build_sc3_session: REFUSING overwrite: $BUILD_DIR/libsc3session-$SC3_DSP.so" >&2
   exit 2
 fi
-cp --no-clobber "$BUILD_DIR/dsp/libsc3session-v81.so" "$BUILD_DIR/libsc3session-v81.so"
+cp --no-clobber "$BUILD_DIR/dsp/libsc3session-$SC3_DSP.so" "$BUILD_DIR/libsc3session-$SC3_DSP.so"
 STUB_SRC="$BUILD_DIR/dsp/engine_iface_stub.c"
 STUB_INC_DIR="$BUILD_DIR/dsp"
 
@@ -1252,5 +1262,5 @@ if nm -u "$BUILD_DIR/sc3_session_ref" 2>/dev/null | grep -E 'rpcmem_|fastrpc_|en
 fi
 echo "ref transport-symbol check: clean"
 echo "=== sha256 artifacts ==="
-sha256sum "$BUILD_DIR/sc3_session_main" "$BUILD_DIR/sc3_session_ref" "$BUILD_DIR/libsc3session-v81.so" "$CDSPRPC_DIR/libcdsprpc.so"
-echo "built: $BUILD_DIR/sc3_session_main + sc3_session_ref + libsc3session-v81.so"
+sha256sum "$BUILD_DIR/sc3_session_main" "$BUILD_DIR/sc3_session_ref" "$BUILD_DIR/libsc3session-$SC3_DSP.so" "$CDSPRPC_DIR/libcdsprpc.so"
+echo "built: $BUILD_DIR/sc3_session_main + sc3_session_ref + libsc3session-$SC3_DSP.so"

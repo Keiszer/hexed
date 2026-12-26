@@ -1,12 +1,14 @@
 #!/bin/bash
-# dist.sh OUT ENGINE_BUILD: puts together the folder with everything hexed needs to run, and nothing else: no source, tests or models.
-# ENGINE_BUILD: a build of the shared engine library (SC3_UNIVERSAL=1). WORK: where to compile. Folders of outside parts, in local.env or the environment:
+# dist.sh OUT ENGINE_BUILD [ENGINE_BUILD...]: puts together the folder with everything hexed needs to run, and nothing else: no source, tests or models.
+# ENGINE_BUILD: a build of the shared engine library (SC3_UNIVERSAL=1); more of them for other NPUs (SC3_DSP=v79): the engine takes the one that fits. PORTABLE=1: refuse processor instructions that not every
+# Snapdragon since the 8 Elite and X1 has, and system functions newer than glibc 2.38; needs LLAMA_BUILD and LLAMA_STATIC built with GGML_NATIVE=OFF (docs/development.md). WORK: where to compile. Folders of outside parts, in local.env or the environment:
 # CDSPRPC_DIR (libcdsprpc), LLAMA_BUILD (llama.cpp b12977 installed, with lib/), LLAMA_SRC (its source), LLAMA_STATIC (a static build folder of it), FASTRPC_LICENSE (its licence file). Refuses an OUT that this script has not made.
 # For this machine only: before giving it to others, read the terms of the Hexagon SDK; the libraries also hold paths of this machine.
-set -euo pipefail; O=$(realpath -m "${1:?folder for the result}"); B=$(realpath "${2:?engine build}"); cd "$(dirname "$0")/../.."; : "${WORK:?folder to compile in}"
+set -euo pipefail; O=$(realpath -m "${1:?folder for the result}"); B=$(realpath "${2:?engine build}"); BUILDS=("$B"); for x in "${@:3}"; do BUILDS+=("$(realpath "$x")"); done; cd "$(dirname "$0")/../.."; : "${WORK:?folder to compile in}"
 [[ ! -e $O || -f $O/VERSION ]] || { echo "dist: $O exists and was not made by this script"; exit 2; }
 [[ -z $(git status --porcelain -uno) ]] || [[ ${DIRTY:-} == 1 ]] || { echo "dist: there are changes that are not committed (DIRTY=1 to go on)"; exit 2; }
-grep -qE '^SC3_UNIVERSAL:BOOL=(ON|1)$' "$B/dsp/CMakeCache.txt" || grep -q 'SC3_UNIVERSAL=1' "$B/dsp/CMakeCache.txt" || { echo "dist: not a build of the shared library"; exit 2; }
+for b in "${BUILDS[@]}"; do grep -qE '^SC3_UNIVERSAL:BOOL=(ON|1)$' "$b/dsp/CMakeCache.txt" || grep -q 'SC3_UNIVERSAL=1' "$b/dsp/CMakeCache.txt" || { echo "dist: $b is not a build of the shared library"; exit 2; }; done
+SO=(); for b in "${BUILDS[@]}"; do f=("$b"/libsc3session-v*.so); [[ ${#f[@]} == 1 && -f ${f[0]} ]] || { echo "dist: one library expected in $b"; exit 2; }; for x in ${SO[@]+"${SO[@]}"}; do [[ ${x##*/} != "${f[0]##*/}" ]] || { echo "dist: ${x##*/} twice"; exit 2; }; done; SO+=("${f[0]}"); done
 # where the outside parts lie: from the environment or from local.env beside the source (an untracked file; HEXED_ENV names another)
 E=${HEXED_ENV:-$PWD/local.env}; if [[ -f $E ]]; then set -a; . "$E"; set +a; fi
 need() { local v; for v in "$@"; do [[ -n ${!v:-} ]] || { echo "dist: $v is not set (environment or $E)"; exit 2; }; done; }
@@ -15,7 +17,7 @@ LICENSE_FILE=${LICENSE_FILE:-LICENSE}; [[ -f $LICENSE_FILE ]] || { echo "dist: n
 bash cli/hexed/build.sh "$WORK/hexed" & a=$!; HEXED=1 RUN_LIBS='$ORIGIN/lib' bash cli/quasar/build-quasar.sh "$WORK/engine" "$B" & b=$!; wait $a; wait $b
 bash cli/hexed/build-brew.sh "$WORK/hexed" "$LLAMA_SRC" "$LLAMA_STATIC"
 N=$(mktemp -d "$(dirname "$O")/.hexed-dist.XXXXXX"); trap 'rm -rf -- "${N:?}"' EXIT; mkdir "$N"/{lib,docs,licences,extras}; install -m 755 cli/hexed/extras/npu-power.sh "$N/extras/"; mkdir -m 700 "$N/configs" # hexed keeps its settings there
-install -m 755 "$WORK/hexed"/hexed{,-summon,-brew} "$WORK/engine/hexed-engine" "$N/"; strip --strip-debug "$N"/hexed{,-summon,-brew,-engine}; install -m 644 "$B/libsc3session-v81.so" "$N/"
+install -m 755 "$WORK/hexed"/hexed{,-summon,-brew} "$WORK/engine/hexed-engine" "$N/"; strip --strip-debug "$N"/hexed{,-summon,-brew,-engine}; install -m 644 "${SO[@]}" "$N/"
 for f in "$RPC/libcdsprpc.so.1" "$G/libggml-cpu.so.1" "$G/libggml-base.so.1"; do install -m 644 "$(realpath "$f")" "$N/lib/$(basename "$f")"; done
 install -m 644 docs/config.md docs/here.md "$N/docs/"; install -m 644 cli/hexed/dist-README.md "$N/README.md"; install -m 644 "$LICENSE_FILE" "$N/licences/hexed.txt"
 install -m 644 cli/vendor/LICENSE.llama.cpp "$N/licences/llama.cpp.txt"; install -m 644 "$LLAMA_SRC/licenses/LICENSE-jsonhpp" "$N/licences/json.txt"
@@ -23,7 +25,10 @@ install -m 644 "$FASTRPC_LICENSE" "$N/licences/fastrpc.txt"
 chmod 755 "$N" "$N"/{lib,docs,licences,extras}
 # every library must be found inside the folder or in the system
 bad=$(ldd "$N"/hexed{,-summon,-brew,-engine} | grep -E 'not found|/home/' | grep -v "$N/" || true); [[ -z $bad ]] || { echo "dist: libraries from outside:"; echo "$bad"; exit 1; }
-{ "$N/hexed" version | head -1; echo "source: $(git rev-parse HEAD)"; echo "engine library: $(sha256sum < "$B/libsc3session-v81.so" | cut -c1-64)"; echo "made: $(date '+%F %T')"; } > "$N/VERSION"
+if [[ ${PORTABLE:-} == 1 ]]; then for f in "$N"/hexed{,-summon,-brew,-engine} "$N"/lib/*; do
+    new=$(objdump -T "$f" | grep -oE 'GLIBC_2\.[0-9]+' | sort -Vu | awk -F. '$2 > 38' | tr '\n' ' '); sve=$(objdump -d --no-show-raw-insn "$f" | grep -cE '\b(z[0-9]+\.[bhsd]|smstart|[su]mmla|usmmla|bfdot|bfmmla)\b' || true)
+    [[ -z $new && $sve == 0 ]] || { echo "dist: ${f##*/} is not portable: $sve special instructions, system functions of ${new:-none}"; exit 1; }; done; fi
+{ "$N/hexed" version | head -1; echo "source: $(git rev-parse HEAD)"; for x in "${SO[@]}"; do echo "engine library ${x##*/}: $(sha256sum < "$x" | cut -c1-64)"; done; echo "made: $(date '+%F %T')"; } > "$N/VERSION"
 (cd "$N" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
 # the old folder goes only when the new one is complete; the settings in it stay
 if [[ -d $O/configs ]]; then cp -a "$O/configs/." "$N/configs/"; fi

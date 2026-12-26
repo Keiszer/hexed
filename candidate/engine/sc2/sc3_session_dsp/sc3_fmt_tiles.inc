@@ -80,12 +80,14 @@ INL void ft_tile(const uint32_t m, const uint8_t *s, uint32_t nb, uint32_t b, co
         for (int k = 0; k < 8; k++) g[k] = w[(k >> 2) + 2 * (k & 3)];
         sc[0] = fp16_sf(ft_uv(s + nkt * 1024u + kt * 64u), lo16);
     }
+#if __HVX_ARCH__ >= 79
     else if (m == 761u || m == 762u) {
         const uint32_t bv = m == 761u ? 24u : 28u; const HVX_Vector *Bk = (const HVX_Vector *)s + b * bv; HVX_Vector P[2][4]; const HVX_Vector n = iq3_tile(m, Bk, ((const HVX_Vector *)s)[nb * bv + b], t, P);
         const HVX_Vector d = fp16_sf(ft_uv(s + nb * (bv + 1u) * 128u + b * 64u), lo16), f = ft_hf(FMUL(m == 761u ? FMUL(d, vsf(0.25f)) : d, ft_odd(n)));
         ft_put4(o, P[0], f); ft_put4(o + 8, P[1], f);
         return;
     }
+#endif
     else { /* blocks of 8 tiles, then the scale vectors of all blocks, then the floats of all blocks */
         const uint32_t wv = (m == 741u || m == 742u || m == 743u || m == 747u) ? 2u : wv_of(m), bv = m == 747u ? 16u : (m >= 741u && m <= 743u) ? 16u : bv_of(m), sv = m == 741u ? 4u : m == 743u ? 3u : (m == 742u || m == 747u || m == 746u) ? 1u : sv_of(m);
         const HVX_Vector *Bk = (const HVX_Vector *)s + b * bv, *w = Bk + (uint32_t)t * wv, *S = (const HVX_Vector *)s + nb * bv + b * sv;
@@ -165,7 +167,9 @@ void sc3_qk_tiles_f16(uint32_t mode, const uint8_t *strips, uint32_t K, const fl
     #define FT(m) case m: for (uint32_t q = q0; q < q1; q++) { const uint32_t st = q / nb, b = q % nb; const HVX_Vector f = mul ? ft_uv((const uint8_t *)(mul + 32u * st)) : Q6_V_vzero(); HVX_Vector *o = (HVX_Vector *)dst + (uint64_t)q * 128u; \
         for (int t = 0; t < 8; t++) ft_tile(m, strips + (uint64_t)st * sb, nb, b, t, o + 16 * t, f); } break;
     switch (mode) { FT(628u) FT(646u) FT(647u) FT(649u) FT(650u) FT(684u) FT(685u) FT(687u) FT(688u) FT(700u) FT(701u) FT(702u) FT(707u) FT(719u) FT(733u) FT(740u) FT(741u) FT(742u) FT(743u) FT(745u) FT(746u) FT(747u) FT(748u) FT(750u) FT(751u) FT(752u) FT(753u) FT(755u) FT(756u) FT(757u)
+#if __HVX_ARCH__ >= 79
         FT(761u) FT(762u)
+#endif
         default: break; }
     #undef FT
 }

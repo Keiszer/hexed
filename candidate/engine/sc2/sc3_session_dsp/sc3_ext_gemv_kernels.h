@@ -21,8 +21,27 @@
 #include <qurt_hvx.h>
 #include <qurt_timer.h>
 
+/* Threads that compute, one per vector unit: v81 and v79 have eight; for v73 the build says four (SC3_HVX4). */
+#ifndef SC3_POOL_THREADS
+#define SC3_POOL_THREADS 8u
+#endif
 /* ===== ggml dma ring (same descriptors/submission as m1, trimmed) ===== */
 typedef uint64_t dma_addr_t;
+/* v81 takes 40-bit addresses. Before that the same fields are reserved and stay 0: an address above 4 GB is refused, as if the ring were full. Before v75
+ * sizes and strides have 16 bits; one block goes as a 1D descriptor with 24. */
+#if __HVX_ARCH__ < 81
+#define GG_DMA_TOO_FAR(dst, src) ((((dst) | (src)) >> 32) != 0)
+#endif
+#if __HVX_ARCH__ < 75
+typedef struct {
+    void *next;
+    uint32_t dst_stride_1d:24; uint32_t desc_size:2; uint32_t dst_comp:1; uint32_t src_comp:1; /* the first 24 bits: 1D: bytes; 2D: 0 */
+    uint32_t dst_bypass:1; uint32_t src_bypass:1; uint32_t order:1; uint32_t done:1;
+    uint32_t src; uint32_t dst;
+    uint32_t desc_type:8; uint32_t reserved1:24;
+    uint32_t row_size:16; uint32_t nrows:16; uint32_t src_stride:16; uint32_t dst_stride:16; uint32_t src_offset:16; uint32_t dst_offset:16;
+} dma_descriptor_2d;
+#else
 typedef struct {
     void *next;
     uint32_t dst_stride:24; uint32_t desc_size:2; uint32_t dst_comp:1; uint32_t src_comp:1;
@@ -33,6 +52,7 @@ typedef struct {
     uint32_t row_size:24; uint32_t nrows_lo:8; uint32_t nrows_hi:8;
     uint32_t src_stride:24; uint32_t offset:24; uint32_t reserved1:8;
 } dma_descriptor_2d;
+#endif
 typedef struct { dma_addr_t dst; dma_addr_t src; } dma_data;
 typedef struct dma_ring_s dma_ring;
 struct dma_ring_s {
@@ -75,8 +95,27 @@ static inline dma_ring *gg_ring_init(void *ptr, size_t capacity) {
     r->tail = &r->desc[capacity-1];
     return r;
 }
+#if __HVX_ARCH__ < 75
+static inline bool gg_link(dma_ring *r, dma_descriptor_2d *d, dma_addr_t dst, dma_addr_t src) {
+    SC3_PF_BYTES(r, d->desc_size ? d->row_size * d->nrows : d->dst_stride_1d); d->src=(uint32_t)src; d->dst=(uint32_t)dst; d->src_bypass=1; d->dst_bypass=1; r->data[r->push_idx].dst=dst; r->data[r->push_idx].src=src;
+    gg_dmlink(r->tail, d); r->tail=d; r->push_idx=(r->push_idx+1)&r->idx_mask; return true;
+}
+static inline bool gg_push(dma_ring *r, dma_addr_t dst, dma_addr_t src, size_t size) {
+    if (((r->push_idx+1) & r->idx_mask) == r->pop_idx || GG_DMA_TOO_FAR(dst, src) || size >= (1u<<24)) return false;
+    dma_descriptor_2d *d = &r->desc[r->push_idx]; memset(d, 0, sizeof *d); d->dst_stride_1d=(uint32_t)size; return gg_link(r, d, dst, src);
+}
+static inline bool gg_push2d(dma_ring *r, dma_addr_t dst, dma_addr_t src, size_t row_size, size_t src_stride, size_t dst_stride, size_t nrows) {
+    if (nrows == 1 || (row_size == src_stride && row_size == dst_stride)) return gg_push(r, dst, src, row_size * nrows);
+    if (((r->push_idx+1) & r->idx_mask) == r->pop_idx || GG_DMA_TOO_FAR(dst, src) || ((row_size | src_stride | dst_stride | nrows) >> 16)) return false;
+    dma_descriptor_2d *d = &r->desc[r->push_idx]; memset(d, 0, sizeof *d); d->desc_size=1; d->row_size=(uint32_t)row_size; d->nrows=(uint32_t)nrows; d->src_stride=(uint32_t)src_stride; d->dst_stride=(uint32_t)dst_stride;
+    return gg_link(r, d, dst, src);
+}
+#else
 static inline bool gg_push(dma_ring *r, dma_addr_t dst, dma_addr_t src, size_t size) {
     if (((r->push_idx+1) & r->idx_mask) == r->pop_idx) return false;
+#ifdef GG_DMA_TOO_FAR
+    if (GG_DMA_TOO_FAR(dst, src)) return false;
+#endif
     dma_descriptor_2d *desc = &r->desc[r->push_idx];
     const uint32_t src_hi = (uint32_t)(src>>32), dst_hi = (uint32_t)(dst>>32);
     const bool is_ext = (src_hi|dst_hi)!=0;
@@ -97,6 +136,9 @@ static inline bool gg_push(dma_ring *r, dma_addr_t dst, dma_addr_t src, size_t s
 }
 static inline bool gg_push2d(dma_ring *r, dma_addr_t dst, dma_addr_t src, size_t row_size, size_t src_stride, size_t dst_stride, size_t nrows) {
     if (((r->push_idx+1) & r->idx_mask) == r->pop_idx) return false;
+#ifdef GG_DMA_TOO_FAR
+    if (GG_DMA_TOO_FAR(dst, src)) return false;
+#endif
     dma_descriptor_2d *desc = &r->desc[r->push_idx];
     const uint32_t src_hi = (uint32_t)(src>>32), dst_hi = (uint32_t)(dst>>32);
     const bool is_ext = (src_hi|dst_hi)!=0;
@@ -115,6 +157,7 @@ static inline bool gg_push2d(dma_ring *r, dma_addr_t dst, dma_addr_t src, size_t
     r->push_idx=(r->push_idx+1)&r->idx_mask;
     return true;
 }
+#endif /* before v75 */
 static inline int gg_pop_timeout(dma_ring *r, uint64_t timeout_us) {
     if (r->push_idx==r->pop_idx) return 0;
     volatile dma_descriptor_2d *desc = &r->desc[r->pop_idx];

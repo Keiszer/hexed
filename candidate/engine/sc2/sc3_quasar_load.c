@@ -23,6 +23,7 @@ static struct { struct sc3_gset set; sc3_gguf_t g; uint8_t *map; double s, in; }
 struct job { const sc3_tensor_t *t; place p; const uint8_t *src; uint8_t *dst; };
 static struct { struct job *j; uint32_t n; atomic_uint next; _Atomic(const sc3_tensor_t *) bad; } W;
 static int no(char *err, size_t cap, const char *n, const char *why) { snprintf(err, cap, "%s: %s", n, why); return -1; }
+void sc3_ql_dsp(int version) { g_dsp = version; }
 int sc3_ql_open(const char *gguf, int compact, char *err, size_t cap) {
     char e[400]; sc3_ql_close(); g_compact = compact; g_nf16b = g_nf32 = 0;
     if (sc3_gset_open(&Q.set, gguf, 1, e, sizeof e)) { snprintf(err, cap, "%s", e); return -1; }

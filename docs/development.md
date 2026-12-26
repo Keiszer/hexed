@@ -53,6 +53,26 @@ GDN, MoE, hyper-connections, chained layers and the lean cache work on Qwen4's b
 
 A model runs only if its layers, sizes, rope base and epsilon are ones the engine has; otherwise `hexrun` names what is missing and exits with 3. New layer sequences are added in `decide()` there. Extended memory and splitting into DSP sessions follow from the layer sequence. The switch is off by default. DSP run 2026-12-23-a1-universal-r2-dev (dev PASS): same results as the separate libraries for Qwen3-1.7B Q4_0 and Quasar IQ3_S, 0.6% more time per token for each; `--compact` not run on the DSP. Qwen3's program refuses replies whose spare words are not zero, so the library clears them for its sessions. Tests: `cli/test/hexrun-test.sh`, `UNIVERSAL=1 ALLFMT=1 cli/build.sh OUT mock` with `cli/test/run.py`.
 
+## Other NPUs: v79 (Snapdragon 8 Elite) and v73 (Snapdragon X, first generation)
+
+**No such device has run it yet.** The v79 library ran on the NPU of a Snapdragon X2, which accepts libraries of older versions; v73 is unfinished. `SC3_DSP=v79` or `v73` of `build_sc3_session.sh` picks the DSP version; the library is then called `libsc3session-v79.so`. Without it the v81 library is built, byte for byte as before the switch existed.
+
+| | v81 (Snapdragon X2) | v79 | v73 |
+|---|---|---|---|
+| Models | Qwen4, Qwen3-1.7B | Qwen4, Qwen3-1.7B | Qwen3-1.7B, unfinished |
+| Threads that compute | 8 | 8; with fewer vector units it is refused | 4 (`SC3_HVX4`) |
+| Memory of one session | experts beyond 4 GB (extended memory) | everything below 4 GB, so Qwen4 35B IQ3_S takes 8 sessions instead of 2, 10 with longer contexts, and about 2 GB more | below 4 GB |
+| Floating point in HVX | IEEE | IEEE; one conversion is missing | qf32 and qf16 |
+| Kernels for IQ3_XXS and IQ3_S | 761, 762 | 761, 762 | 750, 751: the loops of the others need two shifts a packet |
+
+- `dsp/sc3_chip_old.h` holds replacements for missing instructions; the build puts it in front of every source for v73 and v79. A function that the NPU does not have shows only when the library is loaded there: run `sim-test/chip/loads.sh LIBRARY V81-LIBRARY` after every build for another version.
+- `cli/dsp_chip.h` asks the driver for the NPU's version, vector units and fast memory before anything is loaded and takes the library of that version beside the program. `hexed-engine --npu` prints the answer. `HEXED_TEST_DSP="79:8:8"` stands in for it in tests. If the driver does not answer, v81 is taken.
+- `QUASAR_GEN_TEST_NEAR=1` runs a v81 library without extended memory. Same scores to the byte as with it, for the same number of sessions.
+- Measured on an X2 with Qwen4 35B IQ3_S, 1,205 prompt tokens and 60 generated: v81 in 2 sessions 35.6 tokens/s, v81 in 8 sessions below 4 GB 35.1, the v79 library in 8 sessions 35.1. An 8 Elite will differ.
+- Distance to llama.cpp (mean KL divergence, positions 4,096 to 4,495; Chinese with v79 only 285 of them): story v81 0.0223, v79 0.0214, llama.cpp's own rounding noise 0.0198; Python 0.0074, 0.0059, 0.0049; Chinese 0.0231, 0.0230, 0.0187.
+- The processor counts, too: `cli/build-llama.sh` builds the llama.cpp parts without SVE, which the 8 Elite lacks, and `PORTABLE=1 cli/hexed/dist.sh` refuses a package with such instructions.
+- Tests: `cli/test/dsp_chip_test.sh` (choice of library), `sim-test/chip/ops.sh v79` (every replaced instruction against the real one), `DSP=v79 sim-test/qk/run.sh` (weight formats), `sim-test/chip/stack.sh LIBRARY` (stack of 16 KB).
+
 ## Any GGUF, any format (`SC3_ALL_FORMATS`, on by default)
 
 - One rule: `docs/kernel-pairs.tsv` -> `sc3_kern_pairs.h` picks the fastest kernel for each tensor's format; `--compact` picks the smaller one where a format has it. `sc3_fmt_pack.h` holds the choice and the packers for both model families; `test/engine_kernels.py` checks that the engine runs every pick.

@@ -1,6 +1,6 @@
 # hexed
 
-Runs language models on the NPU of a Snapdragon X2 laptop with Linux.
+Runs language models on the NPU of a Snapdragon X2 laptop with Linux. The version for the Snapdragon 8 Elite, if `libsc3session-v79.so` lies in this folder, has not run on such a device yet; `./hexed-engine --npu` says whether the NPU here answers and fits.
 
 ```
 ./hexed here         in the folder of a project: the model and Pi, a coding assistant, in a sandbox

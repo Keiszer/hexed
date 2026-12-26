@@ -6,6 +6,7 @@
  * fused form. Used by sc3_session_main.c with SC3_ALL_FORMATS. */
 #include <stdint.h>
 #include "sc3_session_layout.h"
+void     sc3_fmt_dsp(int version); /* before opening: 81 (as built in), 79 or 73; older DSPs lack some kernels */
 int      sc3_fmt_open(const char *gguf, int compact); /* 0, or -1 with the reason on stdout */
 uint64_t sc3_fmt_w_bytes(void);                       /* size of the weight arena, header included */
 void     sc3_fmt_header(struct sc3_header *h);        /* writes modes, offsets and w_size */

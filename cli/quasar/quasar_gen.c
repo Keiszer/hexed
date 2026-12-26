@@ -18,6 +18,7 @@ static unsigned g_ctx = CTX_DEFAULT;
 #define KV_CAP g_ctx
 #include "sc3_quasar_dev_main.c"
 #include "../model_info.h"
+#include "../dsp_chip.h"
 #include <errno.h>
 #include <limits.h>
 #include <linux/futex.h>
@@ -208,7 +209,7 @@ static int session_close(void) {
     printf("CLOSE stop=%d checks=%u join=%u bad=%d\n", sr, cr, jr, bad); return bad;
 }
 static int session_open(const char *so, const char *pack) {
-    struct remote_rpc_effective_domain_id q = { .domain_name = (char *)"nsp1000", .domain_name_len = 7, .session_id = 0 }; if (remote_session_control(FASTRPC_GET_EFFECTIVE_DOMAIN_ID, &q, sizeof q) || !q.effective_domain_id) { printf("no effective domain\n"); return 1; }
+    struct remote_rpc_effective_domain_id q = { .domain_name = (char *)(far_ok ? "nsp1000" : "cdsp"), .domain_name_len = far_ok ? 7 : 4, .session_id = 0 }; if (remote_session_control(FASTRPC_GET_EFFECTIVE_DOMAIN_ID, &q, sizeof q) || !q.effective_domain_id) { if (far_ok) { printf("no effective domain\n"); return 1; } q.effective_domain_id = CDSP_DOMAIN_ID; } /* drivers of older chips may not know the question */
     dom = q.effective_domain_id; ext = 1; lean = 1; struct remote_rpc_control_unsigned_module um = { .domain = dom, .enable = 1 }; if (remote_session_control(DSPRPC_CONTROL_UNSIGNED_MODULE, &um, sizeof um)) { printf("unsigned module refused\n"); return 1; }
     rpcmem_init(); const int rc = qsetup(so, pack, 0); if (!rc) pack_note(); return rc;
 }
@@ -341,7 +342,7 @@ static int split(int want, uint64_t hb, const uint64_t *lb, const uint64_t *nb, 
         for (int k = 0; k < n; k++) {
             g_lo[k] = N_LAYER * k / n; g_hi[k] = N_LAYER * (k + 1) / n - 1;
             uint64_t z = k == n - 1 ? hb : 0, y = z + g_ctx * 256ull + BATCH_AREA;
-            for (int b = g_lo[k]; b <= g_hi[k]; b++) { z += lb[b] + sb[b]; y += nb[b]; }
+            for (int b = g_lo[k]; b <= g_hi[k]; b++) { z += lb[b] + sb[b]; y += far_ok ? nb[b] : lb[b] + sb[b] + 4194304u; } /* before v81 the experts lie in ordinary memory, too; 4 MB: rounding of the areas */
             if (z > *top) *top = z;
             if (y > *near) *near = y;
             if (g_hi[k] - g_lo[k] + 1 > most) most = g_hi[k] - g_lo[k] + 1;
@@ -389,7 +390,7 @@ static void help(void) {
       "                     the model is loaded; off: leave the SSD alone. Needs the helper in cli/ssd-awake; without it the SSD sleeps as usual\n"
       "  --power-mode P     clock and voltage of the DSP: " SC3_POWER_HELP ".\n                     Lower ones are slower and save power. Without it " SC3_POWER_ENV " counts\n"
       "  --sessions N       spread the layers over N DSP sessions, 2 to 10 (default: as few as weights and context fit in)\n"
-      "  --pack DIR         weights packed beforehand with sc3_quasar: DIR/b0-19, DIR/b20-39 and DIR/head; loads faster, needs the disk space\n  --engine SO        DSP library (default: libsc3session-v81.so next to this program)\n\n"
+      "  --npu              the NPU of this machine and the library for it, then exit\n  --pack DIR         weights packed beforehand with sc3_quasar: DIR/b0-19, DIR/b20-39 and DIR/head; loads faster, needs the disk space\n  --engine SO        DSP library (default: libsc3session-v81.so next to this program)\n\n"
       "Prompt:\n  --prompt TEXT      continue this text; markers such as <|im_end|> are recognised\n  --prompt-file F    the same from a file, or - for standard input\n  --prompt-ids CSV   token ids instead of text\n"
       "  --chat             treat the prompt as a question to the assistant, using the model's chat template\n  --chat-template F  use the Jinja chat template in F instead (implies --chat)\n  --messages F       a whole conversation: JSON list of {\"role\", \"content\"} (implies --chat)\n"
       "  --system TEXT      system message\n  --effort E         how much to reason first; the model's own template takes xhigh, high (default), low or off\n  --template-vars J  extra template variables as JSON, such as '{\"enable_thinking\": false}'\n  --show-prompt      print the finished prompt on stderr\n\n"
@@ -409,7 +410,7 @@ static int finish(int rc) { /* both sessions down, logs on failure */
 static int g_armed; static void on_exit_(void) { /* does nothing in the other processes */ if (g_armed && getpid() == g_parent) { g_armed = 0; he.clean = 1; finish(1); } } /* the shared engine code calls exit() on a broken connection */
 
 int main(int argc, char **argv) {
-    int have_power = 0;
+    int have_power = 0; if (argc == 2 && !strcmp(argv[1], "--npu")) return dsp_chip_print();
 #ifdef HEXED_ENGINE
     uint32_t hx_batch = 4096; hx.slots = 1;
     { const char *e = getenv("HEXED_ENGINE_FD"); struct stat s; hx.fd = e ? atoi(e) : -1; if (hx.fd < 3 || fstat(hx.fd, &s) || !S_ISSOCK(s.st_mode)) { hx.fd = -1; return refuse("this program is started by hexed"); } atomic_store(&hx.loading, 2); fcntl(hx.fd, F_SETFD, FD_CLOEXEC); } /* before the options, so that hexed hears about a wrong one */
@@ -480,7 +481,8 @@ int main(int argc, char **argv) {
     if (!g_nids) return refuse("the prompt is empty");
     if (tokz) { for (uint32_t i = 0; i < g_nids; i++) printf("%s%u", i ? "," : "", g_ids[i]); puts(""); return fflush(stdout) ? 1 : 0; }
     if (!scores && g_nids >= KV_CAP) return refuse("the prompt is too long: %u tokens, and this engine holds %u including the answer", g_nids, KV_CAP);
-    char self[PATH_MAX], lib[PATH_MAX]; if (!so) { const ssize_t k = readlink("/proc/self/exe", self, sizeof self - 32); if (k < 0) return refuse("--engine is required here"); self[k] = 0; strcpy(strrchr(self, '/') + 1, "libsc3session-v81.so"); so = self; }
+    char self[PATH_MAX], lib[PATH_MAX], chip[400]; int dsp = 81; if (dsp_library(so, 1, self, &dsp, chip, sizeof chip)) return refuse("%s", chip);
+    so = self; sc3_ql_dsp(dsp); far_ok = dsp >= 81 && !getenv("QUASAR_GEN_TEST_NEAR"); /* tests: a v81 library without extended memory */
     if (!realpath(so, lib)) return refuse("--engine: cannot find %s", so);
     /* model, table and packs belong together */
     if (sc3_ple_open(&ple, table, model, err)) return refuse("--table: %s", err);

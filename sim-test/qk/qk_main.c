@@ -17,6 +17,11 @@ static void dma_thread(void *p) { uint32_t at[8] = {0}; while (!stop) for (int i
     volatile dma_descriptor_2d *d = &r->desc[at[i]]; asm volatile("" ::: "memory"); const uint64_t *a = (const uint64_t *)d->src; uint64_t *b = (uint64_t *)d->dst;
     for (unsigned e = 0, n = d->row_size / 8; e < n; e++) b[e] = a[e];
     asm volatile("" ::: "memory"); d->done = 1; at[i] = (at[i] + 1) & r->idx_mask; } } thread_stop(); }
+#if __HVX_ARCH__ >= 79
+#define SUM_WRONG(o, p, a) ((o) != (p) + (a))
+#else /* no IEEE products and sums: within three to four last places of the larger operand */
+#define SUM_WRONG(o, p, a) (!(fabs((double)(o) - ((double)(p) + (double)(a))) <= 4e-7 * fmax(fabs((double)(p)), fabs((double)(a)))))
+#endif
 int main(void) {
     const uint64_t *h = (const uint64_t *)kase; const uint32_t m = h[0], RR = h[1], K = h[2]; int fails = 0; unsigned long long cs = 0, cf = 0;
     const double *ref = (const double *)(kase + 128 + K * 4), *mag = ref + RR; const uint8_t *blob = (const uint8_t *)((uintptr_t)(kase + 128 + K * 4 + RR * 16 + 127) & ~127ul);
@@ -38,7 +43,7 @@ int main(void) {
     for (unsigned r = 0; r < RR; r++) add[r] = 0.37f * (float)(r % 91) - 11.0f;
     static float mul[16384 + 96] A; for (unsigned r = 0; r < RR; r++) mul[r] = 0.5f + 0.03125f * (float)(r % 53);
     j.mul = mul; j.add = add; j.top = 0; for (int t = 0; t < 8; t++) if (sc3_qk_start(&j, R[t], t)) fails++; for (int t = 0; t < 8; t++) if (sc3_qk_finish(&j, R[t], t)) fails++;
-    for (unsigned r = 0; r < RR; r++) { volatile float pr = was[r] * mul[r]; if (out[r] != pr + add[r]) { fails++; printf("FAIL add row %u\n", r); break; } } j.add = 0; j.mul = 0;
+    for (unsigned r = 0; r < RR; r++) { volatile float pr = was[r] * mul[r]; if (SUM_WRONG(out[r], pr, add[r])) { fails++; printf("FAIL add row %u\n", r); break; } } j.add = 0; j.mul = 0;
     j.reuse = 0; x[K - 3] = NAN; int bad = 0; for (int t = 0; t < 8; t++) { int e = sc3_qk_start(&j, R[t], t); if (e == -55) bad++; else if (e == 0) sc3_qk_cancel(&j, R[t]); if (R[t]->push_idx != R[t]->pop_idx) { fails++; printf("FAIL dma left after NaN\n"); } }
     if (bad != 1) { fails++; printf("FAIL NaN seen by %d shares\n", bad); }
     printf("cycles per share: start %llu finish %llu, per tile %.1f\n%s\n", cs, cf, (double)cf / (RR / 256.0 * K / 32), fails ? "FAIL" : "PASS"); stop = 1; return fails != 0; }

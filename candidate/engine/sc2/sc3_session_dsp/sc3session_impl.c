@@ -330,8 +330,8 @@
 #include <qurt_sem.h>
 #ifdef SC3_P3_W2
 #ifdef SC3_P3_W5_8T
-#define SC3_P3_NWORKERS 7u /* 7 background + main thread = 8 HVX contexts */
-#define SC3_P3_NTHREADS 8u
+#define SC3_P3_NWORKERS (SC3_POOL_THREADS - 1u) /* 7 background + main thread = 8 HVX contexts; v73: 3 + 1 */
+#define SC3_P3_NTHREADS SC3_POOL_THREADS
 #else
 #define SC3_P3_NWORKERS 3u /* 3 background + main thread = 4 HVX contexts */
 #define SC3_P3_NTHREADS 4u
@@ -10056,7 +10056,7 @@ AEEResult engine_iface_session_init(remote_handle64 handle, uint64_t queue_id,
     atomic_init(&c->fault_packets, 0); atomic_init(&c->tokens_computed, 0);
     atomic_init(&c->transport_tokens, 0); atomic_init(&c->gemv_calls, 0);
     atomic_init(&c->gemv_bad, 0);
-    c->nth = nth; c->w_size = w_size; c->s_size = s_size;
+    c->nth = SC3_POOL_THREADS < nth ? SC3_POOL_THREADS : nth; c->w_size = w_size; c->s_size = s_size;
     uint32_t pw = 0;
     int32_t fail_stage = 0;
     /* init_fail frees everything acquired and clears h->ctx, leaving
@@ -11340,7 +11340,7 @@ AEEResult engine_iface_session_init_ma(remote_handle64 handle, uint64_t queue_id
     atomic_init(&c->transport_tokens, 0); atomic_init(&c->gemv_calls, 0);
     atomic_init(&c->gemv_bad, 0);
     atomic_init(&c->ma_complete, 0); atomic_init(&c->ma_dispatched, 0);
-    c->nth = nth; c->w_size = w0_size; c->s_size = s_size;
+    c->nth = SC3_POOL_THREADS < nth ? SC3_POOL_THREADS : nth; c->w_size = w0_size; c->s_size = s_size;
     c->arena_size[0] = w0_size;
     uint32_t pw = 0;
     int32_t fail_stage = 0;

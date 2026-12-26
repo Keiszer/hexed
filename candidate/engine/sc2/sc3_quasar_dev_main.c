@@ -38,7 +38,7 @@ static const struct ent *ent_of(int b, const char *n) { char s[96]; snprintf(s, 
 static uint8_t *st_at(int l) { return ar[st_of[l]]; } /* idx_at counts from here */
 static const char *head_dir; static struct ent hm[4]; static int n_hm; static uint32_t VOC = SC3_VOCAB, HEAD_SITE; /* output layer */
 static const struct ent *hent(const char *n) { for (int i = 0; i < n_hm; i++) if (!strcmp(hm[i].name, n)) return hm + i; printf("missing %s\n", n); exit(1); }
-static const char *emb_file; static float *emb; static int ext; static void (*hook_ready)(void); static void (*hook_last)(const uint8_t *); /* for sc3_quasar_pair_main */ static int PL = -1; /* engram: float[ref_t][2048], and its layer */
+static const char *emb_file; static float *emb; static int ext; static int far_ok = 1; /* 0: a DSP before v81 without addresses beyond 4 GB: the areas are the same, all of them in ordinary memory */ static void (*hook_ready)(void); static void (*hook_last)(const uint8_t *); /* for sc3_quasar_pair_main */ static int PL = -1; /* engram: float[ref_t][2048], and its layer */
 static int is_fa(int l) { return ent_of(first_blk + l % n_blk, "attn_q.weight") != NULL; }
 #define QFAIL(...) do { fails++; printf("QUASAR_FAIL " __VA_ARGS__); printf("\n"); } while (0)
 
@@ -106,7 +106,7 @@ static int qsetup(const char *so, const char *pack, int cap_test) {
     const uint32_t zero_off = SC3_S_LOGITS_OFF + 2u * VOC * 4u, trig_off = zero_off + 8192u, rc_off = trig_off + SC3_S_TRIG_BYTES, rci_off = rc_off + 262144u, af_off = rci_off + 512u, act_off = af_off + 24576u;
     const uint32_t raw_out = act_off + raw_act, raw_resid = raw_out + VOC * 4u + 4096u;
     asz[0] = align4k(131072u + (uint64_t)NL * 4096u); for (int i = 0; i < n_st; i++) asz[st_ar + i] = z[i]; for (int l = 0; l < NL; l++) st_of[l] += st_ar; for (int i = 1; i < n_ar; i++) asz[i] = ext && i >= xa0 ? (asz[i] + EXT_UNIT - 1u) / EXT_UNIT * EXT_UNIT : align4k(asz[i] + 4096);
-    if (ext) { printf("EXTENDED areas (MB):"); for (int i = xa0; i < n_ar; i++) printf(" %.1f", (double)asz[i] / 1e6); printf(" through domain %u\n", dom); for (int i = xa0; i < n_ar; i++) if (!asz[i] || asz[i] > EXT_MAX || asz[i] % EXT_UNIT) { printf("bad extended area %d\n", i); return 1; } } S.sz[3] = raw_resid + 8192u;
+    if (ext) { printf(far_ok ? "EXTENDED areas (MB):" : "EXPERT areas (MB), ordinary memory:"); for (int i = xa0; i < n_ar; i++) printf(" %.1f", (double)asz[i] / 1e6); printf(" through domain %u\n", dom); for (int i = xa0; i < n_ar; i++) if (!asz[i] || asz[i] > EXT_MAX || asz[i] % EXT_UNIT) { printf("bad extended area %d\n", i); return 1; } } S.sz[3] = raw_resid + 8192u;
 #ifdef SC3_PP_BATCH
     if (pp_cap) S.sz[3] = SC3_PP_AL(raw_resid + 8192ull) + SC3_PP_BYTES(pp_cap) + (pp_whole ? SC3_PP_CHAIN_BYTES(pp_cap) : 0);
 #endif
@@ -122,9 +122,9 @@ static int qsetup(const char *so, const char *pack, int cap_test) {
     for (uint32_t i = 0; i < SC3_KV_NBLOCKS; i++) kv[i] = (struct sc3_kv_block){ .layer = i / (SC3_N_KV_HEAD * SC3_KV_BLOCKS_PER_HEAD), .kv_head = (i / SC3_KV_BLOCKS_PER_HEAD) % SC3_N_KV_HEAD, .pos_lo = (i % SC3_KV_BLOCKS_PER_HEAD) * SC3_KV_BLOCK_TOKENS, .type_k = SC3_KV_TYPE_ACTIVE, .type_v = SC3_KV_TYPE_ACTIVE, .k_plane_off = SC3_S_KV_K_OFF + i * SC3_KV_BLOCK_BYTES, .v_plane_off = SC3_S_KV_V_OFF + i * SC3_KV_BLOCK_BYTES };
     uint32_t *ids = (uint32_t *)(S.b[3] + rci_off); for (uint32_t i = 0; i < SC3_ROWCACHE_SLOTS; i++) ids[i] = H->rowcache_ids_hdr[i] = 0xFFFFFFFFu;
     int ng = 0, nf = 0; for (int l = 0; l < NL; l++) if (is_fa(l)) nf++; else ng++;
-    H->ma_flags = 1u | SC3_MA_FLAG_PROBE | SC3_MA_FLAG_PROBE_S | SC3_MA_FLAG_MOE | SC3_MA_FLAG_HC | SC3_MA_FLAG_CHAIN | (ng ? SC3_MA_FLAG_GDN : 0) | (nf ? SC3_MA_FLAG_FA | SC3_MA_FLAG_QSA : 0) | (head_dir ? SC3_MA_FLAG_HEAD : 0) | (ext ? SC3_MA_FLAG_EXTVA | SC3_MA_FLAG_YIELD : 0);
+    H->ma_flags = 1u | SC3_MA_FLAG_PROBE | SC3_MA_FLAG_PROBE_S | SC3_MA_FLAG_MOE | SC3_MA_FLAG_HC | SC3_MA_FLAG_CHAIN | (ng ? SC3_MA_FLAG_GDN : 0) | (nf ? SC3_MA_FLAG_FA | SC3_MA_FLAG_QSA : 0) | (head_dir ? SC3_MA_FLAG_HEAD : 0) | (ext ? (far_ok ? SC3_MA_FLAG_EXTVA : 0u) | SC3_MA_FLAG_YIELD : 0);
     H->ma_arena_table_off = (uint32_t)align128(sizeof *H); H->ma_n_weight_arenas = (uint32_t)n_ar; H->ma_n_arenas_total = (uint32_t)n_ar + 1u; H->ma_n_s_arenas = 1; uint64_t tot = 0; for (int i = 0; i < n_ar; i++) tot += asz[i]; H->ma_total_lo = (uint32_t)tot; H->ma_total_hi = (uint32_t)(tot >> 32);
-    struct sc3_arena *at = (struct sc3_arena *)(w0 + H->ma_arena_table_off); for (int i = 0; i <= n_ar; i++) at[i] = (struct sc3_arena){ .id = (uint32_t)i, .kind = i == n_ar ? SC3_ARENA_KIND_S_NORMAL : i >= st_ar && i < st_ar + n_st ? SC3_ARENA_KIND_STATE_NORMAL : ext && i >= xa0 ? SC3_ARENA_KIND_W_EXT : SC3_ARENA_KIND_W_NORMAL, .size = i == n_ar ? S.sz[3] : asz[i] };
+    struct sc3_arena *at = (struct sc3_arena *)(w0 + H->ma_arena_table_off); for (int i = 0; i <= n_ar; i++) at[i] = (struct sc3_arena){ .id = (uint32_t)i, .kind = i == n_ar ? SC3_ARENA_KIND_S_NORMAL : i >= st_ar && i < st_ar + n_st ? SC3_ARENA_KIND_STATE_NORMAL : ext && far_ok && i >= xa0 ? SC3_ARENA_KIND_W_EXT : SC3_ARENA_KIND_W_NORMAL, .size = i == n_ar ? S.sz[3] : asz[i] };
     uint32_t o = H->ma_arena_table_off + ((uint32_t)n_ar + 1u) * (uint32_t)sizeof *at;
 #define TAB(field, type, cnt) (H->field = (uint32_t)align128(o), o = H->field + (uint32_t)(cnt) * (uint32_t)sizeof(type), (type *)(w0 + H->field))
     struct sc3_moe_layer *mt = TAB(moe_tab_off, struct sc3_moe_layer, NL); struct sc3_gdn_layer *gt = ng ? TAB(gdn_tab_off, struct sc3_gdn_layer, ng) : NULL; struct sc3_fa_layer *ft = nf ? TAB(fa_tab_off, struct sc3_fa_layer, nf) : NULL; struct sc3_qsa_layer *qt = nf ? TAB(qsa_tab_off, struct sc3_qsa_layer, nf) : NULL;
@@ -182,10 +182,10 @@ static int qsetup(const char *so, const char *pack, int cap_test) {
         H->head_site = HEAD_SITE; H->head_desc = nd; H->desc[nd++] = (struct sc3_desc){ .blob_off = (uint32_t)(head_off + w->off), .R = (uint32_t)w->R, .K = (uint32_t)w->K, .mode = (uint32_t)w->mode, .arena_id = (uint32_t)head_ar };
     }
     H->n_desc = nd; { int g = 0; for (int l = 0; l < NL; l++) g += mt[l].layout_tag == 2; if (g) printf("MOE %d layers take their sizes from the matrices\n", g); }
-    char uri[1200]; snprintf(uri, sizeof uri, "file:///%s?engine_iface_skel_handle_invoke&_modver=1.0&_dom=%s&_session=0", so, ext ? "nsp1000" : "cdsp");
+    char uri[1200]; snprintf(uri, sizeof uri, "file:///%s?engine_iface_skel_handle_invoke&_modver=1.0&_dom=%s&_session=0", so, ext && far_ok ? "nsp1000" : "cdsp");
     int rc = engine_iface_open(uri, &S.h); if (rc) { fprintf(stderr, "open rc=%d\n", rc); return 1; }
     struct remote_rpc_control_latency lat = { .enable = 1 }; (void)remote_handle64_control(S.h, DSPRPC_CONTROL_LATENCY, &lat, sizeof lat);
-    for (int i = 0; i < n_ar; i++) { afd[i] = rpcmem_to_fd(ar[i]); if (fastrpc_mmap((int)dom, afd[i], ar[i], 0, asz[i], ext && i >= xa0 ? FASTRPC_MAP_FD_DELAYED_EXTENDED : FASTRPC_MAP_FD_DELAYED)) { fprintf(stderr, "mmap %d failed\n", i); return 1; } }
+    for (int i = 0; i < n_ar; i++) { afd[i] = rpcmem_to_fd(ar[i]); if (fastrpc_mmap((int)dom, afd[i], ar[i], 0, asz[i], ext && far_ok && i >= xa0 ? FASTRPC_MAP_FD_DELAYED_EXTENDED : FASTRPC_MAP_FD_DELAYED)) { fprintf(stderr, "mmap %d failed\n", i); return 1; } }
     S.fd[3] = rpcmem_to_fd(S.b[3]); if (fastrpc_mmap((int)dom, S.fd[3], S.b[3], 0, S.sz[3], FASTRPC_MAP_FD_DELAYED)) return 1;
     if (dspqueue_create((int)dom, 0, 16384, 16384, NULL, NULL, NULL, &S.q)) return 1;
     uint64_t qid = 0; dspqueue_export(S.q, &qid);
@@ -195,7 +195,7 @@ static int qsetup(const char *so, const char *pack, int cap_test) {
         memset(F_, 0, sizeof F_); memset(Z_, 0, sizeof Z_); int k = 0; uint64 v0 = 0; for (; k < 8 && at_ + k <= n_ar; k++) { const int i = at_ + k; F_[k] = (uint32_t)(i < n_ar ? afd[i] : S.fd[3]); Z_[k] = i < n_ar ? asz[i] : S.sz[3]; }
         rc = engine_iface_session_add_arenas(S.h, (uint32_t)at_, (uint32_t)k, F_[0], Z_[0], F_[1], Z_[1], F_[2], Z_[2], F_[3], Z_[3], F_[4], Z_[4], F_[5], Z_[5], F_[6], Z_[6], F_[7], Z_[7], &stage, &arc, &v0);
     }
-    uint64_t st_b = 0, near_b = S.sz[3]; for (int i = 0; i < n_st; i++) st_b += asz[st_ar + i]; for (int i = 0; i < n_ar; i++) if (!ext || i < xa0) near_b += asz[i];
+    uint64_t st_b = 0, near_b = S.sz[3]; for (int i = 0; i < n_st; i++) st_b += asz[st_ar + i]; for (int i = 0; i < n_ar; i++) if (!ext || !far_ok || i < xa0) near_b += asz[i];
     printf("SESSION rc=%d stage=%d arena_rc=%u vtcm=%u layers=%d (blk %d-%d) matrices=%u weights=%.2f GB areas=%d\n", rc, stage, arc, vsz, NL, first_blk, first_blk + n_blk - 1, nd, (double)(tot - st_b) / 1e9, n_ar);
     printf("CONTEXT %u tokens, state %.3f GB in %d area%s, ordinary memory %.3f GB\n", (unsigned)KV_CAP, (double)st_b / 1e9, n_st, n_st > 1 ? "s" : "", (double)near_b / 1e9);
     return rc != 0 || stage != SC3_STAGE_OK;
