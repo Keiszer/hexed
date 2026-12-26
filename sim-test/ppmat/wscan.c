@@ -1,0 +1,42 @@
+/* Rounding error of a stored matrix's weights as bytes, over all blocks that have it: error of an output for inputs without structure = |w - rounded| / |w|.
+ * now: one scale an output from its largest weight. clip: the scale with the least error, weights beyond it cut off. group: factors of 32 inputs each for the whole matrix (taken from the weights, given to the inputs), powers of sqrt 2.
+ * two: a second digit. usage: wscan FILE NAME [STEP]: every STEP-th output */
+#include "ref_body.c"
+static double err(const float *w, const double *c, uint32_t K, int clip, double *best) { double top = 0, sq = 0; for (uint32_t i = 0; i < K; i++) { const double a = fabs(w[i] / c[i / 32]); if (a > top) top = a; sq += (double)w[i] * w[i]; }
+    double lo = 1e300; for (int k = 0; k < (clip ? 12 : 1); k++) { const double s = top * pow(0.92, k) / 126.5; double e = 0; for (uint32_t i = 0; i < K; i++) { double q = rint(w[i] / c[i / 32] / s); q = q > 127 ? 127 : q < -127 ? -127 : q; const double d = (q * s) * c[i / 32] - w[i]; e += d * d; } if (e < lo) { lo = e; *best = k; } } return sq > 0 ? sqrt(lo / sq) : 0; }
+/* as the engine makes them: every 32 weights first get their largest one's factor, rounded to 1 / 2^more of a step, and only then the product is rounded */
+static double err2(const float *w, uint32_t K, int more) { double top = 0, sq = 0, e = 0; for (uint32_t i = 0; i < K; i++) { const double a = fabs(w[i]); if (a > top) top = a; sq += a * a; } const double s = top / 126.5, u = ldexp(1, more);
+    for (uint32_t j = 0; j < K; j += 32) { double g = 0; for (int i = 0; i < 32; i++) if (fabs(w[j + i]) > g) g = fabs(w[j + i]); if (g == 0) continue; const double f = rint(g / s * u) / u; for (int i = 0; i < 32; i++) { const double d = rint(w[j + i] / g * f) * s - w[j + i]; e += d * d; } } return sq > 0 ? sqrt(e / sq) : 0; }
+int main(int ac, char **av) {
+    const uint32_t step = ac > 3 ? atoi(av[3]) : 16; if (open_shards(1, av + 1, F, 0)) return 2; double all[4] = { 0 }, two[2] = { 0 }; int nb = 0;
+    for (blk = 0; blk < 40; blk++) { char b[96]; snprintf(b, 96, "blk.%d.%s.weight", blk, av[2]); int has = 0; for (uint64_t i = 0; i < F[0].g.n_tensors; i++) has |= !strcmp(F[0].g.tensors[i].name, b); if (!has) continue;
+        const sc3_tensor_t *t = T(av[2]); const uint32_t K = t->dims[0], R = t->dims[1], n = R / step; const uint64_t row = place_of(t).native / R; float *w = malloc((size_t)n * K * 4);
+        #pragma omp parallel for
+        for (uint32_t r = 0; r < n; r++) ggml_row(t->type_id, F[0].map + t->file_offset + (size_t)r * step * row, w + (size_t)r * K, K);
+        if (getenv("HEADS")) { /* a second digit only for the worst chunks of 128 outputs: the error of the whole matrix that is left, for a quarter, a half and three quarters of them; needs STEP 1, 2 or 4 */
+            const uint32_t per = 128 / step, nh = n / per; double *e = calloc(nh, 8), all = 0, wn = 0;
+            #pragma omp parallel for reduction(+:all, wn)
+            for (uint32_t h = 0; h < nh; h++) for (uint32_t r = h * per; r < (h + 1) * per; r++) { const double x = err2(w + (size_t)r * K, K, 0); double z = 0; for (uint32_t i = 0; i < K; i++) z += (double)w[(size_t)r * K + i] * w[(size_t)r * K + i]; e[h] += x * x; all += x * x; wn += 1; }
+            for (uint32_t i = 1; i < nh; i++) for (uint32_t j = i; j && e[j] > e[j - 1]; j--) { const double t_ = e[j]; e[j] = e[j - 1]; e[j - 1] = t_; }
+            printf("block %2d: error %.4f; worst chunk %.4f, best %.4f; left with two digits in", blk, sqrt(all / wn), sqrt(e[0] / per), sqrt(e[nh - 1] / per)); for (int q = 1; q < 4; q++) { double left = 0; for (uint32_t h = nh * q / 4; h < nh; h++) left += e[h]; printf(" %d/4: %.4f", q, sqrt(left / wn)); two[0] += q == 2 ? left / wn : 0; } printf("\n"); two[1] += all / wn; nb++; free(e); free(w); continue; }
+        if (getenv("FIRST")) { if (blk != atoi(getenv("FIRST"))) { free(w); continue; } double en = 0, ei = 0, wn = 0; for (uint32_t r = 0; r < 64 && r < n; r++) { const float *v = w + (size_t)r * K; double q = 0, z = 0, top = 0; uint32_t at = 0; for (uint32_t i = 0; i < K; i++) { z += (double)v[i] * v[i]; if (fabs(v[i]) > top) { top = fabs(v[i]); at = i; } } double one1[256]; for (int i = 0; i < 256; i++) one1[i] = 1; const double x = err2(v, K, 0), y = err(v, one1, K, 0, &q); en += x * x * z; ei += y * y * z; wn += z;
+            if (r < 6) printf("output %u: rounded twice %.4f, once %.4f; |w| %.4f, largest %.4f at input %u, step %.3e\n", r, x, y, sqrt(z), top, at, top / 126.5); } if (getenv("BACK")) { FILE *f = fopen(getenv("BACK"), "rb"); float *b = malloc(64 * K * 4); if (!f || fread(b, 4, 64 * K, f) != 64 * K) return 3; double e = 0, z = 0; for (uint32_t r = 0; r < 64; r++) { double er = 0, zr = 0, far = 0; uint32_t at = 0; for (uint32_t i = 0; i < K; i++) { const double d = b[r * K + i] - w[r * K + i]; er += d * d; zr += (double)w[r * K + i] * w[r * K + i]; if (fabs(d) > far) { far = fabs(d); at = i; } } e += er; z += zr; if (r < 6 || sqrt(er / zr) > 0.1) printf("the engine's bytes, output %u: %.4f, furthest off at input %u: %.4f instead of %.4f\n", r, sqrt(er / zr), at, b[r * K + at], w[r * K + at]); } printf("the engine's bytes, 64 outputs together: %.4f\n", sqrt(e / z)); }
+            printf("64 outputs together: rounded twice %.4f, once %.4f\n", sqrt(en / wn), sqrt(ei / wn)); return 0; }
+        if (getenv("PARTS")) { const uint32_t np = 12, per = n / np; printf("block %2d, by twelfth of the outputs, rounded twice:", blk); for (uint32_t q = 0; q < np; q++) { double e = 0, wn = 0, en = 0; for (uint32_t r = q * per; r < (q + 1) * per; r++) { const double x = err2(w + (size_t)r * K, K, 0); double z = 0; for (uint32_t i = 0; i < K; i++) z += (double)w[(size_t)r * K + i] * w[(size_t)r * K + i]; e += x * x; en += x * x * z; wn += z; } printf(" %.4f/%.4f", sqrt(e / per), sqrt(en / wn)); } printf("\n"); free(w); continue; } /* mean over outputs / of all outputs' errors together */
+        double one[256], c[256]; for (int i = 0; i < 256; i++) one[i] = c[i] = 1;
+        for (int it = 0; it < 6; it++) { /* groups: the mean, over outputs, of how much of an output's largest weight a group needs; then its square root, as moving a factor to the inputs costs their exactness */
+            double m[256] = { 0 }; for (uint32_t r = 0; r < n; r++) { double g[256], top = 0; for (uint32_t j = 0; j < K / 32; j++) { g[j] = 0; for (int i = 0; i < 32; i++) { const double a = fabs(w[(size_t)r * K + j * 32 + i]) / c[j]; if (a > g[j]) g[j] = a; } if (g[j] > top) top = g[j]; } if (top > 0) for (uint32_t j = 0; j < K / 32; j++) m[j] += pow(g[j] / top, 8); }
+            for (uint32_t j = 0; j < K / 32; j++) c[j] *= pow(m[j] / n + 1e-9, 1.0 / 16); }
+        double hi = 0; for (uint32_t j = 0; j < K / 32; j++) if (c[j] > hi) hi = c[j]; for (uint32_t j = 0; j < K / 32; j++) c[j] = pow(2, rint(2 * log2(c[j] / hi)) / 2);
+        double s[4] = { 0 }, mx[4] = { 0 }, kk = 0; 
+        #pragma omp parallel for reduction(+:s[:4], kk) reduction(max:mx[:4])
+        for (uint32_t r = 0; r < n; r++) for (int k = 0; k < 4; k++) { double q = 0; const double e = err(w + (size_t)r * K, k & 2 ? c : one, K, k & 1, &q); s[k] += e * e; if (e > mx[k]) mx[k] = e; if (k == 1) kk += q; }
+        double tw[2] = { 0 };
+        #pragma omp parallel for reduction(+:tw[:2])
+        for (uint32_t r = 0; r < n; r++) for (int k = 0; k < 2; k++) { const double e = err2(w + (size_t)r * K, K, 8 * k); tw[k] += e * e; }
+        two[0] += tw[0] / n; two[1] += tw[1] / n; printf("rounded twice %.4f, factor with 8 more bits %.4f | ", sqrt(tw[0] / n), sqrt(tw[1] / n));
+        double lo = 1; for (uint32_t j = 0; j < K / 32; j++) if (c[j] < lo) lo = c[j];
+        printf("block %2d %ux%u: now %.4f (worst output %.3f) | clip %.4f (%.3f), %.1f steps down | group %.4f (%.3f), factors down to %.3f | both %.4f (%.3f) | two digits about %.5f\n", blk, K, R, sqrt(s[0] / n), mx[0], sqrt(s[1] / n), mx[1], kk / n, sqrt(s[2] / n), mx[2], lo, sqrt(s[3] / n), mx[3], sqrt(s[0] / n) / 254); fflush(stdout);
+        for (int k = 0; k < 4; k++) all[k] += s[k] / n; nb++; free(w); }
+    if (getenv("HEADS")) { printf("ALL %s: %.4f, with two digits in half the chunks %.4f\n", av[2], sqrt(two[1] / nb), sqrt(two[0] / nb)); return 0; }
+    printf("ALL %s: rounded twice %.4f, factor with 8 more bits %.4f; ideal now %.4f, clip %.4f, group %.4f, both %.4f (%d blocks)\n", av[2], sqrt(two[0] / nb), sqrt(two[1] / nb), sqrt(all[0] / nb), sqrt(all[1] / nb), sqrt(all[2] / nb), sqrt(all[3] / nb), nb); return 0; }

@@ -1,0 +1,15 @@
+A lighthouse keeper's day used to begin before sunrise. The lamp had to be trimmed, the lens wiped clean of soot, and the clockwork wound so that the light would turn at the same steady pace all night. If the weather was clear, there was time to paint the railings or mend a net. If fog came in, everything else stopped, and the bell was rung by hand every thirty seconds until it lifted.
+
+Most lighthouses are automatic now. A small sensor switches the lamp on when it gets dark, and a computer on the mainland reports a fault before anyone at sea would notice it.
+
+def average(values):
+    if not values:
+        return 0.0
+    return sum(values) / len(values)
+
+print(average([2, 4, 9]))  # prints 5.0
+
+Question: A train leaves at 9:15 and arrives at 11:40. How long is the journey?
+Answer: From 9:15 to 11:15 is two hours, and from 11:15 to 11:40 is another 25 minutes, so the journey takes 2 hours and 25 minutes.
+
+El agua hierve a cien grados al nivel del mar, pero en la montaña hierve antes porque la presión es menor.

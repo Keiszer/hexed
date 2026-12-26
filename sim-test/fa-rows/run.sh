@@ -1,0 +1,15 @@
+#!/bin/bash
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/hexed-env.sh"; need HEXAGON_SDK_ROOT
+# run.sh: PARTS (see main.c; 9 = cycles) of the attention with shared-out rows in the simulator. SIMDIR=scratch, JOBS side by side. FAULT=scale|merge|order|share|list|weight|pad|finite must FAIL (or give another count for share).
+H=$(cd "$(dirname "$0")" && pwd); W=$H/../../candidate/engine; S=${SIMDIR:?}; mkdir -p "$S/t" && cd "$S" || exit 9; P=$W/sc2/sc3_session_dsp; export TMPDIR=$S/t QEMU_LD_PREFIX=$FEX_MNT; SDK=$HEXAGON_SDK_ROOT; export B=$SDK/tools/HEXAGON_Tools/21.0.04/Tools/bin
+F="-DSC3_QWEN4_FA=1 -DSC3_QWEN4_FA_OPT=1 -DSC3_QWEN4_FA_ROWS=1 -DSC3_QWEN4_QSA_ATTN=1 -mcpu=v81 -mv81 -mhvx=v81 -mhvx-length=128B -mhmx -G0 -O2 -fPIC -mllvm -enable-xqf-gen=true -Wall -Wno-unused"; I="-I$P -I$W/sc2 -I$W/dsp -I$SDK/incs -I$SDK/incs/stddef"; cp $P/sc3_qwen4_fa_rows.c rows.c
+case ${FAULT:-none} in none) ;;
+  scale) sed -i 's/s = Q6_V_vdelta_VV(q, c\[2 \* t + h\])/s = Q6_V_vdelta_VV(q, c[2 * t])/' rows.c;; merge) sed -i 's/f8 = ratio(CV(OF(t)->top), top), f = /f8 = fl(1.0f), f = /' rows.c;; order) sed -i 's/o\[4 \* h + 1\] = LO(f); o\[4 \* h + 2\] = HI(e)/o[4 * h + 1] = HI(e); o[4 * h + 2] = LO(f)/' rows.c;;
+  share) sed -i 's/ti, nth, \&kv, \&s0, \&s1);/ti, nth, \&kv, \&s0, \&s1); s1 -= ti == 3u \&\& n_vis > 128u;/' rows.c;; list) sed -i 's/r\[4u \* g + 3u\] - r\[4u \* g\] == 3u/r[4u * g + 3u] - r[4u * g] >= 3u/' rows.c;;
+  weight) sed -i 's/al = ratio(was, top)/al = fl(1.0f)/' rows.c;; pad) sed -i 's/Q6_Q_vcmp_gt_VwVw(I32((int)n), CV(row_of))/Q6_Q_vcmp_gt_VwVw(I32(64), CV(row_of))/' rows.c;; finite) sed -i 's/return bad ? -55 : 0; }/return 0; }/' rows.c;; *) echo "unknown FAULT"; exit 2;; esac
+[ "${FAULT:-none}" = none ] || ! cmp -s rows.c $P/sc3_qwen4_fa_rows.c || { echo "FAULT=$FAULT changed nothing"; exit 2; }
+X=${X86-/usr/bin/FEX}; c() { $X $B/hexagon-clang $F $I -c "$1" -o "$2" > "$2.log" 2>&1 < /dev/null || { grep -E 'error|warning' "$2.log" | head -20; return 1; }; }
+c rows.c rows.o & a=$!; c $P/sc3_qwen4_fa_opt.c opt.o & b=$!; c $W/dsp/elem_hvx.c elem.o & d=$!; c $H/main.c main.o & e=$!; for p in $a $b $d $e; do wait $p || exit 6; done
+$X $B/hexagon-clang -mcpu=v81 -mv81 -mhvx=v81 -G0 -Wl,--no-threads main.o rows.o opt.o elem.o -lhexagon -lm -o t.elf > link.log 2>&1 < /dev/null || { tail -5 link.log; exit 7; }
+one() { local t=; [ "$1" = 9 ] && t=--timing; timeout ${LIMIT:-170} ${X86-/usr/bin/FEX} $B/hexagon-sim --mv81 $t --simulated_returnval t.elf -- $1 > out.$1 2>&1 < /dev/null; local rc=$?; grep -E 'PASS|FAIL|CYC|xception' out.$1 | sed "s/^/$1: /"; [ $rc = 0 ] || echo "$1: rc=$rc"; }; export -f one
+printf '%s\n' ${PARTS:-0 1 2 3 4 5} | xargs -P ${JOBS:-3} -I{} bash -c 'one {}'; $X $B/hexagon-llvm-objdump -d --mattr=+hvxv81,+hvx-length128b --no-show-raw-insn rows.o > rows.dis 2> /dev/null < /dev/null; echo "stack: $(grep -oE 'allocframe\(r29,#0x[0-9a-f]+|allocframe\(#0x[0-9a-f]+|r29 = add\(r29,#-0x[0-9a-f]+' rows.dis | sort -u | tr '\n' ' ')"

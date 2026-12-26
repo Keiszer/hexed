@@ -1,0 +1,20 @@
+name: Bug report
+description: Something does not work
+labels: [bug]
+body:
+  - type: input
+    attributes: {label: Hardware and Linux kernel, placeholder: "e.g. Snapdragon X2 Elite, kernel 7.x"}
+    validations: {required: true}
+  - type: input
+    attributes: {label: Commit}
+    validations: {required: true}
+  - type: input
+    attributes: {label: "Model and quantization (no file upload)"}
+  - type: textarea
+    attributes: {label: "Build switches and command"}
+    validations: {required: true}
+  - type: textarea
+    attributes: {label: "What happened, what you expected"}
+    validations: {required: true}
+  - type: textarea
+    attributes: {label: "Log (remove user names, paths and keys first)", render: text}

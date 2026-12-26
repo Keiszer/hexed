@@ -1,0 +1,16 @@
+#!/bin/bash
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/hexed-env.sh"; need HEXAGON_SDK_ROOT GGML_SRC
+# run.sh: the output layer for two tokens against one token at a time, in the simulator, with the engine's control code
+# and a packed Q5_K score matrix (rows a multiple of 32 and not), refusals, then planted faults that must fail. Uses SIMDIR, no DSP.
+W=$(cd "$(dirname "$0")/../.." && pwd); cd $W; export S=${SIMDIR:?} W QEMU_LD_PREFIX=$FEX_MNT; mkdir -p "$S"
+G=$GGML_SRC
+gcc -O2 -w -I $G/include -I $G/src -I candidate/engine/sc2 -o $S/ref sim-test/qk/qk_ref.c candidate/engine/sc2/{sc3_repack,sc2_loader}.c m2/ggml_stubs.c $G/src/ggml-quants.c -lm -lpthread || exit 6
+for r in 1024 1000; do $S/ref $S/q-$r.bin 752 $r 2048 7 > /dev/null || exit 6; done
+one() { IFS=: read -r t p r <<< "$1"; O=$S/$t-$p-$r; mkdir -p $O; T=sim-test/head-two; D=$W/candidate/engine; X=$D/sc2/sc3_session_dsp; SDK=$HEXAGON_SDK_ROOT; B=$SDK/tools/HEXAGON_Tools/21.0.04/Tools/bin; Q=$(ls -d $SDK/rtos/qurt/computev81*/include/qurt | head -1); I="-I$O -I$D/sc2 -I$X -I$D/dsp -I$Q -I$Q/.. -I$SDK/incs -I$SDK/incs/stddef"
+  F="-mcpu=v81 -mv81 -mhvx=v81 -mhvx-length=128B -mhmx -fvectorize -fno-lto -fno-zero-initialized-in-bss -G0 -fdata-sections -fpic -mllvm -enable-xqf-gen=true -O2 -fPIC -w"; L="-DSC3_TWO_TOK=1 -DSC3_ALL_FORMATS=1 -DSC3_QWEN4_QUASAR=1 -DSC3_QWEN4_HC=1 -DSC3_QWEN4_HC_OPT=1 -DSC3_QWEN4_GDN=1 -DSC3_QWEN4_FA=1 -DSC3_QWEN4_QSA=1 -DSC3_QWEN4_MOE=1 -DSC3_QWEN4_CHAIN=1 -DSC3_MULTI_ARENA=1 -DSC3_QWEN4_MIXED=1"
+  cp $X/sc3_quasar_kern.c $X/sc3_two_tok.inc $X/sc3_iq3_loops2.inc $X/sc3_iq3_loops.inc $X/sc3_fmt_tiles.inc $O/; f=; case $t in input|top) f=$t;; top2) sed -i 's/top_of(q->out2 + p.first \* 32u,/top_of(j->out + p.first * 32u,/' $O/sc3_two_tok.inc; ! cmp -s $X/sc3_two_tok.inc $O/sc3_two_tok.inc || { echo "$1 fault not planted"; exit 1; };; esac
+  o=; for u in $O/sc3_quasar_kern.c $X/sc3_qwen4_hc_opt.c $X/sc3_qwen4_hc.c $D/dsp/gemv_kernels.c $D/dsp/elem_hvx.c; do n=$O/$(basename $u .c).o; ${X86-/usr/bin/FEX} $B/hexagon-clang $F $L $I -c $u -o $n >> $O/build.log 2>&1 || { echo "$1: build failed"; tail -5 $O/build.log; exit 1; }; o="$o $n"; done
+  /usr/bin/python3 -B $T/extract.py $O/engine_head.h $f && ${X86-/usr/bin/FEX} $B/hexagon-clang -mv81 -mhvx -mhvx-length=128B -G0 -O1 -w $L $I "-DCASE=\"$S/q-$r.bin\"" -c $T/main.c -o $O/main.o >> $O/build.log 2>&1 && ${X86-/usr/bin/FEX} $B/hexagon-clang -mcpu=v81 -mv81 -mhvx=v81 -mhmx -G0 -w -Wl,--no-threads $O/main.o $o -lhexagon -lm -o $O/t.elf >> $O/build.log 2>&1 || { echo "$1: build failed"; tail -5 $O/build.log; exit 1; }
+  timeout ${LIMIT:-900} nice -n 5 ${X86-/usr/bin/FEX} $B/hexagon-sim --mv81 --simulated_returnval $O/t.elf -- $p > $O/out.log 2>&1; v=$(grep -E '^(PASS|FAIL) part' $O/out.log || echo "no verdict: $(tail -n 1 $O/out.log | cut -c1-120)"); echo "$1 $v | $(grep -E '^(packets|refusals)' $O/out.log | tr '\n' ';') $([ $t = good ] && grep -m3 '^FAIL ' $O/out.log | tr '\n' ';')"; }
+export -f one; printf '%s\n' ${CASES:-good:0:1024 good:0:1000 good:3:1000 input:0:1000 top:0:1000 top2:0:1000} | xargs -P ${JOBS:-6} -I{} bash -c 'one {}' | tee $S/res.txt
+[ -n "${CASES:-}" ] || { g=$(grep -cE '^good:[0-9]:[0-9]+ PASS' $S/res.txt); f=$(grep -cE '^(input|top|top2):0:[0-9]+ FAIL' $S/res.txt); echo "HEAD TWO good $g of 3, planted faults caught $f of 3"; }

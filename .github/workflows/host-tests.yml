@@ -1,0 +1,29 @@
+# Host-only checks: no Hexagon SDK, no DSP. They test the launcher's build, a small host helper and the order of
+# thread steps, not the kernels, and they do not build the engine or quasar_gen.
+name: host tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build hexrun and check that it refuses a missing model
+        run: |
+          gcc -O2 -Wall -Wno-misleading-indentation -o "$RUNNER_TEMP/hexrun" cli/hexrun.c cli/model_info.c
+          "$RUNNER_TEMP/hexrun" --help
+          rc=0; "$RUNNER_TEMP/hexrun" --model /nope --describe || rc=$?
+          test "$rc" = 2
+      - name: SSD helper on fake system files
+        run: bash cli/ssd-awake/test.sh
+      # Written for a machine with many cores; allowed to fail until seen green on a runner.
+      - name: Batched step order
+        continue-on-error: true
+        run: |
+          fail=0
+          for t in ppmat ppgdn pphc ppfa ppmoe; do bash sim-test/$t/ctl.sh "$RUNNER_TEMP/$t" || fail=1; done
+          exit $fail

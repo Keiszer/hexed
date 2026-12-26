@@ -1,0 +1,9 @@
+name: Feature request
+description: Something you would like
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes: {label: What you want to do}
+    validations: {required: true}
+  - type: textarea
+    attributes: {label: "Models and hardware concerned"}

@@ -1,0 +1,55 @@
+#ifndef SC3_MOE_ANY_H
+#define SC3_MOE_ANY_H
+/* A mixture-of-experts block of any size that fits (SC3_MOE_ANY, default OFF).
+ *
+ * sc3_qwen4_moe_pool.c and sc3_qwen4_moe_opt.c are written for Quasar's sizes (256 experts, 8 used, widths 2048 and 512).
+ * Here every size comes from the layer's matrices and its table entry, and the memory map is laid out for them:
+ *   experts 1..512, used 1..32, model width and expert width multiples of 256 up to 4096,
+ *   a shared expert of its own width, with or without a gate vector, or none.
+ * Weights are in the loader's formats, 32-row strips back to back. The expert weights are a softmax over all experts,
+ * renormalized over the ones used, as in sc3_moe_route.h.
+ *
+ * With Quasar's sizes the sums are the ones of sc3_qwen4_moe_pool.c, in the same order.
+ * sc3_moe_any.c is built with -fno-lto, like sc3_quasar_kern.c. */
+#include <stdatomic.h>
+#include <stdint.h>
+#include "gemv_kernels.h"
+#include "sc3_quasar_kern.h"
+
+#define SC3_MOEA_TOPK   32u
+#define SC3_MOEA_NEXP   512u /* the answer area holds the ids 2048 bytes after the logits */
+#define SC3_MOEA_WIDTH  4096u
+#define SC3_MOEA_VTCM   0x800000u /* what a session acquires; startup checks run before it has it */
+/* matrices of a layer, in the order of struct sc3_moe_layer */
+enum { SC3_MOEA_ROUTER = 0, SC3_MOEA_GATE, SC3_MOEA_UP, SC3_MOEA_DOWN, SC3_MOEA_SH_GATE, SC3_MOEA_SH_UP, SC3_MOEA_SH_DOWN };
+/* phases; every thread finishes one before any starts the next */
+enum { SC3_MOEA_PH_ROUTER0 = 16, SC3_MOEA_PH_ROUTER, SC3_MOEA_PH_STAGE, SC3_MOEA_PH_GU, SC3_MOEA_PH_SWIGLU, SC3_MOEA_PH_DOWN, SC3_MOEA_PH_CANCEL };
+/* why a layer is refused */
+enum { SC3_MOEA_OK = 0, SC3_MOEA_E_EXPERTS, SC3_MOEA_E_USED, SC3_MOEA_E_WIDTH, SC3_MOEA_E_FFN, SC3_MOEA_E_SHARED, SC3_MOEA_E_FORMAT, SC3_MOEA_E_ROUTER, SC3_MOEA_E_FIT };
+
+struct sc3_moea_size { uint32_t n_experts, topk, D, FF, SH; uint32_t mode[7]; }; /* SH 0: no shared expert */
+struct sc3_moea_map {
+    uint32_t slot_t, slot, depth;   /* per thread; bytes of one slot; slots per thread */
+    uint32_t act_x[7];              /* staged x of each role that reads it; equal formats share one */
+    uint32_t act_h, act_h_step, act_sh; /* staged hidden values */
+    uint32_t gu, need;              /* gate then up, FF floats each, per used expert; then the shared ones */
+};
+struct sc3_moea {
+    uint32_t phase;
+    atomic_uint next;
+    struct sc3_moea_size z;
+    struct sc3_moea_map m;
+    uint8_t *vtcm;
+    uint64_t router, sh_gate, sh_up, sh_down;                                    /* 64-bit weight addresses */
+    uint64_t gate[SC3_MOEA_TOPK], up[SC3_MOEA_TOPK], down[SC3_MOEA_TOPK];
+    float wgt[SC3_MOEA_TOPK];
+    const float *x, *gate_vec;      /* [D]; gate_vec NULL: the shared expert counts fully */
+    float *logits, *out;            /* [n_experts rounded up to 32], [D]; 128-byte aligned */
+    float dot, g;                   /* g: set by the caller between GU and DOWN */
+};
+/* 0 and the map, or SC3_MOEA_E_*. */
+int sc3_moea_plan(const struct sc3_moea_size *z, uint32_t vtcm_size, struct sc3_moea_map *m);
+/* One thread's share of j->phase. Caller holds HVX. 0 or negative; the thread's transfers are finished either way, except
+ * after ROUTER0: once all threads returned 0 from it they run ROUTER, otherwise CANCEL. */
+int sc3_moea_worker(struct sc3_moea *j, dma_ring *r, uint32_t tid);
+#endif

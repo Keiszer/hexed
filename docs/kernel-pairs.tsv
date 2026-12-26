@@ -1,0 +1,90 @@
+# Every weight kernel, and the only source for the loader's fast / --compact pairs. Rule: docs/development.md.
+# After editing: python3 test/kern_pairs.py --write, then rebuild and run the kernel tests.
+# bytes: stored per 256 weights. us: 12096x8192, 8 threads, median, from the newest recorded DSP run (- = never measured there,
+#     ~N = scaled from an older committed log: 688 = 687 / 0.8835 paired; 669 = 125.98 GB/s native;
+#     563 = 37.7 GB/s total).
+# Kernels 754-756, 757, 758, 688 and 669 come from kernel test programs that are not published; of these only 756 and 757 are also in the engine. Copy the others into the library before the engine uses them.
+# 761 and 762 exist only in the engine (sc3_iq3_loops.inc, made by sim-test/iq3/gen.py); kbench/ timed them and 748-751, 649 on the engine's own code.
+# status: use = loadable | fold = mixes the input into the weights, so it cannot be prepared at load | approx = rounded scales while an exact kernel exists
+#         coarse = rounds its inputs with one scale per 256 numbers although a finer kernel of the same size exists: less accurate, never picked
+#         new = built and simulator-checked, waiting for a recorded DSP time; never picked until then
+#         test = benchmark stand-in | other = not a type in this ggml, needs a rotated input
+# retired or diagnostic modes, never candidates: 600 601 602 603 610 620 623 624 625 626 627 641 642 643 644 645 651 652 653 654 655 668 671 672 681 696 712 713 714 715
+# modes that are not weight kernels: 732 (input preparation) 760 (token benchmark). Same stored layout as another mode, different input: 734 (628) 735 (731) 736 (670)
+format	type	mode	bytes	native	us	status
+F32	0	702	1024	1024	3308	use
+F16	1	700	512	512	1615	use
+Q4_0	2	628	144	144	455	use
+Q4_1	3	682	192	160	617	fold
+Q4_1	3	731	192	160	625	use
+Q4_1	3	754	160	160	506	use
+Q5_0	6	650	176	176	588	use
+Q5_1	7	683	224	192	688	fold
+Q5_1	7	755	192	192	588	use
+Q8_0	8	510	272	272	870	use
+Q8_0	8	753	272	272	832	use
+Q2_K	10	663	192	84	606	fold
+Q2_K	10	664	128	84	395	fold
+Q2_K	10	667	96	84	292	use
+Q2_K	10	669	84	84	~258	coarse
+Q2_K	10	741	84	84	268	use
+Q3_K	11	660	192	110	606	use
+Q3_K	11	661	160	110	489	use
+Q3_K	11	740	114	110	350	use
+Q4_K	12	563	144	144	~1479	use
+Q4_K	12	622	192	144	613	fold
+Q4_K	12	680	160	144	492	fold
+Q4_K	12	730	192	144	-	use
+Q4_K	12	733	148	144	457	use
+Q5_K	13	665	224	176	683	fold
+Q5_K	13	666	192	176	640	fold
+Q5_K	13	752	180	176	543	use
+Q6_K	14	670	224	210	717	use
+Q6_K	14	756	210	210	639	use
+IQ2_XXS	16	717	138	66	421	use
+IQ2_XXS	16	722	106	66	357	use
+IQ2_XXS	16	746	102	66	316	use
+IQ2_XXS	16	747	70	66	520	use
+IQ2_XS	17	710	160	74	-	approx
+IQ2_XS	17	711	138	74	421	use
+IQ2_XS	17	720	106	74	450	use
+IQ2_XS	17	744	106	74	334	use
+IQ2_XS	17	758	94	74	493	use
+IQ3_XXS	18	648	138	98	420	use
+IQ3_XXS	18	748	134	98	433	use
+IQ3_XXS	18	749	102	98	617	use
+IQ3_XXS	18	750	102	98	491	use
+IQ3_XXS	18	761	102	98	344	use
+IQ1_S	19	723	106	50	357	use
+IQ1_S	19	742	70	50	254	use
+IQ4_NL	20	647	144	144	456	use
+IQ3_S	21	649	134	110	429	use
+IQ3_S	21	725	134	110	409	use
+IQ3_S	21	751	118	110	639	use
+IQ3_S	21	762	118	110	376	use
+IQ2_S	22	718	138	82	420	use
+IQ2_S	22	721	106	82	450	use
+IQ2_S	22	745	106	82	333	use
+IQ2_S	22	757	94	82	489	use
+IQ4_XS	23	621	160	136	516	use
+IQ4_XS	23	640	144	136	460	approx
+IQ4_XS	23	646	138	136	438	use
+IQ1_M	29	724	106	56	450	use
+IQ1_M	29	743	78	56	310	use
+BF16	30	701	512	512	1707	use
+MXFP4	39	684	144	136	444	use
+NVFP4	40	685	160	144	492	use
+Q1_0	41	687	64	36	211	use
+Q1_0	41	688	48	36	~239	use
+Q2_0	42	686	128	72	392	fold
+Q2_0	42	705	96	72	297	fold
+Q2_0	42	706	80	72	264	use
+Q2_0	42	707	72	72	262	use
+F8_E4M3	43	703	256	256	1542	use
+F8_E4M3	43	719	256	256	816	use
+TQK6	-	693	288	52	891	other
+TQK7	-	694	288	58	909	other
+TQ2_T	-	690	288	66	894	other
+TQP5	-	695	288	84	888	other
+TQP6	-	691	288	96	919	other
+TQP7	-	692	288	112	921	other

@@ -1,0 +1,8 @@
+{%- for m in messages -%}<|im_start|>{{ m.role }}
+{{ m.content | trim }}<|im_end|>
+{% endfor -%}{% if add_generation_prompt %}<|im_start|>assistant
+{% if enable_thinking is defined and not enable_thinking %}<think>
+
+</think>
+
+{% endif %}{% endif %}{{ extra | default("") }}

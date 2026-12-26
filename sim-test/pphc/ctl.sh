@@ -1,0 +1,24 @@
+#!/bin/bash
+# INT=1: the mix in one phase with integer products.
+# pphc/ctl.sh OUT: the order of a batched mix's steps with real threads (seconds, no simulator), then planted faults, which must all be caught
+H=$(cd "$(dirname "$0")" && pwd); P=$(cd $H/../../candidate/engine/sc2/sc3_session_dsp && pwd); O=${1:?}; mkdir -p $O; cd $O; fail=0; n=0; t=0
+bld() { gcc -std=gnu11 -O2 -w -pthread -DSC3_PPH_CTL ${INT:+-DSC3_PP_INT=1} -I$H -I$P "-DSRC=\"$2\"" -o $1 $H/ctl.c; }
+bld good $P/sc3_pp_hc.c || exit 1
+for m in 1 2 31 32 33 64 65 97 200 511 1024 2047 2048 2049 2100 4095 4096 8190 8192; do for s in 1 2 3; do for a in "" a "f $((m - 1 & ~1))"; do t=$((t+1)); x=$(timeout 60 ./good $s $m $a); [ "$x" = PASS ] && n=$((n+1)) || echo "M=$m seed=$s $a: $x"; done; done; done; echo "$n of $t right"; [ $n = $t ] || fail=1
+bug() { python3 - $P/sc3_pp_hc.c $1.c "$2" "$3" "${4:-1 0}" <<'Y' || { echo "$1 NOT PLANTED"; fail=1; return; }
+import sys
+s=open(sys.argv[1]).read(); n,k=map(int,sys.argv[5].split()); p=s.split(sys.argv[3]); assert len(p)==n+1; open(sys.argv[2],'w').write(sys.argv[3].join(p[:k+1])+sys.argv[4]+sys.argv[3].join(p[k+1:])) # occurrence k of n
+Y
+  bld $1 $O/$1.c; for s in $(seq 1 20); do for m in 2100 700; do x=$(timeout 30 ./$1 $s $m || echo "FAIL ended"); grep -q FAIL <<< "$x" && { echo "$1 caught: $(head -1 <<< "$x")"; return; }; done; done; echo "$1 MISSED"; fail=1; }
+if [ -z "$INT" ]; then
+bug input-slot 'down ? in_use(p, done) :' 'down ? 0 :'; bug input-lag 'done < p - 1u; }' 'done + 1u < p - 1u; }'; bug product-early 'if (get(&o->full[p].v) != 16u) return 0;' 'if (get(&o->full[p].v) < 8u) return 0;'; bug gate-slot 'if (m >= SC3_PPH_NG && get(&o->full[m - SC3_PPH_NG].v) != 16u) return 0;' ''; bug gate-early ': done <= p) return 0;' ': done < p) return 0;'; bug no-barrier '== SC3_PPH_HVX) { /* the last' '== 5u) { /* the last'; bug counter 'atomic_store_explicit(&o->next, 0u, memory_order_relaxed); ' ''
+bug lost-pair 'if (q >= 16u * np) {' 'if (q == 9u && *held) break; if (q >= 16u * np) {'; bug slot-reuse 'SC3_PPH_PART(o, tid, SC3_PPH_D_FREE, rc = pop_to(o, r, tid, out[s])); if (rc) return rc;' '' '2 0'; bug load-early 'SC3_PPH_PART(o, tid, SC3_PPH_D_LOAD + !down, rc = pop_to(o, r, tid, in[s])); if (rc) return rc;' ''; bug no-drain 'if (!*held) { SC3_PPH_PART(o, tid, SC3_PPH_D_LAST, rc = pop_to(o, r, tid, *pushed)); if (rc) return rc;' 'if (!*held) {'
+bug y-early 'pl = y && !in_use(q / 16u, get(&o->hmx));' 'pl = y;'; bug y-lost 'o->th[tid].placed[s] = pl;' 'o->th[tid].placed[s] = 1u;'
+c=$(for s in 1 2 3 4; do CT=1 ./good $s 2048 2>&1 > /dev/null; done | awk '{a+=$1; b+=$2} END {print a, b}'); echo "y by DMA / through the cache: $c"; [ "${c#* }" -gt 0 ] || { echo "the way through the cache was not used"; fail=1; }
+else
+bug lines 'if (q >= 32u && get(&o->out[q % 32u]) != q - 31u) return 0;' ''; bug lines-early 'emit_int(o, k)); set(&o->out[k % 32u], k + 1u);' 'set(&o->out[k % 32u], k + 1u); emit_int(o, k));'; bug second-early 'get(&o->pass[g % 4u].mid) == g + 1u' '1'; bug first-early '== 16u * (l / 4u + 1u)' '>= 16u * (l / 4u) + 9u'
+bug sum-early 'lim = 16u * get(&o->gates);' 'lim = 16u * (get(&o->gates) + 1u);'; bug values-early 'lim = get(&o->low);' 'lim = get(&o->low) + 1u; if (lim > np) lim = np;'; bug values-flag 'mid_int(o, k)); set(&o->pass[k % 4u].mid, k + 1u);' 'set(&o->pass[k % 4u].mid, k + 1u); mid_int(o, k));'; bug load-early 'SC3_PPH_PART(o, tid, SC3_PPH_D_LOAD, rc = pop_to(o, r, tid, in[s])); if (rc) return rc;' ''
+bug slot-reuse 'SC3_PPH_PART(o, tid, SC3_PPH_D_FREE, rc = pop_to(o, r, tid, out[s])); if (rc) return rc;' '' '2 1'; bug slots 'tid + 1u == SC3_PPH_HVX ? 2u : 3u' '3u'; bug leave 'if (atomic_load_explicit(&o->nemit, memory_order_relaxed) < all) return 0;' ''; bug no-drain 'SC3_PPH_PART(o, tid, SC3_PPH_D_LAST, rc = pop_to(o, r, tid, *pushed)); return rc ? rc : 2; }' 'return 2; }'
+bug no-barrier '== SC3_PPH_HVX) { /* the last' '== 5u) { /* the last'; bug counter 'atomic_store_explicit(&o->next, 0u, memory_order_relaxed); ' ''; bug lost-pair 'if (q == all) {' 'if (q == 9u && *held) continue; if (q == all) {'; bug two-counters 'claim(&o->nemit, lim)' 'claim(&o->nmid, lim)'
+fi
+[ $fail = 0 ] && echo "MIX ORDER PASS" || { echo "MIX ORDER FAIL"; exit 1; }

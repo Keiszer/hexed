@@ -1,0 +1,69 @@
+#ifndef SC3_PP_GDN_LAYER_H
+#define SC3_PP_GDN_LAYER_H
+/* A whole GDN layer for a batch of prompt tokens (SC3_PP_BATCH, default OFF): y = layer(x), half precision, history and state updated.
+ *
+ * Phases, each finished by all eight threads before the next begins:
+ *   TILES  the small beta/alpha matrix as weight tiles          IN    x times the input matrix: q, k, v, z of every token; and times beta/alpha
+ *   CONV   convolution, SiLU, norms of q and k; beta and decay
+ * When a chunk of the input matrix is one head of 128 channels (all formats but F16 and F32), the convolution is done in IN on the results while
+ * they are in VTCM, and CONV has only the history left to store. Same arithmetic.
+ *   STATE  the recurrent step and gated norm (sc3_pp_gdn.h)     OUT   times the output matrix
+ * x must be in memory and not in the cache: the matrices take their inputs by DMA. The thread that arrives last prepares the next phase. Infinities and NaN in x are refused with -55 in IN, a decay parameter that is not
+ * negative with -56 in TILES: history and state are then as before. After any other error they are not usable. */
+#include <stdatomic.h>
+#ifndef SC3_PPL_CTL
+#include "sc3_pp_mat.h"
+#include "sc3_pp_gdn.h"
+#endif
+#define SC3_PPL_HVX 7u
+#define SC3_PPL_CONV_B 25472u /* bytes of VTCM a thread in CONV: 7 rows of 20 vectors, the gate's table, 40 vectors of results and 16 of squares */
+/* the convolution in IN, behind the matrix's VTCM: history [2][3][8192] halves, of even and of odd passes; the gate's table; 32 tokens of results and squares a thread */
+#define SC3_PPL_CV ((SC3_PPX_VTCM + 2047u) & ~2047u)
+#define SC3_PPL_CV_GATE (SC3_PPL_CV + 98304u)
+#define SC3_PPL_CV_END (SC3_PPL_CV_GATE + 384u)
+/* beta/alpha in IN: 128 weight tiles, and 64 outputs of 1,024 tokens */
+#define SC3_PPL_BW ((SC3_PPL_CV_END + 2047u) & ~2047u)
+#define SC3_PPL_BB (SC3_PPL_BW + 131072u) /* with integers: behind the bytes, two bias banks and scales */
+#define SC3_PPL_BO (SC3_PPL_BW + 262144u)
+#define SC3_PPL_END (SC3_PPL_BO + 131072u)
+#define SC3_PPL_WORK(cap) ((uint64_t)(cap) * (24576ull + 128ull + 8192ull) + (((uint64_t)(cap) + 31ull) & ~31ull) * 256ull + 7ull * SC3_PPG_NEAR_B) /* bytes of scratch for cap tokens */
+enum { SC3_PPL_TILES, SC3_PPL_IN, SC3_PPL_CONV, SC3_PPL_STATE, SC3_PPL_OUT, SC3_PPL_N };
+/* Times of a layer with SC3_PP_PROF, ticks of 19.2 MHz: 0 the whole layer. The seven vector threads summed: work 1 TILES, 2 to 4 IN (activations,
+ * unpacking, results), 5 BA, 6 to 13 as SC3_PPG_D_*, 14 to 16 OUT as IN; waiting inside a phase 17 to 19 IN, 20 BA, 21 STATE, 22 to 24 OUT; from 25
+ * waiting for the other threads at the end of each phase. Phases are counted with a former one for beta/alpha (BA) after IN, whose places stay zero. HMX: from 31 its work and from 37 its waiting, by phase. 43 cache handling before; 44 all work in STATE of the vector threads. */
+enum { SC3_PPL_D_ALL, SC3_PPL_D_TILES, SC3_PPL_D_INW, SC3_PPL_D_BA = 5, SC3_PPL_D_OUTW = 14, SC3_PPL_D_WIN = 17, SC3_PPL_D_WBA = 20, SC3_PPL_D_WST, SC3_PPL_D_WOUT, SC3_PPL_D_END = 25, SC3_PPL_D_HMX = 31, SC3_PPL_D_HWAIT = 37, SC3_PPL_D_PRE = 43, SC3_PPL_D_STATE, SC3_PPL_D_N };
+struct sc3_ppl {
+    /* set by the caller; pointers 128-aligned */
+    uint8_t *vtcm; uint32_t vtcm_size, M;
+    const __fp16 *x; __fp16 *y;             /* [M][2048] */
+    uint64_t in_w, out_w; uint32_t in_mode, out_mode;
+    const uint16_t *ba;                     /* BF16 [64][2048]: beta, then alpha */
+    const float *conv, *dt, *a, *norm;      /* [4][8192], [32], [32], [128] */
+    float *ring, *state; float eps;         /* [3][8192] with the oldest token first, [32][128][128] */
+    uint8_t *work;                          /* SC3_PPL_WORK(M) */
+#ifdef SC3_PP_PROF
+    uint64_t (*pf)[48];                     /* times by thread, SC3_PPL_D_*; or NULL */
+#endif
+    /* state */
+    __fp16 *qkvz, *bav, *gated; float *beta, *d; uint8_t *near; /* see sc3_pp_gdn.h */ uint32_t inl, last; /* inl: the convolution is done in IN; last: its history of the end, 0 or 1 */
+    atomic_int err; _Alignas(128) atomic_uint phase; _Alignas(128) atomic_uint here;
+    struct { _Alignas(128) uint32_t phase, there; } th[SC3_PPL_HVX + 1u];
+    union { struct sc3_ppx mat; struct sc3_ppg st; } u;
+};
+int sc3_ppl_reset(struct sc3_ppl *o); /* before the threads start: 0, or -77 */
+#ifndef SC3_PPL_CTL
+int sc3_ppl_poll(struct sc3_ppl *o, dma_ring *r, uint32_t tid); /* as sc3_ppx_poll */
+/* the shares of TILES and CONV; for tests too */
+int sc3_ppl_tiles(const struct sc3_ppl *o, uint32_t tid);
+void sc3_ppl_conv(const struct sc3_ppl *o, uint32_t tid);
+/* the convolution in IN: chunk c (one head, one pass) and, afterwards, the history */
+void sc3_ppl_conv_out(const struct sc3_ppx *m, uint32_t c, uint32_t tid);
+void sc3_ppl_conv_end(const struct sc3_ppl *o, uint32_t tid);
+void sc3_ppl_coef(const struct sc3_ppl *o, uint32_t tid);
+void sc3_ppl_flush(void); /* writes the whole data cache back and empties it */
+/* 2,048 numbers, half <-> single precision */
+void sc3_pp_to_hf(__fp16 *y, const float *x);
+void sc3_pp_to_sf(float *y, const __fp16 *x);
+#endif
+void sc3_ppl_fail(struct sc3_ppl *o, int rc);
+#endif

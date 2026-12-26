@@ -1,0 +1,12 @@
+name: Measurement or hardware report
+description: Speed or accuracy figures, or a result on other hardware
+body:
+  - type: input
+    attributes: {label: Hardware and Linux kernel}
+    validations: {required: true}
+  - type: textarea
+    attributes: {label: "Commit, build switches, model, command"}
+    validations: {required: true}
+  - type: textarea
+    attributes: {label: "Figures, number of repeats, context length, power level"}
+    validations: {required: true}

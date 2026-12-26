@@ -1,0 +1,17 @@
+#!/bin/bash
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/hexed-env.sh"; need HEXAGON_SDK_ROOT
+# run.sh [OBJ]: two-token hyper-connections against one token at a time, in the simulator, with the engine's control code;
+# Q8_0 and Q6_K up, 9 and 8 groups, refusals, then planted faults that must fail. Uses SIMDIR, no DSP.
+# OBJ: a library build's sc3_qwen4_hc_opt.c.obj; without it the file is compiled here with the same flags.
+W=$(cd "$(dirname "$0")/../.." && pwd); cd $W; export OBJ=${1:+$(realpath $1)} S=${SIMDIR:?} W QEMU_LD_PREFIX=$FEX_MNT
+one() { IFS=: read -r t p <<< "$1"; O=$S/$t-$p; mkdir -p $O; T=sim-test/hc-two; D=$W/candidate/engine; X=$D/sc2/sc3_session_dsp; SDK=$HEXAGON_SDK_ROOT; B=$SDK/tools/HEXAGON_Tools/21.0.04/Tools/bin; Q=$(ls -d $SDK/rtos/qurt/computev81*/include/qurt | head -1); I="-I$O -I$D/sc2 -I$X -I$D/dsp -I$Q -I$Q/.. -I$SDK/incs -I$SDK/incs/stddef"
+  F="-mcpu=v81 -mv81 -mhvx=v81 -mhvx-length=128B -mhmx -fvectorize -fno-zero-initialized-in-bss -G0 -fdata-sections -fpic -mllvm -enable-xqf-gen=true -O2 -fPIC -w"; L="-DSC3_TWO_TOK=1 -DSC3_QWEN4_QUASAR=1 -DSC3_QWEN4_HC=1 -DSC3_QWEN4_HC_OPT=1 -DSC3_QWEN4_GDN=1 -DSC3_QWEN4_FA=1 -DSC3_QWEN4_QSA=1 -DSC3_QWEN4_MOE=1 -DSC3_QWEN4_CHAIN=1 -DSC3_MULTI_ARENA=1 -DSC3_QWEN4_MIXED=1"
+  cp $X/sc3_qwen4_hc_opt.c $X/sc3_qwen4_hc_two.inc $O/; case $t in
+    inputs) sed -i 's/DOT(H1, e, he\[1\]\[k\])/DOT(H1, e, he[0][k])/' $O/sc3_qwen4_hc_two.inc;; scale) sed -i 's/(u, elem_sigmoid_hvx(a)), sc\[n\])/(u, elem_sigmoid_hvx(a)), sc[0])/' $O/sc3_qwen4_hc_two.inc;; q6) sed -i 's/s16\[1\]\[2u \* kt/s16[0][2u * kt/' $O/sc3_qwen4_hc_two.inc;; esac
+  [ $t = good ] || ! cmp -s $X/sc3_qwen4_hc_two.inc $O/sc3_qwen4_hc_two.inc || { echo "$1 fault not planted"; exit 1; }
+  o=$OBJ; [ -n "$o" ] && [ $t = good ] || { o=$O/opt.o; ${X86-/usr/bin/FEX} $B/hexagon-clang $F -fno-lto $L $I -c $O/sc3_qwen4_hc_opt.c -o $o || exit 1; }
+  /usr/bin/python3 -B $T/extract.py $O/engine_hc.h && ${X86-/usr/bin/FEX} $B/hexagon-clang $F -flto $L $I -c $D/dsp/elem_hvx.c -o $O/el.o && ${X86-/usr/bin/FEX} $B/hexagon-clang $F -fno-lto $L $I -c $X/sc3_qwen4_hc.c -o $O/hc.o && ${X86-/usr/bin/FEX} $B/hexagon-clang -mv81 -mhvx -mhvx-length=128B -G0 -O1 -w $L $I -c $T/main.c -o $O/main.o && ${X86-/usr/bin/FEX} $B/hexagon-clang -mcpu=v81 -mv81 -mhvx=v81 -mhmx -G0 -w -Wl,--no-threads $O/main.o $O/hc.o $O/el.o $o -lhexagon -lm -o $O/t.elf > $O/build.log 2>&1 || { echo "$1: build failed"; tail -5 $O/build.log; exit 1; }
+  timeout ${LIMIT:-900} nice -n 5 ${X86-/usr/bin/FEX} $B/hexagon-sim --mv81 --simulated_returnval $O/t.elf -- $p > $O/out.log 2>&1; r=$(grep -E '^(PASS|FAIL) part' $O/out.log || echo "no verdict: $(tail -n 1 $O/out.log | cut -c1-120)"); echo "$1 $r | $(grep -E '^(packets|refusals)' $O/out.log | tr '\n' ';') $([ $t = good ] && grep -m3 '^FAIL ' $O/out.log | tr '\n' ';')"
+  [ $t != good ] || [ $p != 0 ] || [ -n "$OBJ" ] || { $B/hexagon-llvm-objdump -d --mattr=+hvxv81,+hvx-length128b $o > $O/opt.dis; echo "lossy saves: $(/usr/bin/python3 -B sim-test/spill.py $O/opt.dis)"; }; }
+mkdir -p "$S"; export -f one; printf '%s\n' ${CASES:-good:0 good:1 good:2 good:3 inputs:0 scale:0 q6:1} | xargs -P ${JOBS:-6} -I{} bash -c 'one {}' | tee $S/res.txt
+[ -n "${CASES:-}" ] || { g=$(grep -cE '^good:[0-9] PASS' $S/res.txt); f=$(grep -cE '^(inputs|scale|q6):[0-9] FAIL' $S/res.txt); echo "HC TWO good $g of 4, planted faults caught $f of 3"; }

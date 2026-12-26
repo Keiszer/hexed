@@ -1,0 +1,15 @@
+#!/bin/bash
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/hexed-env.sh"; need HEXAGON_SDK_ROOT
+# run.sh [OBJ]: several GDN tokens per pass against one at a time, in the simulator, with the engine's control code; cases 0-6 passes, 9 refusals, then planted faults that must fail.
+# OBJ: a library build's sc3_gdn_opt.c.obj; without it the file is compiled here with the same flags.
+W=$(cd "$(dirname "$0")/../.." && pwd); cd $W; export OBJ=${1:+$(realpath $1)} S=${SIMDIR:?} W QEMU_LD_PREFIX=$FEX_MNT
+one() { IFS=: read -r t p <<< "$1"; O=$S/$t-$p; mkdir -p $O; T=sim-test/gdn-tokens; D=$W/candidate/engine; X=$D/sc2/sc3_session_dsp; SDK=$HEXAGON_SDK_ROOT; B=$SDK/tools/HEXAGON_Tools/21.0.04/Tools/bin; Q=$(ls -d $SDK/rtos/qurt/computev81*/include/qurt | head -1); I="-I$O -I$D/sc2 -I$X -I$D/dsp -I$Q -I$Q/.. -I$SDK/incs -I$SDK/incs/stddef"
+  F="-mcpu=v81 -mv81 -mhvx=v81 -mhmx -fvectorize -fno-zero-initialized-in-bss -G0 -fdata-sections -fpic -mllvm -enable-xqf-gen=true -O2 -fPIC -w"; L="-DSC3_QWEN4_GDN=1 -DSC3_QWEN4_GDN_OPT=1 -DSC3_QWEN4_GDN_OPT2=1 -DSC3_TWO_TOK=1 -DSC3_ALL_FORMATS=1 -DSC3_P3_OPT=1 -DSC3_P3_W2=1 -DSC3_P3_W5_8T=1 -DSC3_ACTB_B=1 -DSC3_MULTI_ARENA=1 -DSC3_QWEN4_QUASAR=1 -DSC3_QWEN4_HC=1"
+  cp $X/sc3_gdn_opt.c $O/opt.c; case $t in
+    nocopy) sed -i 's/^\( *\)for (uint32_t k = 0; k < 3u; k++) memcpy(t->ring\[i\].*/\1;/' $O/opt.c;; samestate) sed -i 's/float \*to = t->state\[i\];/float *to = t->state[0];/' $O/opt.c;; swap) sed -i 's/head_token(t, k, m, h);/head_token(t, e - 1u - (k - i), m, h);/' $O/opt.c;; esac
+  [ $t = good ] || ! cmp -s $X/sc3_gdn_opt.c $O/opt.c || { echo "$1 fault not planted"; exit 1; }
+  o=$OBJ; [ -n "$o" ] && [ $t = good ] || { o=$O/opt.o; ${X86-/usr/bin/FEX} $B/hexagon-clang $F -fno-lto $L $I -c $O/opt.c -o $o || exit 1; }
+  /usr/bin/python3 -B $T/extract.py $O/engine_gdn.h && ${X86-/usr/bin/FEX} $B/hexagon-clang $F -flto $L $I -c $X/sc3_gdn.c -o $O/ref.o && ${X86-/usr/bin/FEX} $B/hexagon-clang $F -flto $L $I -c $D/dsp/elem_hvx.c -o $O/el.o && ${X86-/usr/bin/FEX} $B/hexagon-clang -mv81 -mhvx -mhvx-length=128B -G0 -O1 -w $L $I -c $T/main.c -o $O/main.o && ${X86-/usr/bin/FEX} $B/hexagon-clang -mcpu=v81 -mv81 -mhvx=v81 -mhmx -G0 -w -Wl,--no-threads $O/main.o $O/ref.o $O/el.o $o -lhexagon -lm -o $O/t.elf > $O/build.log 2>&1 || { echo "$1: build failed"; tail -5 $O/build.log; exit 1; }
+  timeout ${LIMIT:-900} nice -n 5 ${X86-/usr/bin/FEX} $B/hexagon-sim --mv81 --simulated_returnval $O/t.elf -- $p > $O/out.log 2>&1; r=$(grep -E '^(PASS|FAIL) part' $O/out.log || echo "no verdict: $(tail -n 1 $O/out.log | cut -c1-120)"); echo "$1 $r | $(grep -E '^(pass n|refusals)' $O/out.log | tr '\n' ';' | cut -c1-200) $([ $t = good ] && grep -m3 '^FAIL ' $O/out.log | tr '\n' ';')"; }
+mkdir -p "$S"; export -f one; printf '%s\n' ${CASES:-good:0 good:1 good:2 good:3 good:4 good:5 good:6 good:9 nocopy:1 samestate:1 swap:3} | xargs -P ${JOBS:-6} -I{} bash -c 'one {}' | tee $S/res.txt
+[ -n "${CASES:-}" ] || { g=$(grep -cE '^good:[0-9] PASS' $S/res.txt); f=$(grep -cE '^(nocopy|samestate|swap):[0-9] FAIL' $S/res.txt); echo "GDN TOKENS good $g of 8, planted faults caught $f of 3"; }

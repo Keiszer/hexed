@@ -1,0 +1,22 @@
+/* Text <-> token ids for host_engine: llama.cpp's own tokenizer (vendor/), vocabulary read from the model's GGUF. */
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct he_vocab he_vocab;
+he_vocab *he_vocab_open(const char *gguf, char *err, size_t err_cap);
+void he_vocab_close(he_vocab *v);
+int32_t he_vocab_size(const he_vocab *v);
+/* parse_special: 1 turns markers such as <|im_end|> into their control token, 0 keeps them as plain text.
+ * Returns the count, or -needed when out is too small. */
+int32_t he_vocab_encode(const he_vocab *v, const char *text, size_t len, int parse_special, uint32_t *out, int32_t cap);
+/* Raw bytes of one token (may be part of a UTF-8 character). Control tokens give nothing unless special is 1. */
+int32_t he_vocab_piece(const he_vocab *v, uint32_t id, int special, char *out, int32_t cap);
+int he_vocab_is_eog(const he_vocab *v, uint32_t id);
+/* The model's chat template text, or NULL. */
+const char *he_vocab_chat_template(const he_vocab *v);
+#ifdef __cplusplus
+}
+#endif

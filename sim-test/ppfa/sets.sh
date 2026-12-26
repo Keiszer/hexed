@@ -1,0 +1,6 @@
+#!/bin/bash
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/hexed-env.sh"; need HEXAGON_SDK_ROOT
+# sets.sh OUT: planning of attention over lists with bit sets (sc3_pp_fa_plan.inc) against the scalar version: the same bytes, and the cycles of both. hexagon-sim, no DSP.
+H=$(cd "$(dirname "$0")" && pwd); O=${1:?}; W=$(cd $H/../../candidate/engine && pwd); P=$W/sc2/sc3_session_dsp; mkdir -p $O; export QEMU_LD_PREFIX=$FEX_MNT; SDK=$HEXAGON_SDK_ROOT; B=$SDK/tools/HEXAGON_Tools/21.0.04/Tools/bin; Q=$(ls -d $SDK/rtos/qurt/computev81*/include/qurt | head -1); X=${X86-/usr/bin/FEX}
+$X $B/hexagon-clang -mcpu=v81 -mv81 -mhvx=v81 -mhmx -fvectorize -fno-lto -G0 -mllvm -enable-xqf-gen=true -O2 -w ${CASES:+-DCASES_=$CASES} -DSC3_PPM_SOFT_HMX=1 ${INT:+-DSC3_PP_INT=1} -DSC3_QWEN4_QUASAR=1 -DSC3_ALL_FORMATS=1 -DSC3_QWEN4_FA=1 -DSC3_QWEN4_FA_OPT=1 -DSC3_QWEN4_QSA_BLOCKS=1 -I$P -I$W/sc2 -I$W/dsp -I$Q -I$Q/.. -I$SDK/incs -I$SDK/incs/stddef $H/sets_main.c $H/sets_old.c $W/dsp/elem_hvx.c -lhexagon -lm -Wl,--no-threads -Wl,--unresolved-symbols=ignore-all -Wl,--allow-multiple-definition -o $O/sets.elf > $O/build.log 2>&1 < /dev/null; grep -E 'error' $O/build.log | head -8
+timeout ${LIMIT:-300} $X $B/hexagon-sim --mv81 ${TIMING:+--timing} --simulated_returnval $O/sets.elf > $O/log 2>&1 < /dev/null; grep -E '^(PART|FAIL|SETS)' $O/log || tail -5 $O/log

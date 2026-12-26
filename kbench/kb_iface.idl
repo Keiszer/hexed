@@ -1,0 +1,15 @@
+// FastRPC IDL for the engine kernel timing program.
+#ifndef KB_IDL
+#define KB_IDL
+
+#include "AEEStdDef.idl"
+#include "remote.idl"
+
+interface kb_iface : remote_handle64 {
+    AEEResult test(in uint32 mode, in uint32 fd, in uint64 size,
+                   in uint64 arg0, in uint64 arg1, in uint64 arg2,
+                   rout uint64 out0, rout uint64 out1, rout uint64 out2,
+                   rout int32 stage);
+};
+
+#endif /* KB_IDL */

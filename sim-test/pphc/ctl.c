@@ -1,0 +1,13 @@
+/* The steps of a batched mix with eight real threads. usage: ctl SEED TOKENS [a | f TOKEN]: a = only add; f: that token is refused */
+#include <pthread.h>
+typedef struct dma_ring dma_ring;
+#include SRC
+static struct sc3_pph o; static uint32_t seed; static int res[8]; static uint8_t mem[256] __attribute__((aligned(128)));
+static void *run(void *a) { const uint32_t t = (uint32_t)(uintptr_t)a; rs = seed * 7919u + t * 104729u; uint64_t idle = 0; for (;;) { const int rc = sc3_pph_poll(&o, 0, t); if (rc == 1) { idle = 0; continue; } if (rc) { res[t] = rc; return 0; } sched_yield(); if (++idle > 3000000) { BAD("thread %u stands still", t); res[t] = -99; sc3_pph_fail(&o, -99); return 0; } } }
+int main(int n, char **v) { seed = atoi(v[1]); o.M = atoi(v[2]); o.res = o.inj = (float *)mem; o.gamma = (float *)mem; o.y = (void *)mem; o.x = (void *)mem; o.vtcm = o.down = o.up = mem; o.vtcm_size = SC3_PPH_VTCM; int add = 0; if (n > 3) { if (*v[3] == 'a') { add = 1; o.x = 0; } else FAIL_AT = atoi(v[4]); }
+    if (sc3_pph_reset(&o)) return printf("FAIL reset\n"), 1; pthread_t h[8]; for (uintptr_t i = 0; i < 8; i++) pthread_create(h + i, 0, run, (void *)i); for (int i = 0; i < 8; i++) pthread_join(h[i], 0);
+    const int want = FAIL_AT >= 0 ? -55 : 2; for (int i = 0; i < 8; i++) if (res[i] != want) return printf("FAIL thread %d ends with %d\n", i, res[i]), 1; if (bad) return 1;
+#ifdef SC3_PP_INT
+    if (FAIL_AT < 0 && !add) for (uint32_t t = 0; t < o.M; t += 2) if (!stored[t]) return printf("FAIL token %u is not stored at the end\n", t), 1;
+#endif
+    if (FAIL_AT < 0) for (uint32_t t = 0; t < o.M; t++) if (add ? n_add[t] != 1 : n_fill[t] != 1 || n_inj[t] != 1 || n_out[t] != 1) return printf("FAIL token %u: added %d in %d inj %d out %d\n", t, n_add[t], n_fill[t], n_inj[t], n_out[t]), 1; printf("PASS\n"); if (getenv("CT")) fprintf(stderr, "%d %d\n", atomic_load(&n_placed), atomic_load(&n_cached)); return 0; }

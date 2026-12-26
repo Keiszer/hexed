@@ -1,0 +1,100 @@
+// SC3 S1 session IDL (copy-adapted engine_iface, retained interface
+// name, own build dir). Contract: the sc3-session design note
+// Session control only: the data path is dspqueue packets,
+// never invokes.
+//
+// Session init: ONE invoke per session -- import the queue, vote
+// power, acquire+hold VTCM for the whole session, HAP_mmap2 BOTH
+// arenas (W weights + S session scratch, mode 0), validate the
+// host-built header in W's reserve (counts/dims, 197 descriptors,
+// BF16 KV table, canonical S layout, VTCM need) BEFORE acquiring
+// VTCM, register the persistent callback worker. The session mode
+// arg is dropped (mode-agnostic; the per-descriptor mode set is the
+// guard). Fault (fault-terminal status or transport error) => the
+// HOST tears this session down (QUIT + session_stop) and reopens in
+// a fresh process; a faulted session is never retried in-session.
+#ifndef ENGINE_IFACE_IDL
+#define ENGINE_IFACE_IDL
+
+#include "AEEStdDef.idl"
+#include "remote.idl"
+
+interface engine_iface : remote_handle64 {
+    // Import queue_id, vote power, acquire+hold VTCM, mmap W+S,
+    // validate the header, register the packet worker.
+    // stage: 90 busy, 41 nth!=8, 43 size 0/>2GiB, 44 mmap fail
+    // (arena_rc 1001=W / 1002=S), 45 header, 46 desc, 48 KV/S,
+    // 47 ringmem, 42 VTCM-need, 5 VTCM acquire, 6 import.
+    // PASS requires stage==8 (4 = degraded, not a native gate).
+    AEEResult session_init(in uint64 queue_id, in uint32 nth,
+                           in uint32 w_fd, in uint64 w_size,
+                           in uint32 s_fd, in uint64 s_size,
+                           rout int32 stage, rout uint32 import_rc,
+                           rout uint32 power_rc, rout uint32 vtcm_rc,
+                           rout uint32 arena_rc, rout uint32 worker_tid,
+                           rout uint64 vtcm_base, rout uint32 vtcm_size,
+                           rout uint64 w_va, rout uint64 s_va);
+    // Stop worker, close DSP-side queue, munmap both arenas,
+    // release VTCM, restore DCVS. Quit packet must precede this.
+    AEEResult session_stop(rout int32 stop_rc, rout uint32 close_rc,
+                           rout uint32 join_rc, rout uint64 packets_seen);
+    // Worker + fault counters (persistence proof): packets handled,
+    // compute/transport tokens, bad packets, guard refusals, fault
+    // packets, GEMV calls.
+    AEEResult session_stats(rout uint64 packets_seen, rout uint64 last_seq,
+                            rout uint32 worker_tid, rout uint32 alive,
+                            rout uint32 last_err, rout uint64 bad_packets,
+                            rout uint64 guard_refusals, rout uint64 fault_packets,
+                            rout uint64 tokens_computed, rout uint64 transport_tokens,
+                            rout uint64 gemv_calls, rout uint64 gemv_bad,
+                            rout uint32 use_callbacks, rout uint32 fault_terminal);
+    // Multi-arena init (SC3_MULTI_ARENA, fallback:
+    // QAIC on this stack rejects array params `fds[]` and `fds[32]`
+    // (probe logs in DEV EV attempts/dq1-2-idl-probe*.log), so the
+    // plan-sanctioned fixed-slot form is used. Q1-2 widens the slots
+    // w0..w3 -> w0..w7 (<=8 weight arenas/PD). Unused slots fd=0,size=0.
+    // stage: 90 busy, 41 nth!=8, 43 per-arena size 0/>=2GiB,
+    // 44 mmap fail (arena_rc 1001+arena_id=W[i] / 1002=S),
+    // 45 header/table, 46 desc/norm/overlap, 48 KV/S,
+    // 47 ringmem, 42 VTCM-need, 5 VTCM acquire, 6 import.
+    // PASS requires stage==8.
+    AEEResult session_init_ma(in uint64 queue_id, in uint32 nth,
+                              in uint32 w0_fd, in uint64 w0_size,
+                              in uint32 w1_fd, in uint64 w1_size,
+                              in uint32 w2_fd, in uint64 w2_size,
+                              in uint32 w3_fd, in uint64 w3_size,
+                              in uint32 w4_fd, in uint64 w4_size,
+                              in uint32 w5_fd, in uint64 w5_size,
+                              in uint32 w6_fd, in uint64 w6_size,
+                              in uint32 w7_fd, in uint64 w7_size,
+                              in uint32 s_fd, in uint64 s_size,
+                              rout int32 stage, rout uint32 import_rc,
+                              rout uint32 power_rc, rout uint32 vtcm_rc,
+                              rout uint32 arena_rc, rout uint32 worker_tid,
+                              rout uint64 vtcm_base, rout uint32 vtcm_size,
+                              rout uint64 w_va, rout uint64 s_va);
+    // Q1-4 batched arena adder (SC3_MULTI_PD_EXTVA): maps table
+    // entries [first_tab_idx, first_tab_idx+n_batch) in arena0 table
+    // order, <=8 fixed slots/call (same encoding discipline as
+    // session_init_ma). Unused batch slots fd=0,size=0. stage:
+    // 49 incomplete (more batches remain), 8 complete (PASS),
+    // 43 size/order refusal (arena_rc 9101..9107+idx), 44 map fail
+    // (arena_rc 1001+idx W / 1002+j S), 48 KV/S on completion.
+    // OFF/EXTVa-off stub refuses (arena_rc=9101, never maps).
+    AEEResult session_add_arenas(in uint32 first_tab_idx,
+                                  in uint32 n_batch,
+                                  in uint32 a0_fd, in uint64 a0_size,
+                                  in uint32 a1_fd, in uint64 a1_size,
+                                  in uint32 a2_fd, in uint64 a2_size,
+                                  in uint32 a3_fd, in uint64 a3_size,
+                                  in uint32 a4_fd, in uint64 a4_size,
+                                  in uint32 a5_fd, in uint64 a5_size,
+                                  in uint32 a6_fd, in uint64 a6_size,
+                                  in uint32 a7_fd, in uint64 a7_size,
+                                  rout int32 stage, rout uint32 arena_rc,
+                                  rout uint64 va_first);
+    // Trivial invoke (debug-transport reference point only).
+    AEEResult ping(in uint32 x, rout uint32 y);
+};
+
+#endif /* ENGINE_IFACE_IDL */
