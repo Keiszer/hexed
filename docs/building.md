@@ -38,7 +38,7 @@ Qualcomm's terms say about built files is not clear to us ([sdk.md](sdk.md)).
 
 ## For other devices
 
-The folder can also run on another ARM64 Linux machine, if its NPU is a Hexagon v81 or v79 ([Snapdragon 8 Elite](snapdragon-8-elite.md), not tried there yet).
+The folder can also run on another ARM64 Linux machine, if its NPU is a Hexagon v81 or v79 with 8 vector units (the [Snapdragon 8 Elite](snapdragon-8-elite.md) of the Odin 3 Portal has 6 and is refused).
 A second library is added, and `PORTABLE=1` refuses anything that only this laptop's processor or system has:
 
 ```sh

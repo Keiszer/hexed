@@ -7,7 +7,7 @@ please report them.
 
 | | Needed |
 |---|---|
-| Laptop | Snapdragon X2 Elite (Hexagon v81). For a Snapdragon 8 Elite there is an [untried version](snapdragon-8-elite.md). First-generation Snapdragon X laptops have a Hexagon v73: hexed does not run on them |
+| Laptop | Snapdragon X2 Elite (Hexagon v81). A Snapdragon 8 Elite [does not run Qwen4 models yet](snapdragon-8-elite.md). First-generation Snapdragon X laptops have a Hexagon v73: hexed does not run on them |
 | System | Linux with the FastRPC kernel driver. Developed on one prerelease distribution with a 7.4 release-candidate kernel; nothing else has been tried |
 | DSP firmware | the compute DSP's firmware and the FastRPC "shell" files for it |
 | Memory | about 20 GB **free** for Quasar at 32,768 tokens of context, about 21 GB at 131,072. The development laptop has 32 GB |
@@ -52,7 +52,7 @@ sha256sum -c hexed-v0.1.0-pre.1-linux-arm64.tar.gz.sha256
 tar -xzf hexed-v0.1.0-pre.1-linux-arm64.tar.gz -C ~
 ```
 
-You then have `~/hexed`; keep the folder where it is. It holds one version for the X2 and one for the Snapdragon 8 Elite and takes the one that fits:
+You then have `~/hexed`; keep the folder where it is. It holds one version for Hexagon v81 (the X2) and one for v79, takes the one that fits, and says so if none does:
 
 ```sh
 ~/hexed/hexed-engine --npu
