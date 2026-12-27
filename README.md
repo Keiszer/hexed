@@ -23,10 +23,10 @@ Also needed: Linux with FastRPC, about 20 GB of free memory for the Quasar model
 
 ## Install
 
-For ARM64 Linux; installs or updates `~/hexed`. Packages and checks first: [docs/setup.md](docs/setup.md#2-install).
+For ARM64 Linux; installs or updates `~/hexed` ([the script](install.sh)). Packages and checks first: [docs/setup.md](docs/setup.md#2-install).
 
 ```sh
-( set -e; ! pgrep -x 'hexed|hexed-engine' >/dev/null || { echo "stop hexed first"; exit 1; }; V=$(curl -fsSL 'https://api.github.com/repos/Keiszer/hexed/releases?per_page=1' | grep -m1 -o '"tag_name": *"[^"]*"' | cut -d'"' -f4); F=hexed-$V-linux-arm64.tar.gz; U=https://github.com/Keiszer/hexed/releases/download/$V; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; cd "$T"; curl -fLO "$U/$F"; curl -fLO "$U/$F.sha256"; sha256sum -c "$F.sha256"; tar -xzf "$F" -C "$HOME"; "$HOME/hexed/hexed-engine" --npu )
+curl -fsSL https://raw.githubusercontent.com/Keiszer/hexed/main/install.sh | sh
 ```
 
 ## Run
