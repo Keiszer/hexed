@@ -45,7 +45,14 @@ sudo apt install libyaml-0-2 libbsd0 libgomp1 libstdc++6 acl curl bubblewrap tmu
 The NPU's driver and firmware are not among them: they come with the kernel and from the maker of the device, see section 3.
 The package names were checked on Fedora only.
 
-**hexed.** Download it, check it, unpack it:
+**hexed, in one line.** It takes the newest pre-release, checks it, unpacks it to `~/hexed` (your `configs` stay) and asks the NPU what it is.
+It stops if hexed is running, and needs no root. Read it before you paste it:
+
+```sh
+( set -e; ! pgrep -x 'hexed|hexed-engine' >/dev/null || { echo "stop hexed first"; exit 1; }; V=$(curl -fsSL 'https://api.github.com/repos/Keiszer/hexed/releases?per_page=1' | grep -m1 -o '"tag_name": *"[^"]*"' | cut -d'"' -f4); F=hexed-$V-linux-arm64.tar.gz; U=https://github.com/Keiszer/hexed/releases/download/$V; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; cd "$T"; curl -fLO "$U/$F"; curl -fLO "$U/$F.sha256"; sha256sum -c "$F.sha256"; tar -xzf "$F" -C "$HOME"; "$HOME/hexed/hexed-engine" --npu )
+```
+
+**Or step by step,** with a version of your choice:
 
 ```sh
 curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.3/hexed-v0.1.0-pre.3-linux-arm64.tar.gz
