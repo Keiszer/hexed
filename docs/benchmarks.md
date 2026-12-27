@@ -1,6 +1,43 @@
 # Speed and accuracy
 
-All figures are from one laptop, in December 2026. They are not a promise for another machine.
+Measured in December 2026 on one device per chip. They are not a promise for another machine. The settings: [tuning.md](tuning.md).
+
+## This release on the X2 Elite
+
+Quasar IQ3_S, processor limited to 2.8 GHz, engram table read from the SSD.
+
+Reading, batches of 4,096, 4-bit cache, context 98,304, no drafting (median of 2 to 3 passes):
+
+| Prompt | Time | Tokens per second | Before this change |
+|---|---|---|---|
+| 16,507 tokens | 7.91 s | 2,086 | 10.1 s |
+| 87,118 tokens | 44.8 s | 1,943 | 55.2 s |
+
+"Before" is a development version of the same night, not `v0.1.0-pre.2`.
+
+With drafting and a context of 200,000 (**one pass each**):
+
+| Prompt | Reading | Reading, tokens/s | Writing, tokens/s |
+|---|---|---|---|
+| 6,375 tokens | 3.29 s | 1,938 | 52.3 |
+| 85,321 tokens | 44.6 s | 1,914 | 50.6 |
+
+Five short answers of 25 to 160 tokens in two chats wrote 41.5 to 71.2 tokens per second (one pass).
+
+## This release on the 8 Elite
+
+Odin 3 Portal, IQ2_XXS, four NPU sessions, context 4,096, `--compact`, batches of 1,536, **one pass each**.
+
+| Test | Tokens per second | With `QUASAR_PREFILL=0` |
+|---|---|---|
+| Writing | 22.0 (20.7 to 21.0 after 3,900 tokens) | 21.9 (1,000 tokens in one go) |
+| Reading 1,497 / 1,498 tokens | | 882 / 945 |
+| Reading 3,877 / 3,882 tokens | 1,050 / 1,047 | 855 / 921 |
+
+Ready after 12 to 13 s. The run with the default settings came last, so a warmer cache may be part of its gain. Measured
+with our own build of the same version (hexed 206f171d); the release package is a new build of it and has not run on that device.
+
+# An earlier build (2026-12-25)
 
 ## How they were measured
 
@@ -24,7 +61,7 @@ Tokens per second. Prompts are read in batches; the batch size is the number of 
 | 8,192 | 2,267 | 1,980 |
 
 16,000: median of three passes. 87,095: one pass each; three more passes at 4,096 gave 1,862 to 1,872. Engine
-`f845094d`, run `2026-12-25-a1-flat2-dev`. Eight different texts of about 4,500 tokens were read at 1,845 to 2,081
+Eight different texts of about 4,500 tokens were read at 1,845 to 2,081
 (batches of 2,048) and 2,006 to 2,301 (4,096).
 
 ## Writing, one token at a time
@@ -35,28 +72,12 @@ Tokens per second. Prompts are read in batches; the batch size is the number of 
 | 8,192 | 24.65 | 40.6 |
 | 86,845 | 25.27 | 39.6 |
 
-Means of 6 to 10 passes each, runs `2026-12-25-a1-five-short` and `-five-long`. The same engine varies by about 1 % between passes.
+Means of 6 to 10 passes each. The same engine varies by about 1 % between passes.
 
 **A real chat is a little slower.** hexed wrote new text with temperature at 40 to 41 tokens per second at short context, on battery, with
 nothing else running. While a browser, a file indexer and compilers were busy beside it, chats ran at about 37: the other programs
 probably compete for memory and processor. These tables repeat the same text without temperature; a chat needs new entries of the
 engram table from the SSD for every token.
-
-## How the speed developed
-
-One token at a time after 8,192 tokens of context, all on 2026-12-25:
-
-| ms per token | Run |
-|---|---|
-| 31.0 | start, in `2026-12-25-a1-farows-dev` |
-| 28.8 | `2026-12-25-a1-farows-dev` |
-| 27.5 | `2026-12-25-a1-wait-dev` (a fix in how the DSP waits for memory) |
-| 25.5 | `2026-12-25-a1-wait-dev` (next change) |
-| 24.4 | `2026-12-25-a1-newdma-dev` |
-| 24.65 | `2026-12-25-a1-five-short`, after a repair of loops that could crash the NPU, which cost a little |
-
-Reading a 2,048-token prompt went from 35 tokens per second one token at a time to 955 in batches of 1,920 on
-2026-12-23, and to the figures above with many later changes.
 
 ## Accuracy against llama.cpp
 
@@ -76,14 +97,13 @@ positions of each are compared. **KLD** says how far the engine's token probabil
 | German | 0.0134 | 0.0164 | 0.0121 |
 | **All** | **0.0165** | **0.0168** | **0.0146** |
 
-The engine's likeliest token is the same as llama.cpp's at 94.6% (2,048) and 94.7% (4,096) of positions. Engine
-columns: `2026-12-25-a1-flat2-dev`; llama.cpp column: `2026-12-25-a1-acc-texts-dev`, same texts. On one 16,000-token
+The engine's likeliest token is the same as llama.cpp's at 94.6% (2,048) and 94.7% (4,096) of positions. On one 16,000-token
 text the distance was 0.030 to 0.036, depending on batch size. The engine is a little further from llama.cpp than
 llama.cpp is from itself, most on Spanish.
 
 ## Qwen3 1.7B
 
-From a test on 2026-12-22 with an earlier engine (`2026-12-22-a1-battery-r4`): Q4_0 weights, 8-bit cache with key
+From a test on 2026-12-22 with an earlier engine: Q4_0 weights, 8-bit cache with key
 correction, 1,024 tokens.
 
 | | Result |

@@ -56,8 +56,17 @@ static int run1(int t) { int rc = 0; struct res *r = &one[t]; J.x = x[t]; J.logi
     for (uint32_t s = 0; s < SC3_MOEO_NSTEP && !rc; s++) { uint64_t most = 0; if (s == SC3_MOEO_EXP) continue; if (s == SC3_MOEO_GU) { if ((rc = sc3_moeo_pick(r->lg, r->id, r->w))) break; for (int k = 0; k < 8; k++) { J.wgt[k] = r->w[k]; J.gate[k] = at(0, r->id[k]); J.up[k] = at(1, r->id[k]); J.down[k] = at(2, r->id[k]); } atomic_store(&O.routed, 1u); }
         for (int i = 0; i < 8; i++) TIMED(c1, sc3_moeo_step(&O, R[i], i, s)) c1[s] += most; } 
     for (int i = 0; i < 2048; i++) want[t][i] = (__fp16)r->mo[i]; return rings(rc); }
+/* what the block loads for the mix behind it (sc3_moef.carry): set in main for a further run, which must give the same bytes and leave these in place */
+static uint8_t next_[SC3_MOEF_CARRY_U * SC3_MOEF_UNIT_B] A; static int with; static __fp16 yb[8 * 2048] A;
 /* the experts lie one after another in the engine; here only the chosen ones exist, so the case numbers them by place: base + e * stride needs e = place */
-static int fewer(int down_order, int lt) { int rc = 0; memset(vt, 0xA5, VTSZ); memset(yh, 0x7E, sizeof yh); T.M = M; if (!sc3_moef_ok(&T)) { printf("FAIL ok\n"); exit(11); } sc3_moef_reset(&T);
+#if defined SC3_QK_SWITCH && OFF & 0x400000
+static uint8_t nearb[SC3_MOEF_NEAR_B + 128] A;
+static int left_; /* 1: what older steps left stays there; 2: without the shared inputs */
+#define NEAR_SET() do { if (!left_) memset(nearb, 0x5A, sizeof nearb); T.near = left_ == 2 ? NULL : nearb; } while (0) /* junk before every run: a byte that nobody wrote, or that is read too early, shows */
+#else
+#define NEAR_SET() (T.near = NULL)
+#endif
+static int fewer(int down_order, int lt) { int rc = 0; NEAR_SET(); memset(vt, 0xA5, VTSZ); memset(yh, 0x7E, sizeof yh); T.M = M; T.carry = with ? (uintptr_t)next_ : 0; if (!sc3_moef_ok(&T)) { printf("FAIL ok\n"); exit(11); } sc3_moef_reset(&T);
     for (uint32_t s = 0; s < SC3_MOEO_NSTEP && !rc; s++) { uint64_t most = 0; if (s == SC3_MOEO_GU) { rc = sc3_moef_choose(&T); if (!rc) rc = sc3_moef_route(&T); if (rc) break;
             for (uint32_t i = 0; i < T.ne; i++) { uint32_t p = 0; while (p < h[7] && h[32 + p] != T.expert[i]) p++; if (p == h[7]) { printf("FAIL expert %u is not in the case\n", (unsigned)T.expert[i]); exit(12); } T.expert[i] = p; } atomic_store(&T.sync.routed, 1u); }
         if (T.unit && (s == SC3_MOEO_GU || s == SC3_MOEO_DOWN)) { rc = pieces(s, ORDER, lt, &most); c2[s] = most; continue; }
@@ -76,8 +85,22 @@ int main(void) { h = (const uint32_t *)kase; M = h[16]; int fails = 0, rc; SIM_A
     T.M = M; if (!sc3_moeo_ok(&J, VTSZ) || !sc3_moef_ok(&T)) { printf("FAIL ok: %u KB, slot %u shared %u %u x %u x %u h %u\n", (unsigned)(T.need >> 10), (unsigned)T.slot_b, (unsigned)T.sh_b, (unsigned)T.shd_b, (unsigned)T.nx, (unsigned)T.act_x_b, (unsigned)T.act_h_b); return 1; } { struct sc3_moef z = T; z.vtcm_size = T.need - 1u; if (sc3_moef_ok(&z)) { printf("FAIL too small a map accepted\n"); fails++; } z = T; z.M = 9; if (sc3_moef_ok(&z)) { printf("FAIL nine tokens accepted\n"); fails++; } z = T; z.mode[1] = 0; if (sc3_moef_ok(&z)) { printf("FAIL an unknown format was accepted\n"); fails++; } }
     unsigned long long b1, b2; for (uint32_t t = 0; t < M; t++) if ((rc = run1(t))) { printf("FAIL one token rc %d\n", rc); fails++; } b1 = nbytes; nbytes = 0; for (int i = 0; i < 64; i++) ((uint16_t *)ya)[M * 2048 + i] = 0x7E7E;
     if (PART < 4) { rc = fewer(PART & 1, PART >> 1 ? PART : 0); b2 = nbytes; if (rc) { printf("FAIL few tokens rc %d\n", rc); fails++; } fails += same("pass");
+        { const uint32_t need = T.need; memcpy(yb, ya, M * 4096); for (uint32_t i = 0; i < sizeof next_ / 4; i++) ((uint32_t *)next_)[i] = i * 2654435761u; with = 1; rc = fewer(PART & 1, PART >> 1 ? PART : 0); with = 0;
+          if (rc) { printf("FAIL with the next mix's weights: rc %d\n", rc); fails++; } if (memcmp(yb, ya, M * 4096)) { printf("FAIL other results with the next mix's weights\n"); fails++; } fails += same("with the next mix's weights");
+          if (T.carry && memcmp(next_, vt + SC3_MOEF_CARRY_AT, T.carry_u * SC3_MOEF_UNIT_B)) { printf("FAIL the next mix's weights are not in place\n"); fails++; } printf("the next mix's weights: %s, %u units, map %u KB, without %u KB\n", T.carry ? "loaded" : "NO ROOM", (unsigned)T.carry_u, (unsigned)(T.need >> 10), (unsigned)(need >> 10)); }
         unsigned long long s1 = 0, s2 = 0; for (int s = 0; s < SC3_MOEO_NSTEP; s++) { s1 += c1[s]; s2 += c2[s]; } printf("experts %u for %u, map %u KB | bytes %llu -> %llu | busiest thread, sum of steps %llu -> %llu | gate+up %llu -> %llu down %llu -> %llu stage %llu -> %llu router %llu -> %llu swiglu %llu -> %llu\n", (unsigned)T.ne, (unsigned)(8 * M), (unsigned)(T.need >> 10), b1, b2, s1, s2, c1[3], c2[3], c1[5], c2[5], c1[0], c2[0], c1[1], c2[1], c1[4], c2[4]); }
     else { for (uint32_t t = 0; t < M; t += M > 1 ? M - 1 : 1) { const __fp16 was = xh[t][900]; xh[t][900] = (__fp16)NAN; rc = fewer(t & 1, 0); if (rc != -55) { printf("FAIL NaN in token %u: rc %d\n", (unsigned)t, rc); fails++; } xh[t][900] = was; } rc = fewer(0, 0); if (rc) { printf("FAIL after a refusal rc %d\n", rc); fails++; } fails += same("after a refusal"); if (!fails) printf("refusals clean\n"); }
     for (int i = 0; i < 64; i++) if (((uint16_t *)ya)[M * 2048 + i] != 0x7E7E) { printf("FAIL wrote past the result\n"); fails++; break; }
     for (int i = 0; i < 128; i++) if (vt[VTSZ + i] != 0x5A) { printf("FAIL wrote past the map\n"); fails++; break; }
+#if defined SC3_QK_SWITCH && OFF & 0x400000
+    if (PART < 4) { /* checks with the tokens in other places and in other numbers, the bit on, off and on again: each must give what it gives without the bit, whatever the step before left */
+        const uint32_t M0 = M; static __fp16 k_[2048], yo[8 * 2048] A; int n = 0;
+        for (uint32_t m = M0; m >= 1u; m -= m > 3u ? 2u : 1u) {
+            memcpy(k_, xh[0], 4096); for (uint32_t t = 0; t + 1u < M0; t++) memcpy(xh[t], xh[t + 1u], 4096); memcpy(xh[M0 - 1u], k_, 4096); M = m;
+            left_ = 2; rc = fewer(PART & 1, 0); memcpy(yo, ya, m * 4096); if (rc) { printf("FAIL leftovers, off: rc %d\n", rc); fails++; }
+            left_ = 1; rc = fewer(PART & 1, 0); n++; if (rc || memcmp(yo, ya, m * 4096)) { printf("FAIL %u tokens after a step with others: other results, rc %d\n", (unsigned)m, rc); fails++; }
+            left_ = 2; rc = fewer(PART & 1, 0); if (rc || memcmp(yo, ya, m * 4096)) { printf("FAIL %u tokens without the bit after a step with it, rc %d\n", (unsigned)m, rc); fails++; } }
+        M = M0; left_ = 0; printf("the next numbers of tokens, on and off in turns: %d\n", n); }
+    { int w = 0; for (uint32_t i = 0; i < SC3_MOEF_NEAR_B; i++) w += nearb[i] != 0x5A; for (int i = 0; i < 128; i++) if (nearb[SC3_MOEF_NEAR_B + i] != 0x5A) { printf("FAIL wrote past the shared inputs\n"); fails++; break; } printf("shared inputs: %d bytes written\n", w); if (!w) { printf("FAIL the shared inputs were not used\n"); fails++; } }
+#endif
     printf("%s\n", fails ? "FAIL" : "PASS"); return fails != 0; }

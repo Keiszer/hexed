@@ -101,19 +101,35 @@ INL void strip2_701(const uint8_t *strip, const uint8_t *const act[2], uint32_t 
     }
     EACH out[k][at] = acc[k];
 }
-#define STRIPS2(M, CALL) static __attribute__((noinline)) void strips2_##M(const uint8_t *s, const uint8_t *const act[2], uint32_t nb, uint32_t n, HVX_Vector *out[2]) { \
+#define STRIPS2(M, CALL) static __attribute__((noinline)) SC3_LOOP_PLACE void strips2_##M(const uint8_t *s, const uint8_t *const act[2], uint32_t nb, uint32_t n, HVX_Vector *out[2]) { if (M == 756) { SC3_LOOP_NOP } \
     for (uint32_t i = 0; i < n; i++, s += nb * 8u * sc3_tb_##M) CALL; }
-STRIPS2(753, strip2_753(s, act, nb, out, i)) STRIPS2(740, strip2_pk(740u, s, act, nb, out, i)) STRIPS2(752, strip2_pk(752u, s, act, nb, out, i)) STRIPS2(756, strip2_pk(756u, s, act, nb, out, i))
+STRIPS2(753, strip2_753(s, act, nb, out, i)) STRIPS2(752, strip2_pk(752u, s, act, nb, out, i)) STRIPS2(756, strip2_pk(756u, s, act, nb, out, i))
+#if !defined SC3_QK_SCALAR || !defined SC3_ALL_FORMATS || defined SC3_QK_SWITCH /* else in sc3_qk_scalar.inc */
+STRIPS2(740, strip2_pk(740u, s, act, nb, out, i))
+#endif
+#if defined SC3_QK_SCALAR && defined SC3_ALL_FORMATS && defined SC3_QK_SWITCH
+static void strips2_740_any(const uint8_t *s, const uint8_t *const act[2], uint32_t nb, uint32_t n, HVX_Vector *out[2]) { if (SC3_QK_ON(SC3_QK_P_SCALAR)) strips2_740_sca(s, act, nb, n, out); else strips2_740(s, act, nb, n, out); }
+#define strips2_740 strips2_740_any
+#endif
 #define sc3_tb_701 2048u
 STRIPS2(701, strip2_701(s, act, nb, out, i))
 #include "sc3_iq3_loops2.inc"
-int sc3_qk_two_ok(uint32_t mode) { return mode == 701u || mode == 740u || mode == 752u || mode == 753u || mode == 756u || mode == 761u || mode == 762u; }
+#if __HVX_ARCH__ >= 79
+#include "sc3_iq2_loops2.inc"
+#define IQ2_TWO(m) ((m) >= 765u && (m) <= 768u)
+#define IQ2_CASES(...) case 765u: strips2_765(__VA_ARGS__); break; case 766u: strips2_766(__VA_ARGS__); break; case 767u: strips2_767(__VA_ARGS__); break; case 768u: strips2_768(__VA_ARGS__); break;
+#else
+#define IQ2_TWO(m) 0
+#define IQ2_CASES(...)
+#endif
+int sc3_qk_two_ok(uint32_t mode) { return mode == 701u || mode == 740u || mode == 752u || mode == 753u || mode == 756u || mode == 761u || mode == 762u || IQ2_TWO(mode); }
 void sc3_qk_strips2(uint32_t mode, const uint8_t *s, const uint8_t *const act[2], uint32_t K, uint32_t n, HVX_Vector *const o[2]) {
     const uint32_t nb = K / 256u; HVX_Vector *out[2] = { o[0], o[1] };
     switch (mode) {
     case 701u: strips2_701(s, act, nb, n, out); break;
     case 740u: strips2_740(s, act, nb, n, out); break; case 752u: strips2_752(s, act, nb, n, out); break;
     case 753u: strips2_753(s, act, nb, n, out); break; case 756u: strips2_756(s, act, nb, n, out); break;
+    IQ2_CASES(s, act, nb, n, out)
     case 761u: strips2_761(s, act, nb, n, out); break; default: strips2_762(s, act, nb, n, out); break;
     }
 }
@@ -158,6 +174,7 @@ int sc3_qk_finish2(const struct sc3_qk_job2 *q, dma_ring *r, uint32_t tid) {
         case 701u: strips2_701(s, act, nb, 1u, out); break;
         case 740u: strips2_740(s, act, nb, 1u, out); break; case 752u: strips2_752(s, act, nb, 1u, out); break;
         case 753u: strips2_753(s, act, nb, 1u, out); break; case 756u: strips2_756(s, act, nb, 1u, out); break;
+        IQ2_CASES(s, act, nb, 1u, out)
         case 761u: strips2_761(s, act, nb, 1u, out); break; default: strips2_762(s, act, nb, 1u, out); break;
         }
     }

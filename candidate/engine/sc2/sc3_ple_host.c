@@ -125,15 +125,21 @@ int sc3_ple_rows(const struct sc3_ple_keys *k, const int32_t win[3], uint32_t ro
     return 0;
 }
 static float half(uint16_t h) { const int e = h >> 10 & 31, m = h & 1023; const float v = e == 31 ? (m ? NAN : INFINITY) : e ? ldexpf((float)(1024 + m), e - 25) : ldexpf((float)m, -24); return h >> 15 ? -v : v; }
-int sc3_ple_gather(const struct sc3_ple_table *t, const uint32_t rows[SC3_PLE_HEADS], float out[SC3_PLE_EMB]) {
-    static const int8_t nl[16] = { -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113 };
-    uint8_t raw[SC3_PLE_HEADS][SC3_PLE_DIM * 2]; float v[SC3_PLE_EMB], *p = v;
+int sc3_ple_read(const struct sc3_ple_table *t, const uint32_t rows[SC3_PLE_HEADS], uint8_t *raw) {
     for (int h = 0; h < SC3_PLE_HEADS; h++) if (rows[h] >= t->n_rows) return -1;
     for (int h = 0; h < SC3_PLE_HEADS; h++) (void)posix_fadvise(t->fd, (off_t)(t->data + rows[h] * t->row_bytes), (off_t)t->row_bytes, POSIX_FADV_WILLNEED); /* all 16 reads in flight at once */
-    for (int h = 0; h < SC3_PLE_HEADS; h++) for (size_t n = 0; n < t->row_bytes;) { const ssize_t g = pread(t->fd, raw[h] + n, t->row_bytes - n, (off_t)(t->data + rows[h] * t->row_bytes + n)); if (g <= 0) return -1; n += (size_t)g; }
-    for (int h = 0; h < SC3_PLE_HEADS; h++)
-        if (t->type == 30) for (int i = 0; i < SC3_PLE_DIM; i++, p++) { const uint32_t u = (uint32_t)(raw[h][2*i] | raw[h][2*i+1] << 8) << 16; memcpy(p, &u, 4); }
-        else for (int b = 0; b < SC3_PLE_DIM / 32; b++) { const uint8_t *q = raw[h] + 18 * b; const float s = half((uint16_t)(q[0] | q[1] << 8)); for (int i = 0; i < 16; i++) { p[i] = s * nl[q[2+i] & 15]; p[16+i] = s * nl[q[2+i] >> 4]; } p += 32; }
+    for (int h = 0; h < SC3_PLE_HEADS; h++, raw += t->row_bytes) for (size_t n = 0; n < t->row_bytes;) { const ssize_t g = pread(t->fd, raw + n, t->row_bytes - n, (off_t)(t->data + rows[h] * t->row_bytes + n)); if (g <= 0) return -1; n += (size_t)g; }
+    return 0;
+}
+int sc3_ple_floats(const struct sc3_ple_table *t, const uint8_t *raw, float out[SC3_PLE_EMB]) {
+    static const int8_t nl[16] = { -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113 };
+    float v[SC3_PLE_EMB], *p = v;
+    for (int h = 0; h < SC3_PLE_HEADS; h++, raw += t->row_bytes)
+        if (t->type == 30) for (int i = 0; i < SC3_PLE_DIM; i++, p++) { const uint32_t u = (uint32_t)(raw[2*i] | raw[2*i+1] << 8) << 16; memcpy(p, &u, 4); }
+        else for (int b = 0; b < SC3_PLE_DIM / 32; b++) { const uint8_t *q = raw + 18 * b; const float s = half((uint16_t)(q[0] | q[1] << 8)); for (int i = 0; i < 16; i++) { p[i] = s * nl[q[2+i] & 15]; p[16+i] = s * nl[q[2+i] >> 4]; } p += 32; }
     for (int i = 0; i < SC3_PLE_EMB; i++) if (!isfinite(v[i])) return -1;
     memcpy(out, v, sizeof v); return 0;
+}
+int sc3_ple_gather(const struct sc3_ple_table *t, const uint32_t rows[SC3_PLE_HEADS], float out[SC3_PLE_EMB]) {
+    uint8_t raw[SC3_PLE_HEADS * SC3_PLE_DIM * 2]; return sc3_ple_read(t, rows, raw) || sc3_ple_floats(t, raw, out) ? -1 : 0;
 }

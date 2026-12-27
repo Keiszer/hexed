@@ -78,7 +78,7 @@ static void up_strip(const struct sc3_pph *o, const uint8_t *up, uint32_t i) {
 static void up_four(const struct sc3_pph *o, const uint8_t *up, uint32_t s) { /* strips s to s + 3 of the matrix that begins at up */
     float sc[32] __attribute__((aligned(128))); int32_t su[32] __attribute__((aligned(128))); 
     for (uint32_t i = s; i < s + 4u; i++) { if (o->up_mode == 753u) { up_strip(o, up, i); continue; }
-        sc3_qk_bytes(o->up_mode, up, 256u, o->up_ord, i, i + 1u, o->vtcm + H1_WU, (float *)((uintptr_t)sc - i * 128u), (int32_t *)((uintptr_t)su - i * 128u)); int_bank(o->vtcm + H1_BKU + i * 256u, (HVX_Vector *)(o->vtcm + H1_SU) + i, su, sc, int_e(256u), 1.0f); }
+        SC3_QK_BYTES_ONE(o->up_mode, up, 256u, o->up_ord, i, o->vtcm + H1_WU, (float *)((uintptr_t)sc - i * 128u), (int32_t *)((uintptr_t)su - i * 128u)); int_bank(o->vtcm + H1_BKU + i * 256u, (HVX_Vector *)(o->vtcm + H1_SU) + i, su, sc, int_e(256u), 1.0f); }
 }
 static void up_bytes(const struct sc3_pph *o, uint32_t s) { /* four strips */
     const uint32_t sb = 8u * sc3_qk_tile_bytes(o->up_mode), ahead = s + 32u; if (ahead < 256u) l2f(o->up + (size_t)ahead * sb, 512u, 512u, le(255u, 4u * sb / 512u)); /* eight units: the other threads take the next ones now */

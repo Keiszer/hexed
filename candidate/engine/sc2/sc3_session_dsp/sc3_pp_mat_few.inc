@@ -1,4 +1,7 @@
 /* See sc3_pp_mat_few.h. Included at the end of sc3_pp_mat.c, whose shares it uses. */
+/* the place of pair p, and how many pairs must be multiplied before it is free */
+static inline uint32_t few_place(const struct sc3_pxf *o, uint32_t p) { return ((p < o->ns ? p : (p - o->ns) % o->nf) + o->rot) % o->ns; }
+static inline uint32_t few_free(const struct sc3_pxf *o, uint32_t p) { return p < o->ns ? 0u : p < o->ns + o->nf ? p - o->ns + 1u : p - o->nf + 1u; }
 #ifndef SC3_PPX_CTL /* sim-test/ppfew has these without data */
 INL uint32_t few_up(uint32_t v, uint32_t a) { return (v + a - 1u) & ~(a - 1u); }
 /* the transfer that is next to land is there. A look must be followed by dmpoll while it is not: transfers can pause until then */
@@ -20,11 +23,11 @@ static int few_push_side(const struct sc3_pxf *o, dma_ring *r, uint32_t tid) { c
 /* strip s from buffer k of the thread to its half of its pair's place */
 static void few_unpack(const struct sc3_pxf *o, uint32_t tid, uint32_t k, uint32_t s) {
     const struct sc3_ppx *m = o->m; const uint32_t h = s & 1u; float sc[32] __attribute__((aligned(128))); int32_t su[32] __attribute__((aligned(128)));
-    sc3_qk_bytes_few(m->mode, m->vtcm + o->o_raw + (tid * SC3_PXF_NRAW + k) * o->sb - h * o->sb, m->K, m->ord, h, m->vtcm + o->o_pair + s / 2u % o->ns * o->pb, (float *)((uintptr_t)sc - h * 128u), (int32_t *)((uintptr_t)su - h * 128u));
+    sc3_qk_bytes_few(m->mode, m->vtcm + o->o_raw + (tid * SC3_PXF_NRAW + k) * o->sb - h * o->sb, m->K, m->ord, h, m->vtcm + o->o_pair + few_place(o, s / 2u) * o->pb, (float *)((uintptr_t)sc - h * 128u), (int32_t *)((uintptr_t)su - h * 128u));
     int_bank(m->vtcm + o->o_bank + s * 256u, (HVX_Vector *)(m->vtcm + o->o_scl) + s, su, sc, int_e(m->K), 1.0f);
 }
 /* n pairs from p on, whose places follow each other */
-static void few_mul(const struct sc3_pxf *o, uint32_t p, uint32_t n) { const struct sc3_ppx *m = o->m; hmx_int(m->vtcm + o->o_out + 2u * p * TILE, m->vtcm, m->vtcm + o->o_pair + p % o->ns * o->pb, m->vtcm + o->o_bank + 2u * p * 256u, 1u, 2u * n, m->K / 32u); }
+static void few_mul(const struct sc3_pxf *o, uint32_t p, uint32_t n) { const struct sc3_ppx *m = o->m; hmx_int(m->vtcm + o->o_out + 2u * p * TILE, m->vtcm, m->vtcm + o->o_pair + few_place(o, p) * o->pb, m->vtcm + o->o_bank + 2u * p * 256u, 1u, 2u * n, m->K / 32u); }
 /* the results of a unit to m->y, as out_share */
 static void few_store(const struct sc3_pxf *o, uint32_t u) {
     const struct sc3_ppx *m = o->m; const uint32_t n = m->M, s1 = 2u * le(o->np, (u + 1u) * o->ps);
@@ -36,12 +39,19 @@ INL void few_add(atomic_uint *c) { asm volatile("syncht" ::: "memory"); atomic_f
 INL void few_put(atomic_uint *c, uint32_t v) { asm volatile("syncht" ::: "memory"); atomic_store_explicit(c, v, memory_order_release); }
 #endif
 int sc3_pxf_reset(struct sc3_pxf *o, struct sc3_ppx *m, uint32_t room) {
-    memset(o, 0, sizeof *o); o->m = m; if (!m->ints || m->M > SC3_PXF_M || m->K < 2048u || m->R % 256u || m->R > SC3_PXF_PAIRS * 64u) return -77;
+    if (!m->ints || m->M > SC3_PXF_M || m->K < 2048u || m->R % 256u || m->R > SC3_PXF_PAIRS * 64u) return -77;
+    memset(o, 0, offsetof(struct sc3_pxf, ready) + m->R / 64u * sizeof o->ready[0]); o->m = m;
     o->np = m->R / 64u; o->sb = m->K / 32u * m->tb; o->pb = m->K * 64u; if (o->sb % 128u) return -77;
     o->o_out = m->K * 64u; o->o_bank = o->o_out + m->R * 64u; o->o_scl = o->o_bank + m->R * 8u; o->o_near = o->o_scl + m->R * 4u; o->o_pair = few_up(o->o_near + SC3_PXF_NEAR, 65536u);
     const uint32_t raw = SC3_PXF_T * SC3_PXF_NRAW * o->sb; if (room < o->o_pair + raw) return -77;
     o->ns = le(le(o->np, SC3_PXF_SLOTS), (room - raw - o->o_pair) / o->pb); if (o->ns < le(o->np, SC3_PXF_LEAST)) return -77;
-    o->o_raw = o->o_pair + o->ns * o->pb; o->ps = 4u; o->nu = (o->np + 3u) / 4u; return 0;
+    o->o_raw = o->o_pair + o->ns * o->pb; o->nf = o->ns; o->ps = 4u; o->nu = (o->np + 3u) / 4u; return 0;
+}
+int sc3_pxf_gap(struct sc3_pxf *o, uint32_t from, uint32_t to) {
+    const uint32_t ns = le(o->ns, o->np * 5u / 8u); /* with a place for every pair these would be the last ones to be free */
+    if (from < o->o_pair || to > o->o_raw || from >= to) return 0;
+    const uint32_t lo = le(ns, (from - o->o_pair) / o->pb), hi = le(ns, (to - o->o_pair + o->pb - 1u) / o->pb); if (ns < hi - lo + SC3_PXF_LEAST) return 0;
+    o->ns = ns; o->nf = ns - (hi - lo); o->rot = hi % ns; return 1;
 }
 #ifdef SC3_PP_PROF
 INL uint64_t few_now(void) { uint64_t t; asm volatile("%0 = c31:30" : "=r"(t)); return t; }
@@ -68,6 +78,7 @@ static int few_ask(struct sc3_pxf *o, dma_ring *r, uint32_t tid) { /* the next s
     o->th[tid].strip[k] = s; o->th[tid].wq[k] = ++o->th[tid].pushed; o->th[tid].nload++; return 0;
 }
 /* the next unit of results that is multiplied: 1 done, 0 there is none now */
+__attribute__((aligned(128))) /* its long loops then end in good places anywhere: sim-test/loop-starts.py */
 static int few_unit(struct sc3_pxf *o, uint32_t tid) {
     uint32_t u = atomic_load_explicit(&o->unit, memory_order_relaxed);
     do if (u >= o->nu || GETF(&o->mul) < le(o->np, (u + 1u) * o->ps)) return 0; while (!atomic_compare_exchange_weak_explicit(&o->unit, &u, u + 1u, memory_order_relaxed, memory_order_relaxed));
@@ -76,7 +87,7 @@ static int few_unit(struct sc3_pxf *o, uint32_t tid) {
 }
 static int few_hmx(struct sc3_pxf *o) {
     const uint32_t p = atomic_load_explicit(&o->mul, memory_order_relaxed); uint32_t n = 0; if (p == o->np || GETF(&o->acts) < (o->m->M + 1u) / 2u) return 0;
-    while (n < 4u && p + n < o->np && (!n || (p + n) % o->ns) && GETF(&o->ready[p + n]) == 2u) n++;
+    while (n < 4u && p + n < o->np && (!n || few_place(o, p + n) == few_place(o, p) + n) && GETF(&o->ready[p + n]) == 2u) n++;
     if (!n) return 0;
     few_mul(o, p, n); few_put(&o->mul, p + n); return 1;
 }
@@ -89,18 +100,19 @@ static int few_step(struct sc3_pxf *o, dma_ring *r, uint32_t tid, uint32_t *what
         few_add(&o->acts); return 1; }
     if (!o->th[tid].begun) { *what = 0u; o->th[tid].begun = 1u;
         if (tid < pairs) { if ((rc = load_pair(o->m, r, 0u, tid)) < 0) return rc; o->th[tid].in = o->th[tid].pushed += (uint32_t)rc; }
-        if ((rc = few_ask(o, r, tid))) return rc;
+        if (!o->th[tid].nload && (rc = few_ask(o, r, tid))) return rc; /* it has some already: sc3_ppl.early */
         if (o->nside) { if (few_push_side(o, r, tid)) return -41; o->th[tid].side = ++o->th[tid].pushed; }
         if ((k = few_next(&o->part, o->nahead)) < o->nahead) o->ahead(o, k);
         while (o->th[tid].nload < SC3_PXF_NRAW && atomic_load_explicit(&o->strip, memory_order_relaxed) < 2u * o->np) if ((rc = few_ask(o, r, tid))) return rc;
         return 1; }
     if (unit && few_hmx(o)) return 1;
     *what = 1u;
+    if (o->after && !o->th[tid].sent && atomic_load_explicit(&o->strip, memory_order_relaxed) >= 2u * o->np && GETF(&o->mul) >= o->ns) { o->th[tid].sent = 1u; if ((rc = o->after(o, r, tid)) < 0) return rc; }
     const uint32_t left = o->th[tid].nload - o->th[tid].ndec;
     if (o->nside && (o->th[tid].nside < o->th[tid].ndec || !left)) { if (!left && (rc = few_to(o, r, tid, o->th[tid].pushed))) return rc;
         if (GETF(&o->loaded) == SC3_PXF_T && (k = few_next(&o->side_n, o->nside)) < o->nside) { o->side(o, k, tid); o->th[tid].nside++; return 1; } }
     if (left) { const uint32_t b = o->th[tid].ndec % SC3_PXF_NRAW, s = o->th[tid].strip[b];
-        const int place = s / 2u < GETF(&o->mul) + o->ns; /* the pair before in this place is multiplied */
+        const int place = GETF(&o->mul) >= few_free(o, s / 2u); /* the pair before in this place is multiplied */
         while (place && o->th[tid].popped < o->th[tid].wq[b] && few_there(r)) if ((rc = few_to(o, r, tid, o->th[tid].popped + 1u))) return rc;
         if (!place || o->th[tid].popped < o->th[tid].wq[b]) { *what = 2u; if (few_unit(o, tid)) return 1; *what = 1u; if (!place || unit) return 0; } /* thread 7 must not wait: the others need its products */
         if ((rc = few_to(o, r, tid, o->th[tid].wq[b]))) return rc;
@@ -108,6 +120,7 @@ static int few_step(struct sc3_pxf *o, dma_ring *r, uint32_t tid, uint32_t *what
         if ((k = few_next(&o->part, o->nahead)) < o->nahead) o->ahead(o, k);
         return (rc = few_ask(o, r, tid)) ? rc : 1; }
     *what = 2u; if (few_unit(o, tid)) return 1;
+    if (o->after && !o->th[tid].sent) return 0;
     return atomic_load_explicit(&o->unit, memory_order_relaxed) < o->nu || (o->nside && atomic_load_explicit(&o->side_n, memory_order_relaxed) < o->nside) ? 0 : 2;
 }
 int sc3_pxf_poll(struct sc3_pxf *o, dma_ring *r, uint32_t tid) {

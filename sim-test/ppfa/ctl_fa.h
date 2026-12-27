@@ -9,7 +9,7 @@ typedef void dma_ring;
 static atomic_int bad, mat_at = -1, mat_n[8], normed[2048], tiled[2][64], st[R_], part[R_], n_out[1024]; static int FAIL_AT = -1, REFUSE = -1, dry = 1; static _Thread_local unsigned rs;
 static void nap(void) { rs = rs * 1103515245u + 12345u; const unsigned r = rs >> 16 & 63; if ((rs >> 8) % 1500u == 0u) usleep(1500); /* now and then a thread falls far behind */ else if (r < 4) sched_yield(); else for (volatile unsigned i = 0; i < r * 8; i++); }
 #define BAD(...) do { if (!atomic_exchange(&bad, 1)) { printf("FAIL " __VA_ARGS__); printf("\n"); } } while (0)
-static int matrix(struct sc3_ppa *o, uint32_t i, const __fp16 *x, uint32_t K, __fp16 *y, uint32_t R, uint32_t check) { if (REFUSE == (int)i) return -77; if (check != (i == 0)) BAD("check of matrix %u", i); if (!dry) for (int k = 0; k < 8; k++) if (atomic_exchange(&mat_n[k], 0)) BAD("matrix prepared while in use"); mat_at = i; return 0; }
+static int matrix(struct sc3_ppa *o, uint32_t i, const __fp16 *x, uint32_t K, __fp16 *y, uint32_t R, uint32_t check) { if (REFUSE == (int)i) return -77; if (check != (i == (o->only_kv ? 1u : 0u))) BAD("check of matrix %u", i); if (o->only_kv && i != 1u && i != 2u) BAD("matrix %u without need", i); if (!dry) for (int k = 0; k < 8; k++) if (atomic_exchange(&mat_n[k], 0)) BAD("matrix prepared while in use"); mat_at = i; return 0; }
 #define sc3_ppx_poll(m, r, tid) mat_poll(tid, p)
 static int mat_poll(uint32_t tid, uint32_t p) { static const int w[7] = { 0, 1, 2, -1, -1, -1, 3 }; if (mat_at != w[p]) BAD("phase %u with matrix %d", p, (int)mat_at); nap(); if (FAIL_AT == 3000 + (int)p && tid == 3) return -41; if (atomic_fetch_add(&mat_n[tid], 1) < 3) return 1; atomic_store(&mat_n[tid], 0); return 2; }
 static int norm_token(const struct sc3_ppa *o, uint32_t t, uint32_t tid) { static atomic_int own[1024]; const uint32_t g = (o->pos + t) / 4 % 1024; if (atomic_fetch_add(&own[g], 1)) BAD("two threads in one group of rows"); nap(); atomic_fetch_sub(&own[g], 1); if (FAIL_AT == (int)t) return -55; atomic_fetch_add(&normed[t], 1); return 1; }
@@ -37,6 +37,7 @@ static void list_query(const struct sc3_ppa *o, uint32_t h) { fresh(o); nap(); a
 static atomic_int flushed; static _Thread_local struct { int g, value, t, kv, left; } SL[8]; static _Thread_local int sent_, popped_;
 static void list_flush(const struct sc3_ppa *o, uint32_t k) { for (uint32_t i = 0; i < o->M; i++) if (normed[i] != 1) { BAD("rows written back before they are there"); break; } nap(); if (atomic_fetch_or(&flushed, 1 << k) >> k & 1) BAD("written back twice"); }
 static uint8_t *list_slot(const struct sc3_ppa *o, uint32_t tid, uint32_t s) { return (uint8_t *)(uintptr_t)s; }
+static void list_full(const struct sc3_ppa *o, uint8_t *slot, uint32_t g, uint32_t value) {} /* rows of fewer bits: unpacked where they lie */
 static int list_load(const struct sc3_ppa *o, dma_ring *r, uint8_t *slot, uint32_t g, uint32_t value) { const uint32_t s = (uint32_t)(uintptr_t)slot; if (flushed != 15) BAD("loads before the rows are written back"); if (s >= SC3_PPL_LD || SL[s].left) BAD("slot %u in use", s); if (g >= PL[o->bt].groups) BAD("group %u of %u", g, PL[o->bt].groups); nap(); const int n = 1 + g % 8; SL[s].g = g; SL[s].value = value; SL[s].t = o->bt; SL[s].kv = o->kv; sent_ += n; SL[s].left = sent_; if (FAIL_AT == 5000 && g == 3) return -41; return n; }
 static int list_wait(dma_ring *r, uint32_t n) { popped_ += n; if (popped_ > sent_) BAD("waits for more than was sent"); nap(); return 0; }
 static void list_tile(const struct sc3_ppa *o, uint32_t tid, uint32_t s_, uint32_t g, uint32_t value) { const uint32_t t = o->bt, kv = o->kv; if (!SL[s_].left || SL[s_].left > popped_ || SL[s_].g != g || SL[s_].value != value || SL[s_].t != t || SL[s_].kv != kv) BAD("group %u from the wrong rows", g); SL[s_].left = 0; fresh(o); nap(); atomic_fetch_add(value == 1 ? &E[t][kv].val[g] : &E[t][kv].key[g], 1); }
@@ -49,6 +50,7 @@ static atomic_int masked[1024][2], banked;
 static void ai_query(const struct sc3_ppa *o, uint32_t h) { list_query(o, h); }
 static void ai_masks(const struct sc3_ppa *o, uint32_t q) { fresh(o); nap(); if (atomic_fetch_or(&masked[o->bt][o->kv], 1 << q) >> q & 1) BAD("mask %u twice", q); }
 static void ai_banks(const struct sc3_ppa *o) { fresh(o); nap(); if (atomic_fetch_add(&banked, 1)) BAD("banks twice"); }
+static uint8_t *ai_slot(const struct sc3_ppa *o, uint32_t tid, uint32_t s) { return list_slot(o, tid, s); }
 static int ai_load(const struct sc3_ppa *o, dma_ring *r, uint32_t tid, uint32_t s, uint32_t g) { return list_load(o, r, list_slot(o, tid, s), g, 2); }
 static void ai_group(const struct sc3_ppa *o, uint32_t tid, uint32_t s, uint32_t g) { list_tile(o, tid, s, g, 2); atomic_fetch_add(&E[o->bt][o->kv].val[g], 1); }
 static void ai_scores(const struct sc3_ppa *o, uint32_t h) { if (banked != 1) BAD("no banks"); list_scores(o, h); }

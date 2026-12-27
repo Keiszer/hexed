@@ -1,0 +1,32 @@
+"""code_spans.py LIB.dis: does every function named behind a piece in sc3_pp_code.inc lie whole in the pieces of its step? Finished library, hexagon-llvm-objdump -d. Then two faults that must be seen: a piece ten lines too short, a piece in the wrong place."""
+import os,re,sys
+sys.argv=[sys.argv[0]]+sys.argv[1:]; H=os.path.dirname(os.path.abspath(__file__)); src=open(H+'/../../candidate/engine/sc2/sc3_session_dsp/sc3_pp_code.inc').read()
+at={}; k=None
+for l in open(sys.argv[1],errors='replace'):
+    m=re.match(r'([0-9a-f]+) <(\w+)>:',l)
+    if m: k=m[2]; at.setdefault(k,[]).append([int(m[1],16),0]); continue
+    m=re.match(r'\s+([0-9a-f]+):\s*(.*)',l)
+    if m and k and re.search(r'jumpr|dealloc_return|jump ',m[2]): at[k][-1][1]=int(m[1],16)+4
+def steps(change=lambda s,i,p:p):
+    out={}
+    for name,body in re.findall(r'^\s+(?:static const struct sc3_code\s+)?(\w+)\[\] = (\{.*?\})(?:,|;)(?: /\*[^\n]*)?\n(?=\s+\w+\[\]|#undef)',src,re.M|re.S):
+        p=[(f,int(a),int(n)) for f,a,n in re.findall(r'AT\((\w+)\), (\d+), (\d+)',body)]; w=[x for c in re.findall(r'/\*(.*?)\*/',body+src[src.index(body)+len(body):].split('\n')[0]) for x in c.split()]; out[name]=([change(name,i,q) for i,q in enumerate(p)],sorted(set(w)))
+    return out
+def check(S,say):
+    bad=0
+    for name,(p,w) in S.items():
+        R=[]
+        for f,a,n in p: b=at[f][0][0]//128*128+a*128; R.append((b,b+n*128)); assert n<256
+        R.sort(); M=[]
+        for a,b in R:
+            if M and a<=M[-1][1]: M[-1][1]=max(b,M[-1][1])
+            else: M.append([a,b])
+        for f in w:
+            if f not in at: bad+=1; say and print(name,f,'NOT IN THE LIBRARY'); continue
+            ok=any(any(a<=x and y<=b for a,b in M) for x,y in at[f]); bad+=not ok
+            if say and not ok: print(name,f,'%x to %x'%tuple(at[f][0]),'is NOT COVERED')
+        if say: print('%s: %d pieces, %.1f KB, %d functions'%(name,len(p),sum(n for _,_,n in p)/8,len(w)))
+    return bad
+S=steps(); assert len(S)==4 and all(p and w for p,w in S.values()),S; b=check(S,True)
+f1=check(steps(lambda s,i,p:(p[0],p[1],p[2]-60) if s=='ex' and i==1 else p),False); f2=check(steps(lambda s,i,p:('sc3_pph_reset',p[1]+90,p[2]) if s=='mix' else p),False)
+print('faults seen:',int(f1>b)+int(f2>b),'of 2'); print('SPANS','FAIL' if b or f1<=b or f2<=b else 'PASS'); sys.exit(bool(b or f1<=b or f2<=b))

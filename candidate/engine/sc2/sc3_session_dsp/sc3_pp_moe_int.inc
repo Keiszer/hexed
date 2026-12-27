@@ -2,6 +2,13 @@
  * unpack in half the time to half the room. The router stays fp16; a layer with a format that sc3_qk_bytes does not know runs as before.
  *
  * The numbers and layouts: sc3_pp_int.h. */
+#ifndef SC3_LOOP_SHIFT /* with SC3_ALIGN128 every function begins on a 128-byte line; 32 bytes of nop then keep the ends of these functions' long loops off such lines (sim-test/loop-starts.py --128) */
+#ifdef SC3_ALIGN128
+#define SC3_LOOP_SHIFT __asm__ __volatile__(".rept 8\n{ nop }\n.endr");
+#else
+#define SC3_LOOP_SHIFT
+#endif
+#endif
 #include "sc3_pp_int.h"
 #define INT_E(down) int_e((down) ? 512u : 2048u)
 /* tokens t to t + m - 1, whose rows the thread has just read: to 16 bits, in place in memory */
@@ -24,12 +31,12 @@ static void decode_int(struct sc3_ppm *o, uint32_t c, uint32_t tid) {
     const uint32_t first = (p % SC3_PPM_HVX) * (down ? 64u : 32u) + (down ? j * 16u : (role * 4u + j) * 4u); /* of all strips of its kind */
     for (uint32_t s = (tid + 700u - first) % SC3_PPM_HVX; s < ns; s += SC3_PPM_HVX) {
         float sc[32] __attribute__((aligned(128))); int32_t su[32] __attribute__((aligned(128)));
-        sc3_qk_bytes(o->mode[o->pass[p].e == o->n_exp][role], raw_at(o, c), chunk_tiles(role) * 32u, o->ord[down], s, s + 1u, o->vtcm + SC3_PPM_F16 + z * SC3_PPM_INT_B, (float *)((uintptr_t)sc - s * 128u), (int32_t *)((uintptr_t)su - s * 128u));
+        SC3_QK_BYTES_ONE(o->mode[o->pass[p].e == o->n_exp][role], raw_at(o, c), chunk_tiles(role) * 32u, o->ord[down], s, o->vtcm + SC3_PPM_F16 + z * SC3_PPM_INT_B, (float *)((uintptr_t)sc - s * 128u), (int32_t *)((uintptr_t)su - s * 128u));
         int_bank(o->vtcm + SC3_PPM_BK + z * 4096u + s * 256u, &scales(o, p, role)[j * ns + s], su, sc, e, role == SC3_PPM_UP ? 1.0f / (1 << UP_LESS) : 1.0f);
     }
 }
 /* silu(gate) * up of two tokens at a time, all 512 of them, and back to 16 bits for the next matrix. The up results go without their tokens' factor, which joins the new one's. */
-static void hidden_int(struct sc3_ppm *o, uint32_t p, uint32_t tid) {
+static void hidden_int(struct sc3_ppm *o, uint32_t p, uint32_t tid) { SC3_LOOP_SHIFT
     const uint32_t n = o->pass[p].n, *tok = o->list + o->pass[p].first; uint8_t *const vt = o->vtcm; const HVX_Vector *restrict tab = (const HVX_Vector *)(vt + SC3_PPM_TAB), *restrict sg = scales(o, p, SC3_PPM_GATE), *restrict su = scales(o, p, SC3_PPM_UP);
     const HVX_Vector t2 = Q6_Vh_vsub_VhVh(Q6_V_vzero(), tab[2]), mag = Q6_Vh_vsplat_R(0x7FFF), end = Q6_Vh_vsplat_R(0x47FF), zero = Q6_V_vzero(), sgn = SGN16, da = CV(turn_a[2u + o->ord[1]]), db = CV(turn_b[2u + o->ord[1]]);
     for (uint32_t q = (tid + p) % SC3_PPM_HVX; 2u * q < n; q += SC3_PPM_HVX) {
@@ -57,7 +64,7 @@ INL void out_int(const HVX_Vector *restrict s, const uint16_t *hs, const HVX_Vec
     for (uint32_t c = 0; c < 8u; c++) { const HVX_VectorPair w = Q6_W_vdeal_VVR(t[32u * c + 16u], t[32u * c], -2); a[c] = real(Q6_V_lo_W(w), both(s[c], s0)); a[8u + c] = real(Q6_V_hi_W(w), both(s[c], s1)); }
 }
 static void ints_reset(struct sc3_ppm *o) { /* a layer runs with integers if every format allows it */
-#define IQ3(m) ((m) == 761u || (m) == 762u)
+#define IQ3(m) ((m) == 761u || (m) == 762u || ((m) >= 765u && (m) <= 768u))
     o->ord[0] = IQ3(o->mode[0][0]) || IQ3(o->mode[0][1]); o->ord[1] = IQ3(o->mode[0][2]); /* the inputs' order, by the formats that know only order 1 */
     o->ints = INT_ON(1u); for (int s = 0; s < 2; s++) for (int r = 0; r < 3; r++) if (!sc3_qk_bytes_ok(o->mode[s][r], r == SC3_PPM_DOWN ? 512u : 2048u, o->ord[r == SC3_PPM_DOWN])) o->ints = 0u;
     o->nf = o->ints ? SC3_PPM_NFI : SC3_PPM_NF; o->xs = (uint16_t *)o->probs;

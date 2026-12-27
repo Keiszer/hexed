@@ -16,6 +16,9 @@
 #include "sc3_pp_gdn.h"
 #endif
 #define SC3_PPL_HVX 7u
+#define SC3_PPL_NEXT_AT 0x280000u /* as SC3_PPH_CARRY_AT; a unit as there (sc3_pp_session.inc compares them) */
+#define SC3_PPL_NEXT_U  42u
+#define SC3_PPL_NEXT_B  41472u
 #define SC3_PPL_CONV_B 25472u /* bytes of VTCM a thread in CONV: 7 rows of 20 vectors, the gate's table, 40 vectors of results and 16 of squares */
 /* the convolution in IN, behind the matrix's VTCM: history [2][3][8192] halves, of even and of odd passes; the gate's table; 32 tokens of results and squares a thread */
 #define SC3_PPL_CV ((SC3_PPX_VTCM + 2047u) & ~2047u)
@@ -48,12 +51,18 @@ struct sc3_ppl {
 #ifdef SC3_PP_PROF
     uint64_t (*pf)[48];                     /* times by thread, SC3_PPL_D_*; or NULL */
 #endif
+    uint64_t carry;                         /* a draft: address of the next mix's first matrix, or 0: bit SC3_FEW_AHEAD */
     /* state */
-    __fp16 *qkvz, *bav, *gated; float *beta, *d; uint8_t *near; /* see sc3_pp_gdn.h */ uint32_t inl, last; /* inl: the convolution is done in IN; last: its history of the end, 0 or 1 */
+    uint32_t carry_on;                      /* by the reset: SC3_PPL_NEXT_U units of it load when the last strips of the output matrix are on their way, unit k by thread k % 7, and lie at SC3_PPL_NEXT_AT. They are still in the
+                                             * rings when this layer is done, in front of whatever comes next: that mix waits for them (sc3_pph.late), or the caller empties the rings */
+    __fp16 *qkvz, *bav, *gated; float *beta, *d; uint8_t *near; /* see sc3_pp_gdn.h */ uint32_t inl, last, dry; /* dry: the state step is only checked, in sc3_ppl_reset; inl: the convolution is done in IN; last: its history of the end, 0 or 1 */
     atomic_int err; _Alignas(128) atomic_uint phase; _Alignas(128) atomic_uint here;
     struct { _Alignas(128) uint32_t phase, there; } th[SC3_PPL_HVX + 1u];
     union { struct sc3_ppx mat; struct sc3_ppg st; } u;
 #ifdef SC3_PXF
+    /* A draft, bit SC3_FEW_OUT_EARLY: the output matrix's first strips come during the state step, into the buffers where OUT unpacks them. In the state step transfers have room, in OUT the threads
+     * wait for them. on: this layer does so; strips are taken in the order in which the threads ask; row: bytes of four tiles */
+    struct { uint32_t on, raw, sb, row; atomic_uint strip; struct { _Alignas(128) uint32_t n, strip[SC3_PXF_NRAW]; } th[SC3_PXF_T]; } early;
     struct sc3_pxf few; uint32_t few_in, few_out; /* a few tokens: these matrices go through sc3_pp_mat_few.h; with few_in beta, alpha and the convolution are done there, too, and its history is in its place after IN */
 #endif
 };

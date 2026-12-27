@@ -60,6 +60,16 @@ void sc3_moeo_reset(struct sc3_moeo *o) {
     memset(o->extra, 0, sizeof o->extra);
 #endif
 }
+/* In a loop that waits for another thread: has it taken longer than us since t0? With SC3_CALM_WAITS the timer is read in every 1,024th round only: read in every round by several
+ * threads it slows the transfers that run beside it (docs/development.md: eight threads, 114.5 instead of 127.4 GB/s). */
+#ifdef SC3_CALM_WAITS
+static inline int too_late(uint64_t t0, uint64_t us, uint32_t *n) { return (!SC3_QK_ON(SC3_QK_P_CALM) || (++*n & 1023u) == 0u) && QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > us; }
+#define ROUNDS uint32_t rounds = 0u;
+#define TOO_LATE(t0, us) too_late(t0, us, &rounds)
+#else
+#define ROUNDS
+#define TOO_LATE(t0, us) (QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > us)
+#endif
 int sc3_moeo_drain(dma_ring *r) {
     while (r->push_idx != r->pop_idx) if (gg_pop_timeout(r, DMA_US) <= 0) return -41;
     return 0;
@@ -250,9 +260,9 @@ static int gate_up(struct sc3_moeo *o, dma_ring *r, uint32_t tid) {
         KERN(tid, SC3_MOEO_GU, sc3_qk_strips(j->mode[role], sh_slot(j, tid, s), act_x(j, role), SC3_MOEP_D, 1u, (HVX_Vector *)(gu(j, SC3_MOEP_TOPK, up) + tid * 64u + (s & 1u) * 32u)));
     }
     if (f == 0) {
-        const uint64_t t0 = qurt_timer_get_ticks();
+        const uint64_t t0 = qurt_timer_get_ticks(); ROUNDS
         while ((f = atomic_load_explicit(&o->routed, memory_order_acquire)) == 0)
-            if (SC3_YIELD(), QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > DMA_US) return -38;
+            if (SC3_YIELD(), TOO_LATE(t0, DMA_US)) return -38;
     }
     if (f != 1u) return 0; /* the error is thread 7's */
     for (; pushed < DEPTH; pushed++) if (push_piece(j, r, tid, pushed)) return -41;
@@ -333,12 +343,12 @@ static int gate_up_stream(struct sc3_moeo *o, dma_ring *r, uint32_t tid) {
     }
     if ((rc = own_rows(o, tid, SC3_MOEP_TOPK)) != 0) return rc;
     if (f == 0) {
-        const uint64_t t0 = qurt_timer_get_ticks();
+        const uint64_t t0 = qurt_timer_get_ticks(); ROUNDS
         while ((f = atomic_load_explicit(&o->routed, memory_order_acquire)) == 0) {
 #ifdef SC3_QWEN4_AHEAD
             if (o->more && dry(r) && (rc = more_before(o, r, tid, 0u)) != 0) return rc;
 #endif
-            if (SC3_YIELD(), QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > DMA_US) return -38;
+            if (SC3_YIELD(), TOO_LATE(t0, DMA_US)) return -38;
         }
     }
     if (f != 1u) return 0; /* the error is thread 7's */
@@ -358,10 +368,10 @@ static int down_stream(struct sc3_moeo *o, dma_ring *r, uint32_t tid) {
     for (uint32_t e = 0; e <= SC3_MOEP_TOPK; e++) {
         const uint32_t sh = e == SC3_MOEP_TOPK, i = 2u * SC3_MOEP_TOPK + e;
         if (atomic_load_explicit(&o->ready[e], memory_order_acquire) != 2u) {
-            const uint64_t t0 = qurt_timer_get_ticks();
+            const uint64_t t0 = qurt_timer_get_ticks(); ROUNDS
             while (atomic_load_explicit(&o->ready[e], memory_order_acquire) != 2u) {
                 if (atomic_load_explicit(&o->err, memory_order_relaxed)) return 0; /* another thread has stopped */
-                if (SC3_YIELD(), QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > DMA_US) return -38;
+                if (SC3_YIELD(), TOO_LATE(t0, DMA_US)) return -38;
             }
         }
         int rc = wait_share(o, r, tid, i); if (rc) return rc;
@@ -458,9 +468,9 @@ static int meet(struct sc3_moeo *o, uint32_t step, int rc) {
         o->stop[step] = atomic_load(&o->err);
         atomic_store_explicit(&o->open[step], 1u, memory_order_release);
     } else {
-        const uint64_t t0 = qurt_timer_get_ticks();
+        const uint64_t t0 = qurt_timer_get_ticks(); ROUNDS
         while (atomic_load_explicit(&o->open[step], memory_order_acquire) == 0u)
-            if (SC3_YIELD(), QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > 2u * DMA_US) return -38;
+            if (SC3_YIELD(), TOO_LATE(t0, 2u * DMA_US)) return -38;
     }
     return o->stop[step];
 }

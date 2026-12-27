@@ -10,7 +10,7 @@ F="$(chip_flags $V) -fvectorize -fno-lto -fno-zero-initialized-in-bss -G0 -fdata
 new() { [ ! -s "$1" ] || [ -n "$(find "${@:2}" -newer "$1" 2>/dev/null | head -1)" ]; } # out of date?
 D="$W/sc2/sc3_session_dsp"; LOGS=${LOGS:-$H/logs}; [ $V = v81 ] || LOGS=$S/logs; export LOGS; mkdir -p $LOGS
 { ! new ref $H/qk_ref.c $L/candidate/engine/sc2 || gcc -O2 -w -I $G/include -I $G/src -I $L/candidate/engine/sc2 -o ref $H/qk_ref.c $L/candidate/engine/sc2/{sc3_repack,sc2_loader}.c $L/m2/ggml_stubs.c $G/src/ggml-quants.c -lm -lpthread || rm -f ref; } &
-if [ -z "$OBJ" ]; then OBJ=$PWD/qk.o; { ! new qk.o $D/sc3_quasar_kern.c $D/sc3_quasar_kern.h $D/sc3_fmt_kern.inc $D/sc3_iq3_loops.inc $D/sc3_fmt_tiles.inc $W/dsp/sc3_chip_old.h || ${X86-/usr/bin/FEX} $B/hexagon-clang $F $I -c $D/sc3_quasar_kern.c -o qk.o || rm -f qk.o; } & fi
+if [ -z "$OBJ" ]; then OBJ=$PWD/qk.o; { ! new qk.o $D/sc3_quasar_kern.c $D/sc3_quasar_kern.h $D/sc3_fmt_kern.inc $D/sc3_iq3_loops.inc $D/sc3_iq2_loops.inc $D/sc3_fmt_tiles.inc $W/dsp/sc3_chip_old.h || ${X86-/usr/bin/FEX} $B/hexagon-clang $F $I -c $D/sc3_quasar_kern.c -o qk.o || rm -f qk.o; } & fi
 { ! new gk.o ${GK:=$W/dsp/gemv_kernels.c} $W/dsp/gemv_kernels.h $W/dsp/sc3_chip_old.h || ${X86-/usr/bin/FEX} $B/hexagon-clang $F $I -c $GK -o gk.o; } & { ! new el.o $W/dsp/elem_hvx.c $W/dsp/sc3_chip_old.h || ${X86-/usr/bin/FEX} $B/hexagon-clang $F $I -c $W/dsp/elem_hvx.c -o el.o; } & wait
 [ -s ref ] && [ -s $OBJ ] && [ -s gk.o ] && [ -s el.o ] || exit 6
 one() { IFS=: read -r m r k b <<< "$1"; n=$m-$r-$k${b:+-bug$b}; rm -f $n.elf; ./ref $n.bin $m $r $k 7 $b > $n.ref || { echo "$n REF FAILED"; return; }

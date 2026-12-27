@@ -22,9 +22,9 @@ class Sampler {
     // Tells the sampler about a token of the prompt or the answer, for the penalties.
     void accept(uint32_t id);
     // The chosen token, or -1 if the row holds something that is not a finite number. The row is changed and put back.
-    int64_t pick(float * row, uint32_t n);
+    int64_t pick(float * row, uint32_t n, const float * highest = nullptr); // highest: of every 64 scores, NaN if one of them is unusable (he_row.h); saves looking at all of them
     // For drafting: x was drawn from nq tokens with the probabilities q. Returns x if it may stay, else another token, or -1 as pick; over all draws the result is distributed as pick's.
-    int64_t judge(float * row, uint32_t n, const uint32_t * ids, const float * q, uint32_t nq, uint32_t x);
+    int64_t judge(float * row, uint32_t n, const uint32_t * ids, const float * q, uint32_t nq, uint32_t x, const float * highest = nullptr);
     // The tokens the last pick chose from, most likely first, with the probabilities used.
     const std::vector<Candidate> & candidates() const { return list; }
 

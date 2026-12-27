@@ -1,9 +1,9 @@
 """serve_check.py BUILD OUT: hexed-engine on the CPU stand-in with 4 + 1 real layers (BUILD from
 HEXED=1 TWO_TOK=1 PP_BATCH=1 TEST_DEFS="HS_FAULTS=1 HX_FIRST=8u" mock-build.sh). Whatever the engine keeps of a conversation, the scores of every
 token of the answer must equal, byte for byte, those after reading the whole prompt anew; every piece left out when going back must show."""
+# MODEL, PACKS, CACHE and THREADS: another model (noise_model.sh), its layers, the stand-in's memory in bytes and its threads; PAUSE and GAP as in lean-check.sh
 import os, re, signal, socket, struct, subprocess, sys, time
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../..')); from hexed_env import need
-B, O = map(os.path.abspath, sys.argv[1:3]); os.makedirs(O, exist_ok=True); T = need('HEXED_LLAMA_ROOT')+'/models/'; M = T+'quasar-swift-iq3s/Swift-Qwen4-35B-A3B-QUASAR-IQ3_S-00001-of-00002.gguf'; TB = T+'unbound-engram/Qwen4-35B-A3B-Unbound-engram-BF16.gguf'
+B, O = map(os.path.abspath, sys.argv[1:3]); os.makedirs(O, exist_ok=True); T = '$HEXED_LLAMA_ROOT/models/'; M = os.environ.get('MODEL') or T+'quasar-swift-iq3s/Swift-Qwen4-35B-A3B-QUASAR-IQ3_S-00001-of-00002.gguf'; TB = T+'unbound-engram/Qwen4-35B-A3B-Unbound-engram-BF16.gguf'
 LOADING, READY, FAILED, READING, TOKENS, DONE = 1, 2, 3, 4, 5, 6; GEN, CANCEL, FORGET, QUIT = 32, 33, 34, 35; END, LENGTH, CANCELLED, ERROR = 1, 2, 3, 4
 bad = 0
 def check(what, ok, *seen):
@@ -11,8 +11,9 @@ def check(what, ok, *seen):
     print('ok:' if ok else 'FAIL:', what, *([] if ok else [str(x)[:500] for x in seen]), flush=True); bad += not ok
 class Engine:
     def __init__(s, name, *extra, env={}):
+        time.sleep(int(os.environ.get('GAP') or 0)); (z := os.environ.get('PAUSE')) and os.path.exists(z) and os._exit(77)
         s.a, b = socket.socketpair(); s.name = name; s.err = open(f'{O}/{name}.err', 'w+'); s.id = 0; s.loading = []
-        e = {**os.environ, 'QUASAR_GEN_TEST_PACKS': 'b0-3 0 3 b39-39 39 39', 'MOCK_CACHE': '1500000000', 'OMP_NUM_THREADS': '3', 'MOCK_LOCK': f'{O}/lock-{name}', 'MOCK_ROWS': '1', 'HEXED_ENGINE_FD': str(b.fileno()), **env}; e = {k: v for k, v in e.items() if v is not None}
+        e = {**os.environ, 'QUASAR_GEN_TEST_PACKS': os.environ.get('PACKS') or 'b0-3 0 3 b39-39 39 39', 'MOCK_CACHE': os.environ.get('CACHE') or '1500000000', 'OMP_NUM_THREADS': os.environ.get('THREADS') or '3', 'MOCK_LOCK': f'{O}/lock-{name}', 'MOCK_ROWS': '1', 'HEXED_ENGINE_FD': str(b.fileno()), **env}; e = {k: v for k, v in e.items() if v is not None}
         s.p = subprocess.Popen([B+'/hexed-engine', '--model', M, '--ctx-size', '512', '--conversations', '2', '--ubatch-size', '16', '--load-threads', '4', '--ssd-awake', 'off', '--engine', next(x for x in (B+'/libsc3session-v81.so', B+'/hexed-engine') if os.path.exists(x)), *(extra or ('--table', TB))], pass_fds=[b.fileno()], stdout=s.err, stderr=s.err, env=e); b.close(); s.a.settimeout(200)
     def get(s):
         h = b''
@@ -60,6 +61,16 @@ if part in ('all', 'main'):
     check('prompt too long', e.ask(0, [5]*512, 2)['why'] == ERROR and 'longer' in e.last); check('empty prompt', e.ask(0, [], 2)['why'] == ERROR); check('token out of range', e.ask(0, [785, 248320], 2)['why'] == ERROR); check('damaged request', e.ask(0, A, 2, raw=77)['why'] == ERROR and e.ask(5, A, 2)['why'] == ERROR)
     e.forget(0); y = e.ask(0, A, 4); same('after forgetting', y, A, 0); u, v, w = e.ask(0, A, 6, temp=2., seed=5), e.ask(0, A, 6, temp=2., seed=5), e.ask(0, A, 6, temp=2., seed=6); check('a seed repeats', u['out'] == v['out'] != w['out'], u, v, w); u = e.ask(0, A, 5, pen=50.); check('penalties count the prompt and the answer', len(set(u['out'])) == 5 and not set(u['out']) & set(A), u)
     for z in later: compare(*z)
+    check('it ends in order', e.end() == 0, open(e.err.name).read()[-600:])
+if part == 'back': # the second half of 'main' by itself: two conversations, cancelling, forgetting
+    e = Engine('back'); t, d = e.ready(); check('ready', t == READY, t, d); later = []
+    def keep(what, x, ids, kept): later.append((what, x, list(ids), kept))
+    c = e.ask(0, A, 3); g = e.ask(1, Bq, 3); p = A+c['out']+[13, 785]; keep('back in the first', e.ask(0, p, 3), p, 22); q = Bq+g['out'][:1]+[99, 98, 97]; keep('back in the second, with another end', e.ask(1, q, 3), q, len(Bq)-8)
+    q = p[:-4]+[55, 56, 57]; keep('the first again, with a mark from before', e.ask(0, q, 2), q, len(A)-8)
+    x = e.ask(1, list(range(1000, 1100)), 5, cancel='reading'); check('cancelled while reading', x['why'] == CANCELLED and x['made'] == 0, x); y = e.ask(1, list(range(1000, 1050)), 2); keep('and on from there', y, list(range(1000, 1050)), y['kept'])
+    x = e.ask(0, A, 50, cancel='answer'); check('cancelled while answering', x['why'] == CANCELLED and 2 <= x['made'] < 50, x); p = A+x['out'][:-1]+[7]; y = e.ask(0, p, 2); keep('and on from there', y, p, y['kept'])
+    e.forget(0); keep('after forgetting', e.ask(0, A, 4), A, 0)
+    for what, x, ids, kept in later: e.forget(0); y = e.ask(0, ids, len(x['out'])); check(f'{what}: same scores, {kept} tokens kept', x['sums'] and x['sums'] == y['sums'] and x['out'] == y['out'] and y['kept'] == 0 and x['kept'] == kept, x, y)
     check('it ends in order', e.end() == 0, open(e.err.name).read()[-600:])
 if part in ('all', 'faults'):
     for f in (114, 120, 121, 130):

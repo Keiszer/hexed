@@ -46,7 +46,7 @@ INL uint32_t xv_of(uint32_t m) { return (m == 740u || m == 733u) ? 8u : m == 752
 #endif
 /* inputs rounded with one scale per 32 columns, as the format's own blocks are; the others use one per 256 */
 #ifdef SC3_ALL_FORMATS
-INL int act_s32(uint32_t m) { return m == 646u || m == 649u || m == 740u || m == 748u || m == 750u || m == 751u || m == 752u || m == 756u || m == 733u || m == 753u || m == 628u || m == 647u || m == 650u || m == 684u || m == 685u || m == 754u || m == 755u || (m >= 741u && m <= 743u) || (m >= 745u && m <= 747u) || m == 757u || DENSE(m); }
+INL int act_s32(uint32_t m) { return m == 646u || m == 649u || m == 740u || m == 748u || m == 750u || m == 751u || m == 752u || m == 756u || m == 733u || m == 753u || m == 628u || m == 647u || m == 650u || m == 684u || m == 685u || m == 754u || m == 755u || (m >= 741u && m <= 743u) || (m >= 745u && m <= 747u) || m == 757u || m == 765u || DENSE(m); }
 #else
 #define act_s32(m) ((m) == 753u)
 #endif
@@ -58,11 +58,19 @@ INL int act_s32(uint32_t m) { return m == 646u || m == 649u || m == 740u || m ==
 #define ACT_MIN(m) 0
 #define ACT_DIG(m) 0
 #endif
-INL uint32_t av_of(uint32_t m) { return 64u + xv_of(m) + (act_s32(m) ? 8u : 1u) + (ACT_MIN(m) ? 1u : 0u); }
+#if defined SC3_QK_SCALAR && defined SC3_ALL_FORMATS && !defined SC3_QK_SWITCH /* with the switch both inputs take the room of the larger one */
+#define AV_740(m) (m) == 740u ? 26u : /* sc3_qk_scalar.inc */
+#else
+#define AV_740(m)
+#endif
+#ifdef SC3_QK_SWITCH
+uint32_t sc3_qk_off;
+#endif
+INL uint32_t av_of(uint32_t m) { return AV_740(m) 64u + xv_of(m) + (act_s32(m) ? 8u : 1u) + (ACT_MIN(m) ? 1u : 0u); }
 
 #ifdef SC3_ALL_FORMATS
 /* IQ2_XS is stored exactly like IQ2_S; input order and sums each format expects */
-INL uint32_t canon(uint32_t m) { return m == 744u ? 745u : (m == 758u || DENSE(m)) ? 757u : m == 761u ? 750u : m == 762u ? 751u : m; } /* 761, 762: only the input is shared; strips and tiles look at the mode first */
+INL uint32_t canon(uint32_t m) { return m == 744u ? 745u : (m == 758u || DENSE(m) || m == 766u || m == 767u) ? 757u : m == 761u ? 750u : m == 762u ? 751u : m == 768u ? 765u : m; } /* 761, 762, 768: only the input is shared; strips and tiles look at the mode first */
 INL int act_fp16(uint32_t m) { return m == 700u || m == 719u; }
 INL int act_ord740(uint32_t m) { return m == 740u || m == 745u || m == 752u || m == 753u || (m >= 741u && m <= 743u) || m == 746u; }
 INL int act_plain_sums(uint32_t m) { return m == 733u || m == 707u || m == 754u || m == 755u; }
@@ -84,7 +92,8 @@ uint32_t sc3_qk_tile_bytes(uint32_t mode) {
     case 747u: return 280u;  case 754u: return 640u;  case 755u: return 768u;
     case 758u: return 376u;  case 763u: return 296u;  case 764u: return 328u;
 #if __HVX_ARCH__ >= 79 /* their loops are scheduled by hand for two shifts a packet; before, the host takes 750 and 751 (sc3_fmt_pack.h) and these are refused */
-    case 761u: return 408u;  case 762u: return 472u;
+    case 761u: return 408u;  case 762u: return 472u;  case 765u: return 280u;
+    case 766u: return 296u;  case 767u: return 328u;  case 768u: return 264u;
 #endif
 #endif
     case 646u: return 552u;  case 649u: return 536u;  case 740u: return 456u;
@@ -149,11 +158,23 @@ INL int scale_of(uint32_t bits, float *is, float *s) {
 
 #ifdef SC3_ALL_FORMATS
 static int fk_act_float(const float *x, uint8_t *act, uint32_t b0, uint32_t b1);
+#ifdef SC3_QK_SCALAR
+static int sca_act(const float *x, uint8_t *act, uint32_t b0, uint32_t b1);
+#endif
+#endif
+#if defined SC3_QK_ACT_FAST && defined SC3_ALL_FORMATS
+#include "sc3_qk_act_fast.inc"
 #endif
 int sc3_qk_act(uint32_t mode, const float *x, uint8_t *act, uint32_t b0, uint32_t b1) {
     mode = canon(mode);
 #ifdef SC3_ALL_FORMATS
     if (act_fp16(mode)) return fk_act_float(x, act, b0, b1);
+#ifdef SC3_QK_SCALAR
+    if (mode == 740u && SC3_QK_ON(SC3_QK_P_SCALAR)) return sca_act(x, act, b0, b1);
+#endif
+#ifdef SC3_QK_ACT_FAST
+    if (act_fast_ok(mode) && SC3_QK_ON(SC3_QK_P_ACT)) return act_fast(mode, x, act, b0, b1);
+#endif
 #endif
     if (mode == 701u || mode == 702u) {
         for (uint32_t b = b0; b < b1; b++) {
@@ -197,11 +218,12 @@ int sc3_qk_act(uint32_t mode, const float *x, uint8_t *act, uint32_t b0, uint32_
                 }
         }
 #ifdef SC3_ALL_FORMATS
-        else if (mode == 747u) { /* vector j = columns j, 8 + j, 16 + j, 24 + j */
+        else if (mode == 747u || mode == 765u) { /* vector j = columns j, 8 + j, 16 + j, 24 + j; 765: j, 16 + j, 8 + j, 24 + j */
+            const uint32_t o1 = mode == 765u ? 16u : 8u, o2 = 24u - o1;
             for (uint32_t t = 0; t < 8u; t++)
                 for (uint32_t k = 0; k < 8u; k++) {
                     const uint8_t *p = (const uint8_t *)q + 32u * t + k;
-                    o[8u * t + k] = Q6_V_vsplat_R((int32_t)((uint32_t)p[0] | (uint32_t)p[8] << 8 | (uint32_t)p[16] << 16 | (uint32_t)p[24] << 24));
+                    o[8u * t + k] = Q6_V_vsplat_R((int32_t)((uint32_t)p[0] | (uint32_t)p[o1] << 8 | (uint32_t)p[o2] << 16 | (uint32_t)p[24] << 24));
                 }
         }
 #endif
@@ -645,24 +667,37 @@ INL HVX_Vector strip_753(const uint8_t *strip, const uint8_t *act, uint32_t nblk
 #ifdef SC3_ALL_FORMATS
 #include "sc3_fmt_kern.inc"
 #endif
-#define STRIPS(M, CALL) static __attribute__((noinline)) void strips_##M(const uint8_t *s, const uint8_t *act, uint32_t nb, uint32_t n, HVX_Vector *out) { \
+#define STRIPS(M, CALL) static __attribute__((noinline)) SC3_LOOP_PLACE void strips_##M(const uint8_t *s, const uint8_t *act, uint32_t nb, uint32_t n, HVX_Vector *out) { \
     for (uint32_t i = 0; i < n; i++, s += nb * 8u * sc3_tb_##M) out[i] = CALL; }
 enum { sc3_tb_733 = 592, sc3_tb_745 = 424, sc3_tb_757 = 376, sc3_tb_646 = 552, sc3_tb_649 = 536, sc3_tb_740 = 456, sc3_tb_748 = 536, sc3_tb_750 = 408, sc3_tb_751 = 472, sc3_tb_752 = 720, sc3_tb_753 = 1088, sc3_tb_756 = 840 };
 STRIPS(733, strip_733(s, act, nb)) STRIPS(745, strip_pk(745u, s, act, nb)) STRIPS(757, strip_pk(757u, s, act, nb))
 STRIPS(646, strip_nib(646u, s, act, nb)) STRIPS(649, strip_nib(649u, s, act, nb)) STRIPS(753, strip_753(s, act, nb))
-STRIPS(740, strip_pk(740u, s, act, nb)) STRIPS(748, strip_pk(748u, s, act, nb)) STRIPS(750, strip_pk(750u, s, act, nb))
+#if defined SC3_QK_SCALAR && defined SC3_ALL_FORMATS
+#ifdef SC3_QK_SWITCH
+STRIPS(740, strip_pk(740u, s, act, nb))
+#endif
+#include "sc3_qk_scalar.inc"
+#else
+STRIPS(740, strip_pk(740u, s, act, nb))
+#endif
+STRIPS(748, strip_pk(748u, s, act, nb)) STRIPS(750, strip_pk(750u, s, act, nb))
 STRIPS(751, strip_pk(751u, s, act, nb)) STRIPS(752, strip_pk(752u, s, act, nb)) STRIPS(756, strip_pk(756u, s, act, nb))
 #ifdef SC3_ALL_FORMATS
 enum { sc3_tb_628 = 576, sc3_tb_647 = 576, sc3_tb_650 = 704, sc3_tb_684 = 576, sc3_tb_685 = 640, sc3_tb_687 = 256, sc3_tb_688 = 192, sc3_tb_700 = 2048, sc3_tb_707 = 288, sc3_tb_719 = 1024,
        sc3_tb_741 = 336, sc3_tb_742 = 280, sc3_tb_743 = 312, sc3_tb_746 = 408, sc3_tb_747 = 280, sc3_tb_754 = 640, sc3_tb_755 = 768, sc3_tb_763 = 296, sc3_tb_764 = 328 };
 #define FT(M) STRIPS(M, fk_tiles(M##u, s, act, nb))
-FT(628) FT(647) FT(650) FT(684) FT(685) FT(687) FT(688) FT(707) FT(754) FT(755)
+#define FT_OLD(M) static __attribute__((noinline)) SC3_LOOP_PLACE void strips_##M(const uint8_t *s, const uint8_t *act, uint32_t nb, uint32_t n, HVX_Vector *out) { SC3_OLD_SHIFT(1) \
+    for (uint32_t i = 0; i < n; i++, s += nb * 8u * sc3_tb_##M) out[i] = fk_tiles(M##u, s, act, nb); }
+FT(628) FT_OLD(647) FT(650) FT_OLD(684) FT(685) FT(687) FT(688) FT(707) FT(754) FT(755)
 STRIPS(700, fk_float(700u, s, act, nb)) STRIPS(719, fk_float(719u, s, act, nb)) STRIPS(741, fk_two_bit(741u, s, act, nb)) STRIPS(742, fk_two_bit(742u, s, act, nb))
 STRIPS(763, strip_pk(763u, s, act, nb)) STRIPS(764, strip_pk(764u, s, act, nb))
 STRIPS(743, fk_two_bit(743u, s, act, nb)) STRIPS(746, strip_pk(746u, s, act, nb)) STRIPS(747, strip_747(s, act, nb))
 #endif
 #if __HVX_ARCH__ >= 79
 #include "sc3_iq3_loops.inc"
+#ifdef SC3_ALL_FORMATS
+#include "sc3_iq2_loops.inc"
+#endif
 #endif
 void sc3_qk_strips(uint32_t mode, const uint8_t *s, const uint8_t *act, uint32_t K, uint32_t n, HVX_Vector *out) {
     const uint32_t nb = K / 256u;
@@ -673,6 +708,12 @@ void sc3_qk_strips(uint32_t mode, const uint8_t *s, const uint8_t *act, uint32_t
 #if __HVX_ARCH__ >= 79
     if (mode == 761u) { strips_761(s, act, nb, n, out); return; }
     if (mode == 762u) { strips_762(s, act, nb, n, out); return; }
+#ifdef SC3_ALL_FORMATS
+    if (mode == 765u) { strips_765(s, act, nb, n, out); return; }
+    if (mode == 766u) { strips_766(s, act, nb, n, out); return; }
+    if (mode == 767u) { strips_767(s, act, nb, n, out); return; }
+    if (mode == 768u) { strips_768(s, act, nb, n, out); return; }
+#endif
 #endif
     switch (canon(mode)) {
 #define C(M) case M##u: strips_##M(s, act, nb, n, out); break;
@@ -840,11 +881,34 @@ int sc3_qk_finish(const struct sc3_qk_job *j, dma_ring *r, uint32_t tid) {
 #include "sc3_fmt_tiles.inc"
 #ifdef SC3_PP_INT
 #include "sc3_fmt_bytes.inc"
-#ifdef SC3_PP_SMALL
+#if defined SC3_PP_SMALL || defined SC3_PP_BYTES_FAST
 #include "sc3_fmt_bytes_few.inc"
+asm(".globl sc3_ib_752\n.hidden sc3_ib_752\n"); /* for sc3_pp_code.inc, which asks for the loops' code ahead */
 #endif
 #endif
 #endif
 #ifdef SC3_TWO_TOK
 #include "sc3_two_tok.inc"
+#endif
+#ifdef SC3_QK_SWITCH /* last in the file: the two names mean the old kernels again. what 3, 4: as 1, 2 for sc3_qk_strips_near */
+#undef strips_740
+#undef strips2_740
+uint32_t sc3_qk_code(uint32_t mode, uint32_t what, const void **at) {
+#define CODE(f, lines) do { *at = (const void *)(uintptr_t)(f); return lines; } while (0)
+#if defined SC3_ALL_FORMATS && defined SC3_TWO_TOK && defined SC3_QK_SCALAR && defined SC3_QK_ACT_FAST && __HVX_ARCH__ >= 79
+    const int sca = mode == 740u && SC3_QK_ON(SC3_QK_P_SCALAR);
+    if (what == 0u) { if (sca) CODE(sca_act, 23u); if (act_fast_ok(mode) && SC3_QK_ON(SC3_QK_P_ACT)) CODE(act_fast, 47u); return 0u; }
+    if (what > 2u) { if (!sca) return 0u; if (what == 3u) CODE(scn_1, 17u); CODE(scn_2, 24u); }
+    if (what == 2u && !sc3_qk_two_ok(mode)) return 0u;
+    switch (mode) {
+    case 740u: if (sca) { if (what == 1u) CODE(sca_1, 17u); CODE(sca_2, 24u); } if (what == 1u) CODE(strips_740, 17u); CODE(strips2_740, 27u);
+    case 761u: if (what == 1u) CODE(sc3_iq3_761, 24u); CODE(sc3_iq3_761x2, 29u);
+    case 762u: if (what == 1u) CODE(sc3_iq3_762, 27u); CODE(sc3_iq3_762x2, 38u);
+    case 646u: if (what == 1u) CODE(strips_646, 17u); return 0u;
+    default: return 0u; }
+#else
+    (void)mode; (void)what; (void)at; return 0u;
+#endif
+#undef CODE
+}
 #endif

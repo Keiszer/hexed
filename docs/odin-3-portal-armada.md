@@ -1,9 +1,9 @@
 # hexed on the AYN Odin 3 Portal with Armada
 
-> **Very experimental, tried on one device.** An earlier test build of hexed answered here in December 2026 with Quasar IQ2_XXS. The package `v0.1.0-pre.2` below holds the same
-> changes, but has **not run on an Odin yet**. Save your work first: a fault in this area can stop the whole device.
+> **Very experimental, tried on one device.** Quasar IQ2_XXS answered here in December 2026, measured with our own build of the version below (hexed 206f171d).
+> The package is a new build of it and has **not run on an Odin**. Save your work first: a fault in this area can stop the whole device ([known limits](limits.md)).
 >
-> **Do not load a model with `v0.1.0-pre.1`.** It does not know about the unprotected NPU connections of this device ([below](#why-only-some-connections-are-used)) and stops it.
+> **Do not load a model with `v0.1.0-pre.1`.** It does not know about the unprotected NPU connections of this device ([why](snapdragon-8-elite.md#why-only-some-connections-are-used)) and stops it.
 
 What was not tried is marked.
 
@@ -88,8 +88,8 @@ Still in the container:
 
 ```sh
 cd ~
-curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.2/hexed-v0.1.0-pre.2-linux-arm64.tar.gz
-tar -xzf hexed-v0.1.0-pre.2-linux-arm64.tar.gz
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.3/hexed-v0.1.0-pre.3-linux-arm64.tar.gz
+tar -xzf hexed-v0.1.0-pre.3-linux-arm64.tar.gz
 ~/hexed/hexed-engine --npu
 ```
 
@@ -105,32 +105,16 @@ Close games and large programs first. Then, in the container:
 
 ```sh
 D=~/Downloads/Swift-Qwen4-35B-A3B-QUASAR-IQ2_XXS
-~/hexed/hexed everywhere --host 127.0.0.1 --compact --ctx-size 8192 -m $D-00001-of-00002.gguf --table $D-00002-of-00002.gguf
+~/hexed/hexed everywhere --host 127.0.0.1 --compact --ctx-size 4096 --ubatch-size 1536 --ram-headroom 0.5 \
+  -m $D-00001-of-00002.gguf --table $D-00002-of-00002.gguf
 ```
 
 - `--compact` takes the smallest kernels; without it the weights need several GB more, which this device does not have.
-- `--ctx-size 8192` is the largest context we ran. 16,384 is only calculated.
+- A context of 4,096 is what was measured. An earlier test build also ran 8,192; 16,384 is only calculated.
 - hexed moves idle memory of other programs to zram and swap if it needs room, and does not start if that is not enough.
-- `hexed here` with the same options opens the chat and coding agent and has been used on the device too. It needs Pi-Bolt in the container.
+- `hexed here` with the same options opens the chat and coding agent and has been used on the device, with an earlier build. It needs Pi-Bolt in the container.
 
 ## What to expect
 
-Measured on the device with the earlier test build, on battery, NPU at full clock, four texts:
-
-| | |
-|---|---|
-| Loading | 22 seconds |
-| Reading a prompt of about 4,100 tokens | 368 to 388 tokens per second |
-| Writing | 19.0 to 19.1 tokens per second |
-| Hottest sensor | 75 °C |
-| Memory left | about 1 GB |
-
-In an earlier run writing was as fast with the NPU in its mode `balanced` and a limited processor. So for less heat try `--power-mode balanced`.
-
-**Not tested:** long sessions, sleep while hexed runs, games beside it, contexts above 8,192.
-
-## Why only some connections are used
-
-A model is spread over several NPU sessions, and each takes a connection that the kernel offers. In the device tree of kernel 7.2.6 (`sm8750.dtsi`), the entries of connections 12 and 14
-overlap with others, so the kernel gives them no memory protection (no IOMMU group). When a session got connection 12, the device stopped within seconds, without a message; 14 was not tried. Armada's own NPU
-services held four of the safe ones. hexed counts what is left and uses larger, fewer sessions. If there are not enough, it does not start.
+About 22 tokens per second writing and about 1,050 reading a prompt of 3,900 tokens; loading 12 to 13 seconds. All figures:
+[benchmarks.md](benchmarks.md#this-release-on-the-8-elite). Why only some NPU connections are used: [snapdragon-8-elite.md](snapdragon-8-elite.md#why-only-some-connections-are-used).

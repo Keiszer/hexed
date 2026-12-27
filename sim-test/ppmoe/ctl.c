@@ -1,6 +1,9 @@
 /* The batched MoE block's control code with eight real threads on this computer. The shares only label what they write and check the labels of what they read;
  * vector clocks travel with the counters, so every access that no counter orders after the one before it is found, whatever the timing. usage: ctl M KIND SEED; KIND: how experts are chosen: 0 evenly, 1 a few very popular, 2 the same 8 for all */
 #include <pthread.h>
+#ifndef SC3_YIELD /* twins/twins.h: two shares on one thread */
+#define SC3_YIELD() ((void)0)
+#endif
 #include <stdatomic.h>
 #include <sched.h>
 #include <stdbool.h>
@@ -122,7 +125,7 @@ static int sum_share(struct sc3_ppm *a, dma_ring *r, uint32_t tid) { SORTED; if 
     return 0; }
 #ifndef ENGINE
 static dma_ring R[8]; static int idle_[8];
-static void *run(void *v) { const uint32_t t = (uint32_t)(uintptr_t)v; me = t; long idle = 0; for (;;) { const int rc = sc3_ppm_poll(&PPM, &R[t], t); if (rc == 2) return NULL; if (rc < 0) DIE("thread %u rc %d", t, rc); if (!rc) { sched_yield(); if (++idle > 40000000) DIE("thread %u stuck at task %u", t, PPM.th[t].seq); } else idle = 0; } }
+static void *run(void *v) { const uint32_t t = (uint32_t)(uintptr_t)v; me = t; long idle = 0; for (;;) { const int rc = sc3_ppm_poll(&PPM, &R[t], t); if (rc == 2) return NULL; if (rc < 0) DIE("thread %u rc %d", t, rc); if (!rc) { SC3_YIELD(); sched_yield(); if (++idle > 40000000) DIE("thread %u stuck at task %u", t, PPM.th[t].seq); } else idle = 0; } }
 int main(int ac, char **av) { M = (uint32_t)atoi(av[1]); const int kind = atoi(av[2]); srand((unsigned)atoi(av[3])); { static const uint32_t w[4] = { 472, 552, 1088, 408 }; TBX = w[atoi(av[3]) % 4]; } c_row = calloc(M * 36u, sizeof *c_row); c_ids = calloc(M, sizeof *c_ids); for (int t = 0; t < 8; t++) clk[t][t] = 1; truth = malloc(M * 32u); rowt = calloc(M * 36u, 4);
     for (uint32_t t = 0; t < M; t++) for (int k = 0; k < 8; k++) { again:; const uint32_t e = kind == 2 ? (uint32_t)(k * 31) : kind == 1 && rand() % 4 ? (uint32_t)rand() % 12u : (uint32_t)rand() % E; for (int q = 0; q < k; q++) if (truth[t * 8 + q] == e) goto again; truth[t * 8 + k] = e; }
     PPM.vtcm = vt; PPM.M = M; PPM.n_exp = E; PPM.router_mode = 16; for (int r = 0; r < 3; r++) { PPM.mode[0][r] = TBX; PPM.mode[1][r] = 1088; PPM.base[0][r] = name(0, r, 0); PPM.stride[r] = 12u * 256u * TBX; PPM.base[1][r] = name(E, r, 0); }

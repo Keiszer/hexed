@@ -47,7 +47,11 @@ static int run(int argc, char ** argv) {
     make_folders(out); size_t there = 0; for (const auto & f : files) there += hub.fetch(r, f, out) == Hub::THERE;
     note_origin(out, r, files); printf(there == files.size() ? "everything was there already and is right\n" : "all files are complete and match the repository's checksums\n");
     // what hexed can do with it
-    const std::string first = out + "/" + files[0].name; if (first.size() < 5 || strcasecmp(first.c_str() + first.size() - 5, ".gguf")) { puts("These are the original weights. hexed runs GGUF files; hexed brew cannot read safetensors yet."); return OK; }
+    const std::string first = out + "/" + files[0].name; if (first.size() < 5 || strcasecmp(first.c_str() + first.size() - 5, ".gguf")) {
+        size_t weights = 0; for (const auto & f : files) weights += f.name.size() > 12 && !strcasecmp(f.name.c_str() + f.name.size() - 12, ".safetensors");
+        std::string s; if (FILE * f = fopen((first.substr(0, first.rfind('/')) + "/config.json").c_str(), "rb")) { char b[8192]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0 && s.size() < (4u << 20)) s.append(b, n); fclose(f); } const json c = json::parse(s, nullptr, false);
+        if (c.is_object() && c.contains("dflash_config")) { printf("This is a drafter. Make hexed's files from it, with the main model it belongs to:\n  hexed brew %s --for MODEL.gguf\n", quoted(weights == 1 ? first : first.substr(0, first.rfind('/'))).c_str()); return OK; }
+        puts("These are the original weights. hexed runs GGUF files; of safetensors, hexed brew reads only drafters so far."); return OK; }
     static model_info m; char err[4400]; if (mi_read(first.c_str(), &m, err, sizeof err)) { printf("hexed cannot read it: %s\n", printable(err).c_str()); return OK; }
     bool engram = false; for (uint32_t i = 0; i < m.layers && i < 256; i++) engram |= (m.part[i] & MI_ENGRAM) != 0;
     if (!m.run) { printf("hexed cannot run this model yet: %s\n", printable(m.why, 390).c_str()); return OK; }

@@ -1,6 +1,6 @@
 // hexed-brew: "hexed brew", makes a smaller GGUF from a GGUF. llama.cpp does the quantizing, tensor by tensor, so the model never has to fit in
 // memory, and the result equals that of its own llama-quantize byte for byte. A program of its own; the server holds nothing of it.
-#include "options.h"
+#include "brew_drafter.h"
 #include "imatrix-loader.h"
 #include "gguf.h"
 #include "llama.h"
@@ -13,6 +13,7 @@ extern "C" {
 #include <climits>
 #include <csignal>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <regex>
@@ -72,19 +73,45 @@ static std::string stem_of(std::string s) { // without folder, ending, part and 
     s = s.substr(s.rfind('/') + 1); s = std::regex_replace(s, std::regex("(-00001-of-[0-9]{5})?\\.gguf$", std::regex::icase), ""); return std::regex_replace(s, std::regex("[-_.](BF16|FP16|F16|F32|FP32|(IQ|TQ|Q)[0-9]+(_[A-Z0-9]+)*)$", std::regex::icase), "");
 }
 
+// A drafter: another program altogether, only the options are read here.
+static std::string file_text(const std::string & path) { FILE * f = fopen(path.c_str(), "rb"); if (!f) throw Refusal("cannot open --samples " + printable(path) + ": " + strerror(errno)); std::string s; char b[65536]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0 && s.size() < (16u << 20)) s.append(b, n); fclose(f); return s; }
+static int run_drafter(const std::string & in, const std::string & model, std::string table, const std::string & config, const std::vector<std::string> & samples, std::string out, int threads, const std::string & rank, bool dry) {
+    DrafterJob j; j.drafter = in; while (j.drafter.size() > 1 && j.drafter.back() == '/') j.drafter.pop_back(); j.config = config.empty() ? "" : expand_home(config); j.threads = threads; j.dry = dry; for (const auto & s : samples) j.samples.push_back(file_text(expand_home(s)));
+    if (!rank.empty()) { if (rank != "512" && rank != "1024") throw Refusal("--rank takes 512 or 1024"); j.rank = atoi(rank.c_str()); } if (const char * d = getenv("HEXED_BREW_DUMP")) j.dump = d;
+    if (!model.empty()) {
+        const std::string m = expand_home(model); static model_info mi; char err[4400]; if (mi_read(m.c_str(), &mi, err, sizeof err)) throw Refusal("--for: " + printable(err)); if (!table.empty()) table = expand_home(table);
+        bool engram = false; for (uint32_t i = 0; i < mi.layers && i < 256; i++) engram |= (mi.part[i] & MI_ENGRAM) != 0;
+        if (engram && !mi.table && table.empty()) { // as hexed does: the one in the model's folder
+            const std::string dir = m.find('/') == std::string::npos ? "." : m.substr(0, m.rfind('/')); std::vector<std::string> found; if (DIR * d = opendir(dir.c_str())) { while (const dirent * e = readdir(d)) { const std::string n = upper(e->d_name); if (n.find("ENGRAM") != std::string::npos && n.size() > 5 && n.substr(n.size() - 5) == ".GGUF") found.push_back(dir + "/" + e->d_name); } closedir(d); }
+            if (found.size() != 1) throw Refusal("this main model needs its engram table: --table FILE.gguf"); table = found[0]; }
+        if (table.empty()) j.main_model = parts_of(m); else { // the parts that are there; the table may stand for one that is not
+            std::smatch s; if (std::regex_match(m, s, std::regex("^(.*)-00001-of-([0-9]{5})\\.gguf$", std::regex::icase))) for (int i = 1; i <= std::stoi(s[2]); i++) { char b[40]; snprintf(b, sizeof b, "-%05d-of-%s.gguf", i, s[2].str().c_str()); if (access((s[1].str() + b).c_str(), R_OK) == 0) j.main_model.push_back(s[1].str() + b); } else j.main_model.push_back(m);
+            struct stat a, b; bool there = false; if (stat(table.c_str(), &b)) throw Refusal("cannot open --table " + printable(table) + ": " + strerror(errno)); for (const auto & p : j.main_model) there |= stat(p.c_str(), &a) == 0 && a.st_ino == b.st_ino && a.st_dev == b.st_dev; if (!there) j.main_model.push_back(table); }
+    }
+    if (out.empty()) { std::string s = j.drafter; if (s == ".") { char w[4096]; if (getcwd(w, sizeof w)) s = std::string(w) + "/" + std::string(w).substr(std::string(w).rfind('/') + 1); } j.out = std::regex_replace(s, std::regex("\\.safetensors$", std::regex::icase), ""); } else j.out = std::regex_replace(expand_home(out), std::regex("\\.(df2|books)$", std::regex::icase), "");
+    return brew_drafter(j);
+}
+
 static int run(int argc, char ** argv) {
-    std::string quant, size, matrix, out, threads, buffer = "8192", devices = "cpu", hub, target, token; std::vector<std::string> single; bool requant = false, dry = false, resume = false; if (const char * t = getenv("HEXED_HF_TOKEN")) { token = t; unsetenv("HEXED_HF_TOKEN"); }
+    std::string main_model, engram, config, rank; std::vector<std::string> samples; std::string quant, size, matrix, out, threads, buffer = "8192", devices = "cpu", hub, target, token; std::vector<std::string> single; bool requant = false, dry = false, resume = false; if (const char * t = getenv("HEXED_HF_TOKEN")) { token = t; unsetenv("HEXED_HF_TOKEN"); }
     const auto words = read_options(argc, argv, { { "--quant", &quant, nullptr }, { "--size", &size, nullptr }, { "--imatrix", &matrix, nullptr }, { "--out", &out, nullptr }, { "--tensor-type", nullptr, nullptr, &single }, { "--threads", &threads, nullptr }, { "--max-buffer-size", &buffer, nullptr }, { "--allow-requantize", nullptr, &requant },
-        { "--convert-devices", &devices, nullptr }, { "--resume", nullptr, &resume }, { "--dry-run", nullptr, &dry }, { "--hf", &hub, nullptr }, { "--target", &target, nullptr }, { "--hf-token", &token, nullptr } });
+        { "--convert-devices", &devices, nullptr }, { "--resume", nullptr, &resume }, { "--dry-run", nullptr, &dry }, { "--hf", &hub, nullptr }, { "--target", &target, nullptr }, { "--hf-token", &token, nullptr },
+        { "--for", &main_model, nullptr }, { "--table", &engram, nullptr }, { "--config", &config, nullptr }, { "--rank", &rank, nullptr }, { "--samples", nullptr, nullptr, &samples } });
     if (!hub.empty() && !words.empty()) throw Refusal("a file and --hf are two different sources; give one of them");
     if (hub.empty() && (!target.empty() || !token.empty())) throw Refusal("--target and --hf-token need --hf");
     if (!hub.empty()) throw Refusal("brew cannot read from Hugging Face yet. Fetch the model first: hexed summon --hf " + printable(hub) + ", then brew the file", UNSUPPORTED);
     if (resume) throw Refusal("--resume is not part of this build yet", UNSUPPORTED);
     if (devices != "cpu") throw Refusal("--convert-devices takes only cpu so far", UNSUPPORTED);
     if (words.size() != 1) throw Refusal(words.empty() ? "which model? hexed brew MODEL.gguf --quant TYPE" : "one model at a time");
+    const auto whole = [](const std::string & s, const char * name, long low, long high) { char * e; const long v = strtol(s.c_str(), &e, 10); if (*e || v < low || v > high) throw Refusal(std::string(name) + " takes a whole number from " + std::to_string(low) + " to " + std::to_string(high)); return v; };
+    cpu_set_t set; const int all = sched_getaffinity(0, sizeof set, &set) ? 4 : CPU_COUNT(&set), nthread = threads.empty() ? all : (int) whole(threads, "--threads", 1, 512);
+    if (looks_like_drafter(expand_home(words[0]))) {
+        if (!quant.empty() || !size.empty() || !matrix.empty() || !single.empty() || requant) throw Refusal("--quant, --size, --imatrix, --tensor-type and --allow-requantize are for GGUF models. brew makes a drafter's files from safetensors: hexed brew DRAFTER.safetensors --for MODEL.gguf; whole models it cannot read as safetensors yet", UNSUPPORTED);
+        return run_drafter(expand_home(words[0]), main_model, engram, config, samples, out, nthread, rank, dry);
+    }
+    if (!main_model.empty() || !engram.empty() || !config.empty() || !rank.empty() || !samples.empty()) throw Refusal("--for, --table, --config, --rank and --samples belong to a drafter (a folder or a .safetensors file)");
     if (quant.empty() == size.empty()) throw Refusal("give either --quant TYPE or --size SIZE. To keep a model as it is, no brewing is needed");
     const std::string in = expand_home(words[0]); struct stat st; if (stat(in.c_str(), &st)) throw Refusal("cannot open " + printable(in) + ": " + strerror(errno));
-    if (S_ISDIR(st.st_mode)) throw Refusal("brew cannot read a folder with safetensors yet, only GGUF files", UNSUPPORTED);
     const std::vector<std::string> parts = parts_of(in);
 
     llama_model_quantize_params q = llama_model_quantize_default_params(); std::string label; const Kind * kind = nullptr;
@@ -93,8 +120,7 @@ static int run(int argc, char ** argv) {
         if (!kind) { const std::string n = nearest(t, names); std::string l; for (const auto & x : names) l += (l.empty() ? "" : " ") + x; throw Refusal("--quant does not know " + printable(quant) + (n.empty() ? "" : " (did you mean " + n + "?)") + ".\n  " + l); }
         q.ftype = kind->type; label = kind->name;
     } else { q.target_size = (int64_t) parse_size(size); q.ftype = LLAMA_FTYPE_MOSTLY_F16; label = upper(size); }
-    const auto whole = [](const std::string & s, const char * name, long low, long high) { char * e; const long v = strtol(s.c_str(), &e, 10); if (*e || v < low || v > high) throw Refusal(std::string(name) + " takes a whole number from " + std::to_string(low) + " to " + std::to_string(high)); return v; };
-    cpu_set_t set; q.nthread = threads.empty() ? (sched_getaffinity(0, sizeof set, &set) ? 4 : CPU_COUNT(&set)) : (int32_t) whole(threads, "--threads", 1, 512); q.max_buf_size = (size_t) whole(buffer, "--max-buffer-size", 16, 1 << 20) << 20; q.allow_requantize = requant;
+    q.nthread = nthread; q.max_buf_size = (size_t) whole(buffer, "--max-buffer-size", 16, 1 << 20) << 20; q.allow_requantize = requant;
 
     // the source: readable, whole, not quantized
     static model_info mi; char err[4400]; if (mi_read(in.c_str(), &mi, err, sizeof err)) throw Refusal(printable(err)); bool table = false; std::string small; std::map<std::string, uint64_t> width; uint64_t source = 0;
@@ -174,6 +200,6 @@ static int run(int argc, char ** argv) {
 }
 int main(int argc, char ** argv) {
     try { return run(argc, argv); }
-    catch (const Refusal & e) { fflush(stdout); fprintf(stderr, "hexed: %s\n", e.what()); return e.code; }
-    catch (const std::exception & e) { fflush(stdout); if (!part_path.empty()) unlink(part_path.c_str()); fprintf(stderr, "hexed: internal error: %s\n", e.what()); return ENGINE_FAILED; }
+    catch (const Refusal & e) { drop_unfinished_drafter(); fflush(stdout); fprintf(stderr, "hexed: %s\n", e.what()); return e.code; }
+    catch (const std::exception & e) { fflush(stdout); if (!part_path.empty()) unlink(part_path.c_str()); drop_unfinished_drafter(); fprintf(stderr, "hexed: internal error: %s\n", e.what()); return ENGINE_FAILED; }
 }

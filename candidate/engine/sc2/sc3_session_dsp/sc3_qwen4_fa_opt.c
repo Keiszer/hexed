@@ -88,6 +88,7 @@ INL int block(const HVX_Vector q[16], HVX_Vector acc[16], float m[2], float l[2]
     return 0;
 }
 
+__attribute__((aligned(128))) /* its long loops then end in good places anywhere: sim-test/loop-starts.py */
 int sc3_fa_opt_decode_worker(const float *q_normed, const float *qgate_buf,
                              const uint8_t *k_cache, const uint8_t *v_cache,
                              uint32_t n_vis, uint32_t kv_seq_max, float kq_scale,
@@ -145,6 +146,21 @@ int sc3_fa_opt_decode_worker(const float *q_normed, const float *qgate_buf,
     return 0;
 }
 
+/* The same over rows that rows() hands out, 16 at a time, side by side and in 8 bits: for a cache that is stored in another way (sc3_kv_rows.c). sel: NULL or ascending rows, n_vis of them.
+ * work: SC3_FA_BY_WORK bytes, aligned to 128, for what would not fit on a thread's stack. */
+int sc3_fa_opt_decode_by(const float *q_normed, const float *qgate_buf, uint32_t n_vis, float kq_scale, float *pregate_out, float *gated_out, const uint32_t *sel, sc3_fa_rows_fn rows, void *arg, uint32_t ti, void *work) {
+    HVX_Vector *const q = work, *const acc = q + 16; const uint32_t h0 = ti * 2u; float m[2] = { -1e30f, -1e30f }, l[2] = { 0.0f, 0.0f }; const HVX_Vector scale = elem_splatf(kq_scale), ex = Q6_V_vsplat_R(0x7F800000);
+    for (int g = 0; g < 16; g++) { q[g] = elem_vload(q_normed + (size_t)h0 * 256u + g * 32); acc[g] = Q6_V_vzero(); }
+    for (uint32_t b = 0; b < n_vis; b += BLK) { const uint32_t n = n_vis - b < BLK ? n_vis - b : BLK; const uint8_t *k, *v; int rc;
+        if ((rc = rows(arg, sel ? sel + b : NULL, b, n, &k, &v)) != 0 || (rc = block(q, acc, m, l, scale, ex, k, v, NULL, n)) != 0) return rc; }
+    for (int h = 0; h < 2; h++) {
+        if (!(l[h] > 0.0f) || (elem_fbits(l[h]) & 0x7F800000u) == 0x7F800000u) return -55;
+        const HVX_Vector il = elem_splatf(1.0f / l[h]); const float *gate = qgate_buf + (size_t)(h0 + h) * 512u + 256u; float *pg = pregate_out + (size_t)(h0 + h) * 256u, *go = gated_out + (size_t)(h0 + h) * 256u;
+        for (int g = 0; g < 8; g++) { const HVX_Vector o = MUL(acc[8 * h + g], il); elem_vstore(pg + g * 32, o); elem_vstore(go + g * 32, MUL(o, elem_sigmoid_hvx(elem_vload(gate + g * 32)))); }
+    }
+    return 0;
+}
+
 /* One cache row, byte for byte as fa_quant_row_q80_256: amax/127 per 32 numbers, ties to even. */
 static void quant_row(const float *src, uint8_t *dst) {
     HVX_Vector x[8], a[8]; const HVX_Vector sign = Q6_V_vsplat_R((int32_t)0x80000000), one = Q6_V_vsplat_R(1), half = elem_splatf(0.5f);
@@ -168,6 +184,7 @@ static void quant_row(const float *src, uint8_t *dst) {
         elem_vstore(dst + 128 * k, Q6_Vb_vpacke_VhVh(Q6_Vh_vpacke_VwVw(q[4*k+3], q[4*k+2]), Q6_Vh_vpacke_VwVw(q[4*k+1], q[4*k+0])));
     memcpy(dst + 256u, sc, 32);
 }
+void sc3_fa_opt_row(const float *src, uint8_t *dst) { quant_row(src, dst); }
 /* Threads 0 and 1: this token's key and value rows of one key/value head. */
 void sc3_fa_opt_append(const float *k_normed, const float *v_buf, uint8_t *k_cache, uint8_t *v_cache,
                        uint32_t pos, uint32_t kv_seq_max, uint32_t kv) {

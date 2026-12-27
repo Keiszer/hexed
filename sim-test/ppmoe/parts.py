@@ -6,7 +6,7 @@ def rows(files):
     for s, f in enumerate(files):
         for l in open(f, errors='replace'):
             w = l.split()
-            if w[:1] == ['EXPERTS']: v = list(map(int, w[1:])); assert len(v) == 46, len(v); yield v[0], v[1], (s, v[2]), v[3:]
+            if w[:1] == ['EXPERTS']: v = list(map(int, w[1:])); assert len(v) in (46, 51), len(v); yield v[0], v[1], (s, v[2]), v[3:46]
 G = collections.defaultdict(list)
 for pos, m, lay, d in rows(sys.argv[1:]): G[(pos, m)].append((lay, d))
 for (pos, m), L in sorted(G.items()):

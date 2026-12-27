@@ -14,6 +14,12 @@ int main(void) { SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; static uint8_t near_[
 #endif
     }
 #ifdef SC3_PP_INT
+#ifdef NEW_ROWS /* rows in 4 and 5 bits: first unpacked in VTCM, or taken apart where they are used */
+    for (uint32_t kd = 1; kd < 3; kd++) for (uint32_t d = 0; d < 2; d++) { const uint32_t n = ROWS; o->kinds = SC3_KV_TYPES(kd, kd); o->direct = d; unsigned long long t0 = 0, t1 = 0; uint8_t *z = ai_slot(o, 0, 0);
+        for (int k = 0; k < 2; k++) { memcpy(z, list_slot(o, 0, 1), 9216); memcpy(z + 9216, list_slot(o, 0, 1), 9216); t0 = hexagon_sim_read_pcycles(); if (!d) { list_full(o, z, 0, 0); list_full(o, z + 9216, 0, 1); } ai_group(o, 0, 0, 0); t1 = hexagon_sim_read_pcycles(); }
+        printf("PART %s bits, %s: %u new pools, %d cycles a pool\n", kd == 1 ? "5" : "4", d ? "in place" : "unpacked first", (unsigned)n, (int)(t1 - t0) / (int)n); }
+    o->kinds = 0; o->direct = 0;
+#endif
     { const uint32_t n = ROWS; uint8_t *z = ai_slot(o, 0, 0); memcpy(z, list_slot(o, 0, 0), 9216); memcpy(z + 9216, list_slot(o, 0, 0), 9216); ai_group(o, 0, 0, 0); const unsigned long long a = hexagon_sim_read_pcycles(); ai_group(o, 0, 0, 0); printf("PART integers: %u new pools, keys and values %d cycles, %d a pool\n", (unsigned)n, (int)(hexagon_sim_read_pcycles() - a), (int)(hexagon_sim_read_pcycles() - a) / (int)n); }
 #endif
     printf("DONE\n"); return 0;

@@ -105,7 +105,7 @@ static int gate_up2(struct sc3_moe2 *o, dma_ring *r, uint32_t tid) {
     if (f == 0) {
         const uint64_t t0 = qurt_timer_get_ticks();
         while ((f = atomic_load_explicit(&o->sync.routed, memory_order_acquire)) == 0)
-            if (QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > DMA_US) return -38;
+            if (SC3_YIELD(), QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > DMA_US) return -38;
     }
     if (f != 1u) return 0; /* the error is thread 7's */
     for (; pushed < DEPTH; pushed++) if (push_piece2(o, r, tid, pushed)) return -41;
@@ -194,7 +194,7 @@ int sc3_moe2_run(struct sc3_moe2 *o, dma_ring *r, uint32_t tid) {
             rc = sc3_moeo_select(o->probs[0], o->ids[0], o->wgt[0]);
             const uint64_t t0 = qurt_timer_get_ticks();
             while (rc == 0 && atomic_load_explicit(&o->second, memory_order_acquire) == 0u)
-                if (QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > DMA_US) rc = -38;
+                if (SC3_YIELD(), QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t0) > DMA_US) rc = -38;
             if (rc == 0) rc = sc3_moe2_route(o);
             atomic_store_explicit(&o->sync.routed, rc ? 2u : 1u, memory_order_release);
         }

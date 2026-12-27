@@ -7,10 +7,10 @@ please report them.
 
 | | Needed |
 |---|---|
-| Laptop | Snapdragon X2 Elite (Hexagon v81). A Snapdragon 8 Elite with Linux is [very experimental](snapdragon-8-elite.md). First-generation Snapdragon X laptops have a Hexagon v73: hexed does not run on them |
+| Device | Snapdragon X2 Elite (Hexagon v81). A Snapdragon 8 Elite with Linux is [very experimental](snapdragon-8-elite.md). First-generation Snapdragon X (Hexagon v73) and 8 Gen 2 or 3 do not run it |
 | System | Linux with the FastRPC kernel driver. Developed on one prerelease distribution with a 7.4 release-candidate kernel; nothing else has been tried |
 | DSP firmware | the compute DSP's firmware and the FastRPC "shell" files for it |
-| Memory | about 20 GB **free** for Quasar at 32,768 tokens of context, about 21 GB at 131,072. The development laptop has 32 GB |
+| Memory | about 20 GB **free** for Quasar IQ3_S at the default context of 32,768; more for longer ones ([tuning.md](tuning.md#memory)). The development laptop has 32 GB |
 | Disk | about 28 GB for Quasar IQ3_S with its engram table, on an SSD |
 | For `hexed here` | Pi-Bolt for linux-arm64, unpacked to `~/.pi-bolt/pi-bolt-linux-arm64` (tried with 1.4.0); `bubblewrap` for its sandbox, `tmux` for the sidebar |
 | hexed itself | a [pre-release](https://github.com/Keiszer/hexed/releases/) for ARM64 Linux with glibc 2.38 or newer, or [built by yourself](building.md) |
@@ -18,6 +18,8 @@ please report them.
 You do **not** need the Hexagon SDK to run hexed, only to build it.
 
 ## 2. Install
+
+This release has had few testers; read the [known limits](limits.md) and save your work first.
 
 On an immutable Fedora (Silverblue, Kinoite, Bazzite) follow [this guide](immutable-fedora.md) instead: a container, no `rpm-ostree`.
 
@@ -46,11 +48,13 @@ The package names were checked on Fedora only.
 **hexed.** Download it, check it, unpack it:
 
 ```sh
-curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.2/hexed-v0.1.0-pre.2-linux-arm64.tar.gz
-curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.2/hexed-v0.1.0-pre.2-linux-arm64.tar.gz.sha256
-sha256sum -c hexed-v0.1.0-pre.2-linux-arm64.tar.gz.sha256
-tar -xzf hexed-v0.1.0-pre.2-linux-arm64.tar.gz -C ~
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.3/hexed-v0.1.0-pre.3-linux-arm64.tar.gz
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.3/hexed-v0.1.0-pre.3-linux-arm64.tar.gz.sha256
+sha256sum -c hexed-v0.1.0-pre.3-linux-arm64.tar.gz.sha256
+tar -xzf hexed-v0.1.0-pre.3-linux-arm64.tar.gz -C ~
 ```
+
+**Updating:** unpacking over an earlier version works, and your settings in `configs` stay. An old `~/hexed/libsc3session-v79.so` is no longer used and may be deleted.
 
 You then have `~/hexed`; keep the folder where it is. It holds one version for Hexagon v81 (the X2) and one for v79, takes the one that fits, and says so if none does:
 
@@ -123,23 +127,12 @@ df -h .
 
 ## 4. Get a model
 
-Take a GGUF from Hugging Face, ModelScope or anywhere else. Whether it runs depends on its layout and weight formats:
-see [models.md](models.md). The models are not ours. **Read the licence on the model's page** before you download or use
-it.
-
-With hexed itself; without `--target` it lists what a repository has:
-
 ```sh
-hexed download --hf QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF
 hexed download --hf QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF --target IQ3_S     # Quasar, the model our tests use: 28 GB
 ```
 
-It saves to `~/.local/share/hexed/models/`, checks every file and goes on after an interruption. More: [getting-models.md](getting-models.md).
-Files from other sites work as well: download them with the browser and compare size and checksum with the page.
-
-**Engram table.** Some models, Quasar among them, look up rows in a large table. It can be in the model file, in the
-second part of a two-part model, or a file of its own. hexed looks into the model file and its folder; if it lies elsewhere, name it with `--table`. See
-[models.md](models.md#the-engram-table) for formats and public sources.
+The models are not ours: **read the licence on the model's page** first. Other sources, the engram table and the drafter:
+[getting-models.md](getting-models.md). What runs: [models.md](models.md).
 
 ## 5. Start
 
@@ -178,11 +171,11 @@ hexed everywhere -m MODEL.gguf --port 9000
 **Settings.** hexed remembers what `here` and `everywhere` were last started with, so the next time `hexed here` is enough; `--fresh`
 leaves that out. Keys and everything that loosens the protection are never remembered. `hexed config init -m MODEL.gguf` writes model
 and table into the config file; `hexed config` shows what is in force and where it comes from. All settings: [config.md](config.md).
-For longer conversations set `"ctx-size"` there, 131072 for example; about 15 KB of memory each token. Pi takes it over by itself.
+For longer conversations set `"ctx-size"` there, 131072 for example; Pi takes it over by itself. Settings for long contexts and speed: [tuning.md](tuning.md).
 The API key lies in `~/.config/hexed/api-key`.
 
 **On battery**, end hexed when you do not use it: the NPU stays at full clock while it runs. `--power-mode balanced` is slower and
-saves power; how much is not measured yet.
+saves power; how much is not measured yet. More: [limits.md](limits.md).
 
 ### Optional: show the NPU's watts
 
@@ -207,7 +200,7 @@ While the counter is locked, the monitor shows a hint. A click on the hint hides
 | What you see | Meaning and what to do |
 |---|---|
 | `not enough free memory: X GB needed, Y GB available` | close programs or use a smaller `--ctx-size` |
-| `engram table does not belong to this model`, `needs an engram table` | wrong or missing table: see section 4 |
+| `engram table does not belong to this model`, `needs an engram table` | wrong or missing table: see [getting-models.md](getting-models.md#the-engram-table) |
 | `The engine stopped while answering. It is being started again.` | the NPU reported an error. Ask again, and please report it with the two outputs below |
 | `the engine has failed three times within five minutes` | hexed gives up. Look at the log for the reason, then start it again; if that does not help, restart the laptop |
 | in the log: `no effective domain` | no compute DSP was found: see section 3 |

@@ -39,8 +39,17 @@ The log opens by itself when an engine has stopped or an answer failed. For ever
 conversation, the checksum of the engine library and what the NPU itself reported. It holds numbers only, no text of your chats,
 so it can go into a bug report as it is: `~/.local/state/hexed/hexed.log`.
 
-The monitor shows each value in a box of its own, with a graph of how it went: one column for each second, the newest on the right. The
-boxes stand in two columns beside Pi and in up to four in `hexed monitor`; the graphs grow with the window. NPU load, context and memory
+The monitor shows each value in a box of its own. The large number is the average of the last five seconds. Below it stand the least and
+the largest value of the current request (or the last one) and the average of the session. For reading and writing that average comes from
+the server and covers all requests since it started; for the others it covers the time since the monitor opened. The context shows its exact
+number of tokens. The graph, like the least and the largest value, shows the single seconds as they were: one column for each, the newest on
+the right, so a wider window shows more of the past.
+
+While hexed reads or writes, the last line of the log shows the speed, renewed every second. It is only on the screen. In the log file, one
+line for each request holds how fast the prompt was read and the answer written, as the engine measured it. The server's replies hold the
+same numbers under `timings`, with the names llama.cpp uses.
+
+The boxes stand in two columns beside Pi and in up to four in `hexed monitor`; the graphs grow with the window. NPU load, context and memory
 are drawn against 100 %, speeds and watts against the largest value to be seen. NPU load is the share of time the NPU works for hexed.
 Its watts need a right that Linux keeps for root: `extras/npu-power.sh` explains and sets it. Without it a box says so until you click it
 away, for good.

@@ -81,17 +81,20 @@ std::string listing(const Repo & r) {
 std::vector<RepoFile> choose(const Repo & r, const std::string & target) {
     const auto all = groups_of(r); const std::string where = printable(r.id) + " at " + r.commit.substr(0, 12);
     const auto need_whole = [&](const Group & g) { if (!g.whole) throw Refusal(printable(g.name) + " is incomplete in the repository: parts are missing"); return g.files; };
+    // original weights are of no use without the small files that describe them (config.json, tokenizer): those of the same folder come along
+    const auto described = [&](const Group & g) { std::vector<RepoFile> out = need_whole(g); const size_t k = out[0].name.rfind('/'); const std::string dir = k == std::string::npos ? "" : out[0].name.substr(0, k + 1);
+        for (const auto & f : r.files) { if (f.name.compare(0, dir.size(), dir)) continue; const std::string n = lower(f.name.substr(dir.size())); if (n.find('/') != std::string::npos) continue; if (ends(n, ".json") || ends(n, ".jinja") || ends(n, "merges.txt") || ends(n, "vocab.txt") || ends(n, "tokenizer.model") || n.compare(0, 7, "license") == 0) out.push_back(f); }
+        return out; };
     // 1. a full file name; for one part of several, all of them
-    for (const auto & g : all) { if (g.name == target) return need_whole(g); for (const auto & f : g.files) if (f.name == target) return need_whole(g); }
+    for (const auto & g : all) { bool it = g.name == target; for (const auto & f : g.files) it |= f.name == target; if (it) return is_safetensors(g) ? described(g) : need_whole(g); }
     for (const auto & f : r.files) if (f.name == target) return { f };
     // 2. the original weights
     if (lower(target) == "safetensors") {
         std::vector<Group> w; for (const auto & g : all) if (is_safetensors(g) && !g.beside && g.name.find('/') == std::string::npos) w.push_back(g);
+        if (w.empty()) for (const auto & g : all) if (is_safetensors(g) && g.name.find('/') == std::string::npos) w.push_back(g); // a repository of a drafter: its name says so, and it is what is wanted
         if (w.empty()) throw Refusal(where + " has no safetensors files.\n" + listing(r));
         if (w.size() > 1) { std::string l; for (const auto & g : w) l += "  " + gigabytes(g.bytes) + "  " + printable(g.name) + "\n"; throw Refusal("more than one set of weights fits; name one of its files:\n" + l); }
-        std::vector<RepoFile> out = need_whole(w[0]);
-        for (const auto & f : r.files) { const std::string n = lower(f.name); if (n.find('/') != std::string::npos) continue; if (ends(n, ".json") || ends(n, ".jinja") || ends(n, "merges.txt") || ends(n, "vocab.txt") || ends(n, "tokenizer.model") || n.compare(0, 7, "license") == 0) out.push_back(f); }
-        return out;
+        return described(w[0]);
     }
     // 3. a type
     std::vector<Group> fit; for (const auto & g : all) if (!g.beside && !is_safetensors(g) && !g.type.empty() && g.type == upper(target)) fit.push_back(g);

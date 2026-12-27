@@ -29,10 +29,19 @@ struct sc3_ctx { struct sc3_ppl ppl; uint64_t pp_ticks[8][SC3_PPM_T_N]; struct s
     atomic_uint pool_done, pool_gen, pool_active, pool_abort, pool_exited, pool_hvx_locked, guard_refusals, bad_packets, gemv_calls, gemv_bad; atomic_int pool_bad; sem_t pool_go[7]; struct sc3_p3_worker pool_workers[7]; struct sc3_gdn_lazy *gdn_lazy, *gdn_lz; uint32_t gdn_lazy_none; };
 static struct sc3_ctx ctx;
 static uint64_t HAP_perf_get_qtimer_count(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return ((uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec) * 96 / 1000; } /* five times too fast */
+#ifdef SC3_TWINS_TEST /* twins/twins.h: a thread with two shares sleeps on their semaphores in turn, at most 10 ms, as sc3_share_sleep says */
+#define SEM_WAIT(s) do { struct timespec w_; clock_gettime(CLOCK_REALTIME, &w_); w_.tv_nsec += 10000000; if (w_.tv_nsec >= 1000000000) { w_.tv_sec++; w_.tv_nsec -= 1000000000; } sem_timedwait(s, &w_); } while (0)
+#define ASLEEP 1
+#define TW_WORKERS(c) for (int p_ = 0; p_ < 3; p_++) for (int h_ = 0; h_ < 2; h_++) tw_pair[p_].w[h_] = &(c)->pool_workers[tw_with[p_][h_]]
+#else
+#define SEM_WAIT(s) sem_wait(s)
+#define ASLEEP 7
+#define TW_WORKERS(c) ((void)0)
+#endif
 static int lock_rc; static int no_unit(void) { return lock_rc; } static atomic_int locks, asleep; static dma_ring R[8]; static uint64_t in_, out_;
 static int HAP_compute_res_hmx_lock(uint32_t r) { if (lock_rc) return lock_rc; if (atomic_fetch_add(&locks, 1)) DIE("the matrix unit is locked twice"); return 0; } static void HAP_compute_res_hmx_unlock(uint32_t r) { atomic_fetch_sub(&locks, 1); }
 static int qurt_hvx_lock(int m) { return 0; } static int qurt_hvx_unlock(void) { return 0; } static int sc3_main_hvx_enter(struct sc3_ctx *c) { return 0; } static void sc3_main_hvx_exit(struct sc3_ctx *c) {}
-static int qurt_sem_up(sem_t *s) { return sem_post(s); } static int qurt_sem_down_timed(sem_t *s, int us) { atomic_fetch_add(&asleep, 1); sem_wait(s); atomic_fetch_sub(&asleep, 1); return 0; }
+static int qurt_sem_up(sem_t *s) { return sem_post(s); } static int qurt_sem_down_timed(sem_t *s, int us) { atomic_fetch_add(&asleep, 1); SEM_WAIT(s); atomic_fetch_sub(&asleep, 1); return 0; }
 static int sc3_moeo_drain(dma_ring *r) { r->out = r->in; return 0; }
 static void sc3_lean_in(const void *p, size_t n) {} static void sc3_lean_out(const void *p, size_t n) {} /* x and y of the request */
 
@@ -48,8 +57,8 @@ int main(void) { struct sc3_ctx *c = &ctx; static struct sc3_header h; static ui
     h.raw_resid_off = 40960; h.gdn_tab_off = 1024; h.gdn_n_layers = 2; h.ma_flags = SC3_MA_FLAG_GDN; c->hdr = &h; c->w_base = c->arena_base[0] = w; c->arena_base[2] = st; c->s_size = SC3_PP_X_OFF(&h) + SC3_PP_BYTES(2048ull); c->s_base = aligned_alloc(4096, (c->s_size + 4095) & ~4095ull); c->vtcm_base = w; c->vtcm_size = 8u << 20; c->nth = 8; c->pool_created = 7; c->ring = &R[7];
     struct sc3_gdn_layer *g = (struct sc3_gdn_layer *)(w + 1024) + 1; g->qkvz_desc = 0; g->ba_desc = 1; g->ssm_out_desc = 2; g->state_arena = 2; g->ring_off = 0; g->state_off = 98304; g->conv1d_off = 4096; g->ssm_norm_off = 8192; g->dt_bias_off = 12288; g->ssm_a_off = 12416;
     h.desc[0].R = 12288; h.desc[1].R = 64; h.desc[2].R = 2048; h.desc[0].K = h.desc[1].K = 2048; h.desc[2].K = 4096; h.desc[1].mode = 701;
-    pthread_t p[7]; for (uint32_t i = 0; i < 7; i++) { sem_init(&c->pool_go[i], 0, 0); c->pool_workers[i] = (struct sc3_p3_worker){ c, i, &R[i] }; pthread_create(&p[i], NULL, (void *(*)(void *))sc3_p3_worker_fn, &c->pool_workers[i]); }
-    while (atomic_load(&asleep) < 7) sched_yield(); good(300, "first"); good(1, "after sleep"); for (int i = 0; i < 20; i++) good(33 + i, "again"); good(2048, "again");
+    TW_WORKERS(c); pthread_t p[7]; for (uint32_t i = 0; i < 7; i++) { sem_init(&c->pool_go[i], 0, 0); c->pool_workers[i] = (struct sc3_p3_worker){ c, i, &R[i] }; pthread_create(&p[i], NULL, (void *(*)(void *))sc3_p3_worker_fn, &c->pool_workers[i]); }
+    while (atomic_load(&asleep) < ASLEEP) sched_yield(); good(300, "first"); good(1, "after sleep"); for (int i = 0; i < 20; i++) good(33 + i, "again"); good(2048, "again");
     const uint32_t b[6][4] = { { 1, 0, 0, 2048 }, { 1, 2049, 0, 2048 }, { 1, 1, 0, 4096 }, { 1, 1, 1, 2048 }, { 2, 1, 0, 2048 }, { 1, 1, 0, 0 } }; for (int k = 0; k < 6; k++) { ask(b[k][0], b[k][1], b[k][2], b[k][3]); if (r_.status != SC3_ST_BAD_ARG) DIE("malformed request %d accepted", k); } good(300, "after malformed ones");
     FAILS = 0; fails_("decay parameter", 56); FAILS = -1; good(300, "after a refused layer"); FAILS = 1; fails_("late transfer in the first matrix", 41); FAILS = 5; fails_("late transfer in the last matrix", 41); FAILS = -1; good(511, "after late transfers");
     lock_rc = 1; fails_("no matrix unit", 42); lock_rc = 0; good(700, "after a refused matrix unit"); REFUSES = 4; fails_("a phase that cannot run", 77); REFUSES = -1; good(5, "at last"); printf("PASS engine requests\n"); fflush(stdout); _Exit(0); }

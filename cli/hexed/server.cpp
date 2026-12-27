@@ -160,16 +160,18 @@ static std::vector<std::string> engine_command(const Config & c) {
     if (access(program.c_str(), X_OK)) throw Refusal("this build has no engine program (" + printable(program) + ")", UNSUPPORTED);
     std::vector<std::string> a = { program, "--model", c.text("model"), "--ctx-size", std::to_string(c.integer("ctx-size")), "--conversations", std::to_string(c.server["conversations"].get<int>()), "--ubatch-size", std::to_string(c.integer("ubatch-size")) };
     if (c.has("table")) { a.push_back("--table"); a.push_back(c.text("table")); }
-    if (c.has("model-draft") && c.integer("draft-max")) {
+    if (!c.text("model-draft").empty() && c.integer("draft-max")) {
         const std::string f = c.text("model-draft"); const bool fits = f.size() > 4 && f.compare(f.size() - 4, 4, ".df2") == 0;
         if (!fits) throw Refusal("model-draft takes the drafter's .df2 file, not " + printable(f) + "; docs/drafting.md says how it is made");
         for (const std::string & x : { f, f.substr(0, f.size() - 4) + ".books" }) if (access(x.c_str(), R_OK)) throw Refusal("cannot read the drafter's file " + printable(x) + ". Without drafting: --draft-max 0");
         a.push_back("--model-draft"); a.push_back(c.text("model-draft")); a.push_back("--draft-max"); a.push_back(std::to_string(c.integer("draft-max"))); 
     }
+    if (c.flag("draft-text") && c.integer("draft-max")) a.push_back("--draft-text");
     if (c.integer("sessions")) { a.push_back("--sessions"); a.push_back(std::to_string(c.integer("sessions"))); }
     if (c.integer("threads")) { a.push_back("--load-threads"); a.push_back(std::to_string(c.integer("threads"))); }
     if (c.has("ssd-awake")) { a.push_back("--ssd-awake"); a.push_back(c["ssd-awake"].is_string() ? c.text("ssd-awake") : c["ssd-awake"].dump()); }
     if (c.flag("compact")) a.push_back("--compact");
+    for (const char * k : { "cache-type-k", "cache-type-v" }) if (c.has(k) && c.text(k) != "q8_0") { a.push_back(std::string("--") + k); a.push_back(c.text(k)); }
     if (c.has("load-power-mode")) { a.push_back("--load-power-mode"); a.push_back(c.text("load-power-mode")); }
     if (c.has("ram-headroom")) { a.push_back("--ram-headroom"); a.push_back(c["ram-headroom"].dump()); }
     return a;
@@ -235,7 +237,7 @@ int run_server(Command mode, const std::vector<std::string> & args) {
 
     Service::Options so; so.command = command; so.env = c.env; so.queue = (size_t) limit("queue"); so.conversations = (size_t) limit("conversations"); so.forget_after = limit("conversation-timeout"); so.turn = limit("turn-minutes") * 60;
     { // the engine's library, only to name places in a crash report. With several in the folder the engine takes the one that fits the NPU and says which with --npu
-        const std::string at = command[0].substr(0, command[0].rfind('/') + 1); std::vector<std::string> have; for (const char * v : { "81", "79", "73" }) if (const std::string f = at + "libsc3session-v" + v + ".so"; access(f.c_str(), R_OK) == 0) have.push_back(f);
+        const std::string at = command[0].substr(0, command[0].rfind('/') + 1); std::vector<std::string> have; for (const char * v : { "81", "79", "73" }) for (const std::string & d : { std::string(), std::string("v") + v + "/" }) if (const std::string f = at + d + "libsc3session-v" + v + ".so"; access(f.c_str(), R_OK) == 0) have.push_back(f);
         if (have.size() == 1) so.library = have[0]; else if (have.size() > 1) so.library = engine_library(command[0], have);
     }
     if (const char * x = getenv("HEXED_JOURNAL")) so.journal = x; // for tests

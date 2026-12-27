@@ -1,6 +1,7 @@
 #include "sampler.h"
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 namespace hexed {
 
@@ -43,12 +44,15 @@ static float block_most(const float * x, uint32_t n, float & odd) {
     return a;
 }
 
-int64_t Sampler::pick(float * row, uint32_t n) {
+int64_t Sampler::pick(float * row, uint32_t n, const float * highest) {
     list.clear();
     if (!n) return -1;
     std::vector<float> high((n + 63) / 64); float most = row[0], odd = 0;
     const auto look = [&](uint32_t b) { return high[b] = block_most(row + b * 64, std::min(64u, n - b * 64), odd); };
-    for (uint32_t b = 0; b < high.size(); b++) most = std::max(most, look(b));
+    for (uint32_t b = 0; b < high.size(); b++) {
+        if (highest) { high[b] = highest[b]; odd += highest[b] * 0.f; } else look(b);
+        most = std::max(most, high[b]);
+    }
     if (odd != 0) return -1;
 
     std::vector<std::pair<uint32_t, float>> old;
@@ -67,8 +71,11 @@ int64_t Sampler::pick(float * row, uint32_t n) {
     double sum = 0; bool complete = true;
     if (k < n) {
         // The k best, kept as a heap with the weakest on top. Most tokens fail the first comparison.
+        // k blocks reach the k-th highest of the blocks' best, so nothing below it can be among the k best.
+        float floor = -INFINITY;
+        if (k < high.size()) { std::vector<float> h(high); std::nth_element(h.begin(), h.begin() + (long) k - 1, h.end(), std::greater<float>()); floor = h[k - 1]; }
         for (uint32_t i = 0; i < n; i++) {
-            if (i % 64 == 0 && list.size() == k && high[i / 64] <= list[0].score) { i += 63; continue; }
+            if (i % 64 == 0 && (high[i / 64] < floor || (list.size() == k && high[i / 64] <= list[0].score))) { i += 63; continue; }
             if (list.size() == k && row[i] <= list[0].score) continue; // on a tie the lower number stays
             if (list.size() == k) { std::pop_heap(list.begin(), list.end(), before); list.pop_back(); }
             list.push_back({ i, row[i], 0 }); std::push_heap(list.begin(), list.end(), before);
@@ -105,8 +112,8 @@ int64_t Sampler::pick(float * row, uint32_t n) {
     return list[i].id;
 }
 
-int64_t Sampler::judge(float * row, uint32_t n, const uint32_t * ids, const float * q, uint32_t nq, uint32_t x) {
-    const int64_t own = pick(row, n);
+int64_t Sampler::judge(float * row, uint32_t n, const uint32_t * ids, const float * q, uint32_t nq, uint32_t x, const float * highest) {
+    const int64_t own = pick(row, n, highest);
     if (own < 0 || s.temp <= 0) return own;
     const auto of = [&](uint32_t id) { for (uint32_t i = 0; i < nq; i++) if (ids[i] == id) return (double) q[i]; return 0.0; };
     double p = 0, sum = 0;

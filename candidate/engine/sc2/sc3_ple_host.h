@@ -18,6 +18,10 @@ int sc3_ple_open(struct sc3_ple_table *t, const char *table_gguf, const char *mo
 void sc3_ple_close(struct sc3_ple_table *t);
 /* win = {this token, the one before, the one before that}; -1 = none. Image positions pass k.image. 0, or -1 for a bad token. */
 int sc3_ple_rows(const struct sc3_ple_keys *k, const int32_t win[3], uint32_t rows[SC3_PLE_HEADS]);
-/* The 16 rows as f32, in head order. 0, or -1 (out untouched). */
+/* The 16 rows as they are in the table, SC3_PLE_HEADS * row_bytes in head order. 0, or -1. */
+int sc3_ple_read(const struct sc3_ple_table *t, const uint32_t rows[SC3_PLE_HEADS], uint8_t *raw);
+/* The same as f32. 0, or -1 if a value is not finite (out untouched). */
+int sc3_ple_floats(const struct sc3_ple_table *t, const uint8_t *raw, float out[SC3_PLE_EMB]);
+/* Both: the 16 rows as f32, in head order. 0, or -1 (out untouched). */
 int sc3_ple_gather(const struct sc3_ple_table *t, const uint32_t rows[SC3_PLE_HEADS], float out[SC3_PLE_EMB]);
 #endif

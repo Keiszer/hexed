@@ -15,6 +15,7 @@ For trying and testing the engine. `hexed` does not have them; its own settings 
 | `--engine SO` | DSP library (default: next to the program) |
 | `--pack DIR` (Quasar) | weights packed beforehand; not with `--compact`, `--sessions` or `--load-threads` |
 | `--scores F`, `--profile F` (Quasar) | write scores or timings, for tests |
+| `--plan` (`quasar_gen`; not in the released package) | how the model would be split over NPU sessions, and the memory it needs |
 | `--describe` (`hexrun`) | what a GGUF holds and whether it can run |
 | `--show-command` (`hexrun`) | print the command it would start |
 | `--plan-dir`, `--blobs`, `--a1act` (Qwen3) | Qwen3 setup data; `hexrun` adds them |
@@ -28,6 +29,8 @@ For trying and testing the engine. `hexed` does not have them; its own settings 
 | `HF_TOKEN` | token for `hexed download` |
 | `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` | where hexed keeps the API key, models, logs and its lock |
 | `HOST_ENGINE_POWER_MODE` | power level of the internal programs, same names as `--power-mode`; the flag wins |
+| `HOST_ENGINE_SHARED_MEMORY`, `HEXED_API_KEY` | see [config.md](config.md) |
+| `HEXED_CONFIG` | a config file in another place |
 
 FastRPC has its own variables. Our test runs set `ADSP_LIBRARY_PATH` to the folder of the DSP library and
 `LD_LIBRARY_PATH` to the folder of `libcdsprpc`.
@@ -39,6 +42,7 @@ FastRPC has its own variables. Our test runs set `ADSP_LIBRARY_PATH` to the fold
 | Variable | What it does |
 |---|---|
 | `QUASAR_BATCH` | reads prompts in batches of up to this many tokens ; 0 reads one token at a time |
+| `QUASAR_PREFILL` | parts of the faster prompt reading; 107 by default ([development.md](development.md)) |
 | `QUASAR_PAIRS` | reads prompts two tokens at a time (1 or 2) |
 | `QUASAR_GEN_HOP=old` | earlier way of passing a token between DSP sessions |
 | `QUASAR_MOE_ANY`, `QUASAR_INT_OFF` | force the general expert block; turn off whole-number steps (profiled builds) |
@@ -112,3 +116,39 @@ What each build switches on by itself:
 | `SC3_LIVE_SEQ32768` | 32,768 instead; not tested as a normal build | - | off | not with `SEQ1024` |
 
 `SC3_QUASAR_FAST=0` leaves out the newer group (from `SC3_TWO_TOK` to `SC3_QWEN4_FA_TILES`, without the rows above it).
+
+## How the speed developed (X2 Elite)
+
+Writing one token at a time after 8,192 tokens of context went from 31.0 to 24.65 ms in the development of 2026-12-25, mostly by changes in
+how the DSP waits for memory and moves data. Reading a 2,048-token prompt went from 35 tokens per second, one token at a time, to 955 in
+batches of 1,920 on 2026-12-23, and to the figures in [benchmarks.md](benchmarks.md) with many later changes.
+
+## Plan: quantizing with processor and NPU (`--convert-devices hybrid`)
+
+**Not built.** This is the plan, starting with Q4_K and then IQ3_S.
+
+Quantizing is mostly a search: for every small block of weights, many scales are tried and the best is kept. IQ types
+also search tables of allowed patterns. The NPU's vector units can do this search. Its matrix unit, which makes running a
+model fast, is of little use for it. How much faster `hybrid` will be is open; it has not been measured.
+
+| Step | Processor | NPU |
+|---|---|---|
+| Read headers, choose the format of every tensor | yes | |
+| Read weights, unpack them, put them into shared memory | yes | |
+| Search scales and codes | yes | yes |
+| Put the results in order, write the file | yes | |
+
+1. A tensor is cut into groups of rows. A group never spans two experts, because each expert has its own part of the
+   importance matrix.
+2. The groups go into one queue. Each device takes the next group when it is free, so the faster one does more.
+3. The processor writes the results in their original order.
+
+- **Formats without an NPU version** are done by the processor alone, and `brew` says so.
+- **The same input has to give the same file.** The NPU can round differently from the processor, and then the file would
+  depend on which device was faster. So either the NPU version gives exactly the processor's bytes, or the split is fixed
+  beforehand and noted in the file.
+- **There is no NPU-only mode,** because reading, preparing and writing always need the processor.
+- **The NPU must be free:** `hybrid` does not start while a `hexed` server runs.
+- **It has to earn its place:** errors no larger than the processor's, and faster than `cpu`. Otherwise it stays marked as
+  experimental.
+- Creating importance matrices is a separate job and not covered by this flag.

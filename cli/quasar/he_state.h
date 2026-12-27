@@ -16,7 +16,7 @@
 #define HS_LAYERS 64
 enum { HS_NONE, HS_ATTENTION, HS_GDN, HS_ENGRAM };
 struct hs_part { uint32_t kind, spare; uint64_t at, bytes, sum; };
-struct hs_head { char magic[8]; uint32_t layout, tokens, layers, spare; uint64_t model, table, engine, size, ids_sum; struct hs_part part[HS_LAYERS + 1]; uint64_t sum; }; /* the last part: engram */
+struct hs_head { char magic[8]; uint32_t layout, tokens, layers, kinds; /* kinds: of the keys and values (sc3_kv_rows.h) */ uint64_t model, table, engine, size, ids_sum; struct hs_part part[HS_LAYERS + 1]; uint64_t sum; }; /* the last part: engram */
 _Static_assert(sizeof(struct hs_head) <= HS_PAGE, "one page");
 #define HS_UP(x) (((uint64_t)(x) + HS_PAGE - 1u) / HS_PAGE * HS_PAGE)
 
@@ -45,7 +45,7 @@ static int hs_file_key(const char *path, int whole, uint64_t *key) {
     free(b); *key = h; return bad;
 }
 static uint64_t hs_bytes(uint32_t kind, uint64_t t) {
-    if (kind == HS_ATTENTION) return 4u * ((t + 15u) / 16u * 4608u) + sizeof(struct sc3_qsa_state) + t * 256u + (t / 4u + 31u) / 32u * 12416u + t * 8u + SC3_QSA_MAX_SEL * 4u;
+    if (kind == HS_ATTENTION) return 2u * (sc3_kv_plane(SC3_KV_K(g_kinds), (uint32_t)(t + 15u) & ~15u) + sc3_kv_plane(SC3_KV_V(g_kinds), (uint32_t)(t + 15u) & ~15u)) + sizeof(struct sc3_qsa_state) + t * 256u + (t / 4u + 31u) / 32u * 12416u + t * 8u + SC3_QSA_MAX_SEL * 4u;
     return kind == HS_GDN ? 98304u + 2097152u : kind == HS_ENGRAM ? SC3_PLE_STATE_BYTES : 0u;
 }
 /* the pieces of layer l of this session (-1: engram), in the order of the file */
@@ -56,8 +56,8 @@ static int hs_segs(int l, uint64_t t, struct hs_seg *s) {
     int a = 0, d = 0; for (int i = 0; i < l; i++) { if (is_fa(i)) a++; else d++; }
     uint8_t *b = st_at(l);
     if (is_fa(l)) {
-        const struct sc3_fa_layer *f = (const struct sc3_fa_layer *)((const uint8_t *)H + H->fa_tab_off) + a; const uint64_t row = (t + 15u) / 16u * 4608u, plane = (uint64_t)f->kv_seq_max / 16u * 4608u;
-        for (int k = 0; k < 4; k++) s[n++] = (struct hs_seg){ b + (k > 1 ? f->v_cache_off : f->k_cache_off) + (uint64_t)(k & 1) * plane, row };
+        const struct sc3_fa_layer *f = (const struct sc3_fa_layer *)((const uint8_t *)H + H->fa_tab_off) + a; for (int k = 0; k < 4; k++) { const uint32_t kind = k > 1 ? SC3_KV_V(f->kv_type) : SC3_KV_K(f->kv_type); const uint64_t row = sc3_kv_plane(kind, (uint32_t)(t + 15u) & ~15u), plane = sc3_kv_plane(kind, f->kv_seq_max);
+            s[n++] = (struct hs_seg){ b + (k > 1 ? f->v_cache_off : f->k_cache_off) + (uint64_t)(k & 1) * plane, row }; }
         const uint64_t blocks = (t / 4u + 31u) / 32u, z[6] = { sizeof(struct sc3_qsa_state), t * 256u, blocks * 8192u, t * 8u, 0, SC3_QSA_MAX_SEL * 4u }; /* the scores (4) are only working space */
         for (int k = 0; k < 6; k++) if (z[k]) s[n++] = (struct hs_seg){ b + idx_at[l][k], z[k] };
         if (blocks) s[n++] = (struct hs_seg){ b + idx_at[l][2] + (uint64_t)(f->kv_seq_max / 4u + 31u) / 32u * 8192u, blocks * 4224u }; /* the pools' 8-bit keys (SC3_QSA8_OF): behind the room for all pools of the context, not behind the used ones */
@@ -87,7 +87,7 @@ static int hs_part_io(int fd, int save, int l, uint64_t tokens, struct hs_part *
 /* one session after the other: two may never have a request open at the same time. The turn goes on after an error, too */
 static int hs_sync(uint32_t turn, uint32_t *aux) {
     if (await(&hs->turn, turn)) return 5;
-    g_woken = 0; struct sc3_rsp r; memset(&r, 0, sizeof r); const int bad = packet(SC3_OP_QWEN4_STATE_SYNC, SC3_SYNC_AT, hs->h.tokens, 0, &r) != SC3_ST_OK; *aux = r.aux; say(&hs->turn, turn + 1u); return bad;
+    hg_request("first request: write the state out"); g_woken = 0; struct sc3_rsp r; memset(&r, 0, sizeof r); const int bad = packet(SC3_OP_QWEN4_STATE_SYNC, SC3_SYNC_AT, hs->h.tokens, 0, &r) != SC3_ST_OK; *aux = r.aux; say(&hs->turn, turn + 1u); return bad;
 }
 /* this session's layers; the plan and the path are in shared memory */
 static int hs_mine(int save) {
@@ -149,6 +149,7 @@ static uint32_t hs_check(const char *path, const uint32_t *ids, uint32_t n_ids) 
     if (pread(fd, &h, sizeof h, 0) != (ssize_t)sizeof h || memcmp(h.magic, HS_MAGIC, 8)) why = "it is not a saved state";
     else if (h.sum != hs_sum(&h, offsetof(struct hs_head, sum), 0) || h.size != (uint64_t)s.st_size) why = "it is damaged or incomplete";
     else if (h.layout != HS_LAYOUT) why = "it was written by another version";
+    else if (h.kinds != g_kinds) why = "its keys and values are stored in another format (--cache-type-k, --cache-type-v)";
     else if (h.model != hs_model || h.layers != (uint32_t)hs_n_layer) why = "it belongs to another model";
     else if (h.table != hs_table) why = "it belongs to another engram table";
     else if (h.engine != hs_engine && !getenv("QUASAR_STATE_ANY_ENGINE")) why = "it was written by another engine build"; /* the variable: tests of engines that read prompts alike */
@@ -165,7 +166,7 @@ static void hs_layout(struct hs_head *h, uint32_t tokens) { /* where the parts l
 }
 /* written beside its place and renamed at the end, so that a file of that name is always whole. single: tokens came one by one since the last batch */
 static int hs_save(const char *path, const uint32_t *ids, uint32_t tokens, int single) {
-    const double t0 = us(); struct hs_head *h = &hs->h; memset(h, 0, sizeof *h); memcpy(h->magic, HS_MAGIC, 8); h->layout = HS_LAYOUT; h->tokens = tokens; h->layers = (uint32_t)hs_n_layer; h->model = hs_model; h->table = hs_table; h->engine = hs_engine; h->ids_sum = hs_sum(ids, (size_t)tokens * 4u, 0);
+    const double t0 = us(); struct hs_head *h = &hs->h; memset(h, 0, sizeof *h); memcpy(h->magic, HS_MAGIC, 8); h->layout = HS_LAYOUT; h->kinds = g_kinds; h->tokens = tokens; h->layers = (uint32_t)hs_n_layer; h->model = hs_model; h->table = hs_table; h->engine = hs_engine; h->ids_sum = hs_sum(ids, (size_t)tokens * 4u, 0);
     hs_layout(h, tokens); hs->single = (uint32_t)single; errno = 0;
     if (!access(path, F_OK)) return refuse("--save-state: %s exists", path);
     if (snprintf(hs->path, sizeof hs->path, "%s.part", path) >= (int)sizeof hs->path) return refuse("--save-state: path too long");

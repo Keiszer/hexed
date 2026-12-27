@@ -15,7 +15,7 @@
 #define SC3_PXF_T     8u  /* threads; the last drives HMX, too */
 #define SC3_PXF_M     8u  /* tokens */
 #define SC3_PXF_NRAW  3u  /* stored strips a thread: one is unpacked while two are on their way */
-#define SC3_PXF_PAIRS 192u
+#define SC3_PXF_PAIRS 576u /* in a matrix or a slice of it; GDN has 192 at most, the output layer fills them (sc3_pp_head.inc) */
 #define SC3_PXF_SLOTS 32u /* unpacked pairs at most, */
 #define SC3_PXF_LEAST 10u /* and at least: the threads hold up to eight at a time */
 #define SC3_PXF_NEAR  12288u
@@ -27,16 +27,20 @@ struct sc3_pxf {
     void (*take)(const struct sc3_pxf *o, uint32_t u, uint32_t tid); const void *arg; uint32_t ntake; /* takes the first ntake units from VTCM instead */
     void (*ahead)(const struct sc3_pxf *o, uint32_t k); uint32_t nahead;        /* asks for what take will read from memory, in nahead parts, one at each thread's start and after each of the first strips */
     void (*side)(const struct sc3_pxf *o, uint32_t k, uint32_t tid); uint32_t nside; uint64_t side_w; uint8_t *side_v; uint32_t side_b; /* other work in nside parts, which needs side_b bytes (a multiple of 1,024) from side_w at side_v in VTCM */
+    int (*after)(const struct sc3_pxf *o, void *ring, uint32_t tid);            /* or NULL: once a thread, when every strip is on its way and the places of sc3_pxf_gap are free: asks for transfers of a later step, which this one neither counts nor waits for. Negative: an error */
 #ifdef SC3_PP_PROF
     uint64_t (*pf)[48]; uint32_t pw, pd;                                        /* times by thread: waiting for transfers goes from column pd to pw */
 #endif
     /* set by reset: places in VTCM; the inputs stand at 0 */
-    uint32_t np, ns, sb, pb, o_out, o_bank, o_scl, o_near, o_pair, o_raw;       /* pairs, places for them, bytes of a stored strip and of an unpacked pair */
+    uint32_t np, ns, sb, pb, nf, rot, o_out, o_bank, o_scl, o_near, o_pair, o_raw; /* nf, rot: see sc3_pxf_gap; pairs, places for them, bytes of a stored strip and of an unpacked pair */
     _Alignas(128) atomic_uint mul, acts, loaded; atomic_uint strip, unit, part, side_n; /* pairs multiplied; pairs of tokens ready; shares of side_w there; the next strip, unit, part and other work to take */
-    atomic_uint ready[SC3_PXF_PAIRS];                                           /* strips of a pair that are unpacked */
-    struct { _Alignas(128) uint32_t begun, pushed, popped, in, side, nload, ndec, nside, strip[SC3_PXF_NRAW], wq[SC3_PXF_NRAW]; } th[SC3_PXF_T]; /* in, side, wq: the transfer that finishes them; begun: 1 asked for transfers, 2 has its inputs ready, too */
+    struct { _Alignas(128) uint32_t begun, pushed, popped, in, side, nload, ndec, nside, sent, strip[SC3_PXF_NRAW], wq[SC3_PXF_NRAW]; } th[SC3_PXF_T]; /* in, side, wq: the transfer that finishes them; begun: 1 asked for transfers, 2 has its inputs ready, too */
+    atomic_uint ready[SC3_PXF_PAIRS];                                           /* strips of a pair that are unpacked; the last member: reset clears only as many as there are */
 };
 int sc3_pxf_reset(struct sc3_pxf *o, struct sc3_ppx *m, uint32_t room); /* before the threads start, in the first room bytes of m->vtcm; 0, or -77: this matrix goes the old way */
+/* After reset: the places of pairs that touch the bytes from..to of VTCM are used only once, by the last of the first ns pairs, and are free when those are multiplied. The pairs behind them go through the
+ * other nf places. 1, or 0: too few would be left, and nothing changes */
+int sc3_pxf_gap(struct sc3_pxf *o, uint32_t from, uint32_t to);
 #ifndef SC3_PPX_CTL
 int sc3_pxf_poll(struct sc3_pxf *o, dma_ring *r, uint32_t tid); /* as sc3_ppx_poll, but all eight rings are used; the caller stops the others after an error */
 #endif

@@ -2,7 +2,7 @@
  * usage: ref FILE.gguf BLOCK SEED MIX M OUT: inputs are MIX * one common vector + (1 - MIX) * noise. run.sh makes ref_body.c from moeq_ref.c with its main renamed */
 #include "ref_body.c"
 int main(int ac, char **av) {
-    if (ac != 7) return 2; blk = atoi(av[2]); S = (uint32_t)atoi(av[3]) * 2654435761u | 1u; const float mix = (float)atof(av[4]); const int M = atoi(av[5]); g_with = 753; g_wtype = 8; if (open_shards(1, av + 1, F, 0)) return 2;
+    if (ac != 7) return 2; if (getenv("REF_DSP")) { g_dsp = atoi(getenv("REF_DSP")); g_compact = 1; } blk = atoi(av[2]); S = (uint32_t)atoi(av[3]) * 2654435761u | 1u; const float mix = (float)atof(av[4]); const int M = atoi(av[5]); g_with = 753; g_wtype = 8; if (open_shards(1, av + 1, F, 0)) return 2;
     const sc3_tensor_t *all[7] = { T("ffn_gate_inp"), T("ffn_gate_exps"), T("ffn_up_exps"), T("ffn_down_exps"), T("ffn_gate_shexp"), T("ffn_up_shexp"), T("ffn_down_shexp") }, *gv = T("ffn_gate_inp_shexp");
     static float g[2048], cm[2048]; float *x = malloc((size_t)M * 8192), *y = malloc((size_t)M * 8192), *w = malloc((size_t)M * 32); uint32_t *id = malloc((size_t)M * 32), h[320] = {0}, n = 0; ggml_row(gv->type_id, F[0].map + gv->file_offset, g, 2048);
     for (int i = 0; i < 2048; i++) cm[i] = gauss() * 0.4f; for (int t = 0; t < M; t++) for (int i = 0; i < 2048; i++) x[t * 2048 + i] = (float)(__fp16)(mix * cm[i] + (1 - mix) * gauss() * 0.4f);

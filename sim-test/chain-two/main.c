@@ -19,7 +19,7 @@
 #define SC3_HC_VTCM_T 1u
 #endif
 struct sc3_gdn_tokens { uint32_t n; const float *x[4]; uint8_t *ws[4]; float *ring[4], *state[4]; };
-struct sc3_ctx { struct sc3_header *hdr; uint64_t s_size; uint8_t *s_base, *w_base, *arena_base[4]; uint32_t qsa_no_scores, pool_created, nth, vtcm_size; void *gdn_tokens; };
+struct sc3_ctx { struct sc3_header *hdr; uint64_t s_size; uint8_t *s_base, *w_base, *arena_base[4]; uint32_t n_w_arenas, qsa_no_scores, pool_created, nth, vtcm_size; void *gdn_tokens; };
 static uint8_t *S, *W, *ST; static int fails, pair_ok, ready = 1;
 static unsigned long long qt; static unsigned long long HAP_perf_get_qtimer_count(void) { return qt += 7; }
 static int sc3_main_hvx_enter(struct sc3_ctx *c) { return 0; } static void sc3_main_hvx_exit(struct sc3_ctx *c) {} static const uint8_t *flushed_; static size_t flushed_n; static void sc3_lean_out(const void *p, size_t n) { flushed_ = p; flushed_n = n;
@@ -79,8 +79,8 @@ enum { T = 12, NL = 8 }; static float in[T][8192], em[T][2048], one[T][8192];
 #ifdef SC3_DFLASH2
 #define DF2_MORE SC3_DF2_AREA
 static const uint8_t tap_at[5] = { 1, 2, 4, 5, 6 }; /* layer 1 runs the engram step, too */
-static void taps(struct sc3_ctx *c, uint32_t t0, uint32_t n, const char *what) { for (uint32_t t = 0; t < 2048; t++) for (int k = 0; k < 5; k++) { const __fp16 *y = (const __fp16 *)(S + SC3_DF2_TAP_OFF(c->hdr)) + ((size_t)t * 5 + k) * 2048; int bad = 0;
-        if (t >= t0 && t < t0 + n) { for (int i = 0; i < 2048; i++) bad += !(y[i] == (__fp16)seen_x[tap_at[k]][t][i]); CK(!bad && wrote[t][k] == 1, "%s: value %d of token %u: %d differ, written back %d times", what, k, t, bad, wrote[t][k]); } else CK(!wrote[t][k], "%s: row %u written", what, t); } memset(wrote, 0, sizeof wrote); memset(S + SC3_DF2_TAP_OFF(c->hdr), 0, SC3_DF2_TAP_BYTES); }
+static void taps(struct sc3_ctx *c, uint32_t t0, uint32_t n, const char *what) { for (uint32_t t = 0; t < 2048; t++) for (int k = 0; k < 5; k++) { const __fp16 *y = (const __fp16 *)df2_at + ((size_t)t * 5 + k) * 2048; int bad = 0;
+        if (t >= t0 && t < t0 + n) { for (int i = 0; i < 2048; i++) bad += !(y[i] == (__fp16)seen_x[tap_at[k]][t][i]); CK(!bad && wrote[t][k] == 1, "%s: value %d of token %u: %d differ, written back %d times", what, k, t, bad, wrote[t][k]); } else CK(!wrote[t][k], "%s: row %u written", what, t); } memset(wrote, 0, sizeof wrote); memset(df2_at, 0, SC3_DF2_TAP_BYTES); }
 #define TAPS(...) taps(c, __VA_ARGS__)
 #define AT(p) (mix_pos = (uint32_t)(p))
 #else
@@ -99,7 +99,11 @@ int main(void) { static struct sc3_ctx ctx; struct sc3_ctx *c = &ctx; const size
     float *res[2] = { (float *)(S + SC3_HC_RES_OFF(h)), (float *)(S + SC3_HC_TOK_OFF(h)) }, *e[2] = { (float *)(S + SC3_PLE_IN_OFF(h)), (float *)(S + SC3_PLE_IN2_OFF(h)) }; uint32_t at; uint8_t *end = malloc(stz), *aft = malloc(stz), *odd = malloc(stz);
     CK(SC3_CHAIN_TOK_Y_OFF(h) + SC3_CHAIN_TOK_BYTES <= SC3_HC_TOK_OFF(h) && SC3_GDN_TOK_WS_OFF(h, 1) + SC3_GDN_TOK_WS <= SC3_CHAIN_TOK_Y_OFF(h) && SC3_PLE_IN2_OFF(h) + 8192 <= SC3_GDN_TL_ACT_OFF(h) && SC3_CHAIN_TICKS_OFF(h) >= SC3_HC_WS_OFF(h) + SC3_HC_WS_BYTES, "areas overlap");
 #ifdef SC3_DFLASH2
-    h->s_size = (uint32_t)sz; c->s_size = sz; h->ma_flags |= SC3_MA_FLAG_DF2; for (int k = 0; k < 5; k++) cl[tap_at[k]].flags |= SC3_CHAIN_F_TAP(k); df2_at = S + SC3_DF2_TAP_OFF(h); memset(df2_at, 0, SC3_DF2_TAP_BYTES);
+    h->s_size = (uint32_t)sz; c->s_size = sz; h->ma_flags |= SC3_MA_FLAG_DF2; for (int k = 0; k < 5; k++) cl[tap_at[k]].flags |= SC3_CHAIN_F_TAP(k); df2_at = S + SC3_DF2_TAP_OFF(h);
+#ifdef SC3_DF2_OWN /* in an area of its own, the last */
+    c->arena_base[2] = df2_at = aligned_alloc(4096, SC3_DF2_AREA + 4095u & ~4095ull); c->n_w_arenas = 3; h->ma_flags |= SC3_MA_FLAG_DF2_OWN;
+#endif
+    memset(df2_at, 0, SC3_DF2_TAP_BYTES);
 #endif
     for (int t = 0; t < T; t++) { AT(t); memcpy(res[0], in[t], 32768); memcpy(e[0], em[t], 8192); const int rc = sc3_chain_run(c, 0, NL, (uint32_t)t, &at); CK(!rc, "one-token rc %d", rc); memcpy(one[t], res[0], 32768); CK(fin(one[t], 8192), "not finite"); if (!t) memcpy(aft, ST, stz); if (t == T - 2) memcpy(odd, ST, stz); }
     memcpy(end, ST, stz); TAPS(0, T, "one at a time");

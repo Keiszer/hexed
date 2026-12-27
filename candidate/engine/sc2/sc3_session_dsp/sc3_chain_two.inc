@@ -105,7 +105,12 @@ static int sc3_chain_run_pair(struct sc3_ctx *c, uint32_t first, uint32_t n, uin
 /* Room for the second token: 0, or the status for a request that must not start. */
 static int32_t sc3_chain_check_pair(const struct sc3_ctx *c, const struct sc3_req *req, uint32_t count, uint32_t with_head) {
     const struct sc3_header *hdr = c->hdr;
-    if (req->R != 0u || SC3_HC_TOK_OFF(hdr) + SC3_HC_TOK_BYTES > hdr->x_off) return SC3_ST_BAD_ARG;
+#ifdef SC3_QK_SWITCH
+    const uint32_t more = req->R & ~SC3_QK_P_ALL;
+#else
+    const uint32_t more = req->R;
+#endif
+    if (more != 0u || SC3_HC_TOK_OFF(hdr) + SC3_HC_TOK_BYTES > hdr->x_off) return SC3_ST_BAD_ARG;
 #ifdef SC3_QWEN4_PLE
     if ((hdr->ma_flags & SC3_MA_FLAG_PLE) && SC3_PLE_IN2_OFF(hdr) + 8192u > hdr->stage_off) return SC3_ST_BAD_ARG;
 #endif

@@ -43,8 +43,17 @@ int sc3_ql_list(int lo, int hi, struct sc3_ql_ent *o, int max, char *err, size_t
         struct sc3_ql_ent *e = o + n++; memset(e, 0, sizeof *e); strcpy(e->name, t->name); e->mode = p.layout; e->K = p.K; e->R = p.R; e->n = p.n; e->off = off; e->bytes = p.bytes; off = (off + p.n * p.bytes + 127u) & ~127ull; }
     return n;
 }
+static double g_rate; static _Atomic uint64_t g_due; /* bytes a second, 0: as fast as it goes; when the next job may start, ns */
+void sc3_ql_rate(double bytes) { g_rate = bytes; }
+static uint64_t now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
+/* With a rate: a job, 1.5 MB of the file at most for a large matrix, starts when those before it are paid for, and only then are its pages asked for */
+static void pace(const struct job *j) {
+    const uint64_t n = j->p.native, d = (uint64_t)((double)n / g_rate * 1e9), now = now_ns(); uint64_t t = atomic_load(&g_due), at; do at = t < now ? now : t; while (!atomic_compare_exchange_weak(&g_due, &t, at + d));
+    for (uint64_t x; (x = now_ns()) < at;) { const uint64_t w = at - x < 50000000u ? at - x : 50000000u; const struct timespec s = { 0, (long)w }; nanosleep(&s, NULL); }
+    const uintptr_t lo = (uintptr_t)j->src & ~4095ull; madvise((void *)lo, (uintptr_t)j->src + n - lo, MADV_WILLNEED);
+}
 static void *worker(void *u) {
-    (void)u; for (uint32_t i; (i = atomic_fetch_add(&W.next, 1)) < W.n && !atomic_load(&W.bad);) { struct job *j = W.j + i; if (bad_scale(j->t->type_id, j->src, j->p.native) || pack_slice(&j->p, j->src, j->dst)) atomic_store(&W.bad, j->t); }
+    (void)u; for (uint32_t i; (i = atomic_fetch_add(&W.next, 1)) < W.n && !atomic_load(&W.bad);) { struct job *j = W.j + i; if (g_rate > 0) pace(j); if (bad_scale(j->t->type_id, j->src, j->p.native) || pack_slice(&j->p, j->src, j->dst)) atomic_store(&W.bad, j->t); }
     return NULL;
 }
 static void drop(uint64_t lo, uint64_t hi) { lo = (lo + 4095u) & ~4095ull; hi &= ~4095ull; if (hi > lo) { uint64_t at; const int fd = sc3_gset_where(&Q.set, lo, &at); madvise(Q.map + lo, hi - lo, MADV_DONTNEED); posix_fadvise(fd, (off_t)at, (off_t)(hi - lo), POSIX_FADV_DONTNEED); } }
@@ -52,7 +61,7 @@ int sc3_ql_fill(int n, const char *const *name, uint8_t *const *dst, int nt, cha
     struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a); uint32_t room = 0; if (!Q.map) return no(err, cap, "loader", "no model is open");
     const sc3_tensor_t **t = calloc((size_t)n + 1u, sizeof *t); if (!t) return no(err, cap, "loader", "out of memory");
     for (int i = 0; i < n; i++) { for (uint64_t k = 0; k < Q.g.n_tensors && !t[i]; k++) if (!strcmp(Q.g.tensors[k].name, name[i])) t[i] = Q.g.tensors + k; if (!t[i]) { free(t); return no(err, cap, name[i], "not in the model"); } const place p = place_of(t[i]); room += (uint32_t)(p.n > 1 ? p.n : p.R / CHUNK + 1u);
-        const uint64_t lo = t[i]->file_offset & ~4095ull; madvise(Q.map + lo, t[i]->file_offset + t[i]->nbytes - lo, MADV_WILLNEED); }
+        const uint64_t lo = t[i]->file_offset & ~4095ull; madvise(Q.map + lo, t[i]->file_offset + t[i]->nbytes - lo, g_rate > 0 ? MADV_RANDOM : MADV_WILLNEED); /* with a rate the jobs ask for their own pages, and nothing is read ahead beside that */ }
     W.j = malloc(room * sizeof *W.j); W.n = 0; if (!W.j) { free(t); return no(err, cap, "loader", "out of memory"); }
     for (int i = 0; i < n; i++) { const place p = place_of(t[i]); const uint8_t *src = Q.map + t[i]->file_offset; Q.in += (double)t[i]->nbytes;
         if (p.n > 1 || p.R <= CHUNK || p.layout == L_RAW || p.layout == L_HC || p.layout == 510) for (uint64_t e = 0; e < p.n; e++) W.j[W.n++] = (struct job){ t[i], p, src + e * p.native, dst[i] + e * p.bytes };

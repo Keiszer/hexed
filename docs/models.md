@@ -10,11 +10,11 @@ A file of another layout is refused with the reason, wherever it comes from.
 | Architecture in the file | `qwen4exp` | `qwen3` |
 | Layers | 40: GDN and sparse attention mixed, experts (256, 8 used), hyper-connections, engram table | 28: attention and dense feed-forward |
 | Width, vocabulary | 2,048, 248,320 | 2,048, 151,936 |
-| Tested file | IQ3_S, 16.6 GB ([where to get it](#where-to-get-quasar)), plus a BF16 engram table of 41 GB | Q4_0 |
+| Tested files | IQ3_S, 16.6 GB (X2 Elite); IQ2_XXS, 11.9 GB (8 Elite); with an engram table ([where to get them](getting-models.md#where-to-get-quasar)) | Q4_0 |
 | Weight formats in that file | Q8_0, Q3_K, IQ3_S, Q6_K, Q5_K, IQ3_XXS, IQ4_XS, Q4_K, IQ4_NL, BF16, F16, F32 | Q4_0, Q4_1, Q6_K, F32 |
 | Files | one, or split into parts; the engram table may be in any of them or in a file of its own | one, or split into parts |
 | Context | 32,768 by default; up to 87,095 tokens tested; the model itself allows 1,048,576 | 1,024, prompt and answer together |
-| Free memory | about 19 GB at 16,384 tokens, 22 GB at 96,000 | not measured |
+| Free memory | see [tuning.md](tuning.md#memory) | not measured |
 | Speed and accuracy | [benchmarks.md](benchmarks.md) | [benchmarks.md](benchmarks.md#qwen3-17b) |
 | State of testing | most of the development and testing | an earlier engine version passed speed and accuracy tests; little use since |
 | In `hexed` | yes | not connected yet; needs setup data that is not published |
@@ -52,7 +52,7 @@ IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, MXFP4, NVFP4 and 
 times are in [kernel-pairs.tsv](kernel-pairs.tsv).
 
 **A kernel is not the same as a tested model.** What has been compared as a whole model against llama.cpp or an exact
-reference is the mix of formats in the two tested files above. Accuracy for files made mostly of other formats is **not
+reference is the mix of formats in the tested files above. Accuracy for files made mostly of other formats is **not
 established**: an earlier test of many formats on Qwen3 missed some of its limits, and it has not been repeated since
 the changes made to fix the cause.
 
@@ -61,36 +61,18 @@ Limits:
 - NVFP4 and F8_E4M3 need their `.scale` tensors, which are not supported for Qwen4 models.
 - Expert weights in BF16 or F32 are refused.
 - A model split into several files (`NAME-00001-of-00003.gguf`) loads whichever part you name. All parts have to lie in one folder under their
-  original names; a missing, damaged or foreign part is refused and named. Tested with split copies of the two models on the processor, not yet
-  with a complete split model on the NPU.
+  original names; a missing, damaged or foreign part is refused and named. A two-part Quasar (model and engram table) has run on the NPU of the 8 Elite;
+  a model whose layers are split over files has only been tested on the processor.
 - Reading prompts in batches needs tensor widths that are multiples of 256; otherwise prompts go one token at a time.
 
 ## The attention cache
 
-The cache of past tokens is 8 bit (Q8). Quasar uses plain Q8. Qwen3 uses Q8 with a correction for its keys that was
-fitted to Qwen3 1.7B only. For Quasar the cache takes about 15 KB per token of context. Smaller cache formats are not
-available.
+The cache of past tokens is 8 bit (Q8). Quasar can also keep it in 5 or 4 bits (`--cache-type-k`, `--cache-type-v`): less memory, probably a
+little less accurate ([tuning.md](tuning.md#smaller-cache)). Qwen3 uses Q8 with a correction for its keys that was fitted to Qwen3 1.7B only.
 
 ## The engram table
 
-A GGUF with one tensor, `per_layer_token_embd.weight`, and the settings that say how rows are picked. It stays on the
-disk; only the rows a token needs are read. The program reads it as **BF16** or **IQ4_NL**, without a separate scale
-tensor, and checks that its settings match the model's. Q8_0 and Q5_1 tables are not read yet. It is only tested with a
-standalone BF16 table.
-
-## Where to get Quasar
-
-Sizes and licences as shown on the pages in December 2026; check them yourself.
-
-| Page | What it has | Licence shown |
-|---|---|---|
-| [QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF](https://huggingface.co/QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF) | **the tested model:** `Swift-Qwen4-35B-A3B-QUASAR-IQ3_S-00001-of-00002.gguf` (16.6 GB). Part 2 (11.5 GB) holds the engram table in IQ4_NL; a BF16 table (41 GB) is in the folder `ngram` | Apache 2.0 |
-| [QUASAR-QAT/Qwen4-35B-A3B-GGUF](https://huggingface.co/QUASAR-QAT/Qwen4-35B-A3B-GGUF) | the same for the base model, not tested | Apache 2.0 |
-
-The model works with an engram table in any quantisation, so parts can be combined freely. The engine reads BF16 and
-IQ4_NL tables. Our tests used part 1 with a BF16 table; reading an IQ4_NL table such as part 2 has not been tried yet.
-A table in the model's own files is found by itself, and so is one that fits in the same folder; otherwise give it with `--table`. The program
-checks that it belongs to the model.
+See [getting-models.md](getting-models.md#the-engram-table).
 
 ## What comes next
 
@@ -99,9 +81,8 @@ No dates. In rough order:
 - Qwen3 up to its own context length (40,960 tokens for 1.7B).
 - Qwen3 8B.
 - More architectures, and more formats tested for accuracy.
-- `hexed summon` and `hexed brew`, to download and to quantize models: [getting-models.md](getting-models.md).
 
 ## Asking for a model
 
-Open an issue with the address of the GGUF, its licence and the full output of `hexrun --describe`. Say what you want to
+Open an issue with the address of the GGUF, its licence and the full output of `hexed describe`. Say what you want to
 use it for and how much memory your machine has.

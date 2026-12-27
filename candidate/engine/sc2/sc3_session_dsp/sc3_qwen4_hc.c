@@ -1,6 +1,13 @@
 /* See sc3_qwen4_hc.h. DSP-only. */
 #include "sc3_qwen4_hc.h"
 #include "elem_hvx.h"
+#ifndef SC3_OLD_SHIFT /* before v81 some functions are longer (sc3_chip_old.h), and a long loop then ends on a 128-byte line: n * 32 bytes of nop in front (sim-test/loop-starts.py). Nothing on v81 */
+#if defined SC3_ALIGN128 && __HVX_ARCH__ < 81
+#define SC3_OLD_SHIFT(n) __asm__ __volatile__(".rept 8 * " #n "\n{ nop }\n.endr");
+#else
+#define SC3_OLD_SHIFT(n)
+#endif
+#endif
 #include <string.h>
 
 #define SF(q)      Q6_Vsf_equals_Vqf32(q)
@@ -122,7 +129,7 @@ static inline HVX_Vector half_tile(HVX_Vector n0, HVX_Vector n1, HVX_Vector hi, 
  * 16*(k%2) + 4*(k/2) + 0..3, then 64 B of fp16 scales per tile (even
  * halfwords rows 0-15, odd halfwords rows 16-31). */
 #define UP8_STRIP 8704u
-static __attribute__((noinline)) int up8_worker(const struct sc3_hc_job *j, dma_ring *r, uint8_t *vtcm, uint32_t tid) {
+static __attribute__((noinline)) int up8_worker(const struct sc3_hc_job *j, dma_ring *r, uint8_t *vtcm, uint32_t tid) { SC3_OLD_SHIFT(1)
     const uint32_t chunk = UP_CHUNK * UP8_STRIP;
     const uint8_t *src = j->up + tid * UP_STRIPS * UP8_STRIP;
     for (uint32_t i = 0; i < UP_STRIPS / UP_CHUNK; i++)

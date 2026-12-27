@@ -30,13 +30,13 @@ def check(dis):
         m=re.match(r'([0-9a-f]+) <(\w+)>:',l)
         if m: k=m[2]; at.setdefault(k,[int(m[1],16),None,None]); continue
         m=re.match(r'\s*([0-9a-f]+):\s*(.*)',l)
-        if not m or not re.match(r'sc3_i(q3|b)_\d',k or ''): continue
+        if not m or not re.match(r'sc3_i(q[23]|b)_\d',k or ''): continue
         if m[2].startswith('{'): st=int(m[1],16)
         x=re.search(r'loop0\(0x([0-9a-f]+)',l)
         if x: at[k][1]=int(x[1],16)
         if ':endloop0' in l: at[k][2]=st
     for k,(a,s,e) in sorted(at.items()):
-        if not re.match(r'sc3_i(q3|b)_\d',k): continue
+        if not re.match(r'sc3_i(q[23]|b)_\d',k): continue
         w=a%4096!=32 or (e is not None and (s>>12!=e>>12 or e%128==0)); bad+=w
         print('%-14s at %x, %s%s'%(k,a,'counts in a register' if e is None else 'hardware loop %x to %x, last packet at line offset %d'%(s,e,e%128),'   WRONG PLACE' if w else ''))
     print('PLACES','FAIL' if bad else 'PASS'); return bad

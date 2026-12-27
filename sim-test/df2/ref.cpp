@@ -1,4 +1,4 @@
-/* Reference of the drafter: sim-test/dflash2/draft.cpp of branch wip/dflash2 with the variants that the NPU code needs. acc.sh runs it over six texts.
+/* Reference of the drafter: sim-test/dflash2/draft.cpp with the variants that the NPU code needs. acc.sh runs it over six texts.
  * ref DRAFTER.safetensors MODEL.gguf FEATURES THREADS [STEP]: DFlash2 in plain C++, a reference: at every STEP-th token of the answers it drafts 7 tokens and compares them with the text.
  * PLACES=FILE: a line for every place: position, tokens that fitted, and for each of the 7 its probability among the 16 candidates.
  * R8=127: every weight matrix rounded to one signed byte with a scale an output, as cli/quasar/df2_pack.c stores it (7: to 4 bits). SHORT=FILE SR=512 SC=64: scores only for the SC best of the
@@ -31,7 +31,7 @@ static const uint16_t * w(const std::string & n, size_t want) { /* a tensor of s
     const size_t i = J.find("\"" + n + "\""); if (i == std::string::npos) { fprintf(stderr, "no %s\n", n.c_str()); exit(2); }
     const size_t o = J.find("\"data_offsets\"", i); unsigned long long a, b; if (sscanf(J.c_str() + J.find('[', o), "[%llu,%llu]", &a, &b) != 2 && sscanf(J.c_str() + J.find('[', o), "[%llu, %llu]", &a, &b) != 2) exit(2);
     if (b - a != want * 2) { fprintf(stderr, "%s has %llu bytes\n", n.c_str(), b - a); exit(2); } return (const uint16_t *) (W + base + a); }
-static inline void wide(const uint16_t * s, float * d, int n) { uint32_t * u = (uint32_t *) d; for (int i = 0; i < n; i++) u[i] = (uint32_t) s[i] << 16; }
+static inline void wide(const uint16_t * s, float * d, int n) { for (int i = 0; i < n; i++) { const uint32_t u = (uint32_t) s[i] << 16; memcpy(&d[i], &u, 4); } } // not through a uint32_t pointer: with other options than -march=native GCC then reads old values
 static long miss, miss_n, m1, m1n; static float R8 = 0; static int SR = 0, SC = 0; static std::vector<float> SU; static std::vector<int8_t> SA; static std::vector<float> SS;
 static V mul(const uint16_t * m, int rows, int cols, const V & x) { /* x: n x cols -> n x rows */
     const int n = (int) (x.size() / (size_t) cols); V y((size_t) n * rows);

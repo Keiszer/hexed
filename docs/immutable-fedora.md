@@ -62,8 +62,8 @@ sudo ln -s ~/hexagon-dsp /usr/lib/dsp
 ## 4. hexed
 
 ```sh
-curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.2/hexed-v0.1.0-pre.2-linux-arm64.tar.gz
-tar -xzf hexed-v0.1.0-pre.2-linux-arm64.tar.gz -C ~
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.3/hexed-v0.1.0-pre.3-linux-arm64.tar.gz
+tar -xzf hexed-v0.1.0-pre.3-linux-arm64.tar.gz -C ~
 ~/hexed/hexed-engine --npu
 ```
 
@@ -74,7 +74,7 @@ It should name your NPU and say `Qwen4 models: may run`. `the driver did not ans
 cd ~/projects/my-project && ~/hexed/hexed here -m MODEL.gguf
 ```
 
-`hexed here` also needs Pi-Bolt for linux-arm64 in `~/.pi-bolt/pi-bolt-linux-arm64`. The rest is as everywhere: [setup.md](setup.md#4-get-a-model).
+`hexed here` also needs Pi-Bolt for linux-arm64 in `~/.pi-bolt/pi-bolt-linux-arm64`. The rest is as everywhere: [setup.md](setup.md#4-get-a-model). Problems that are known: [limits.md](limits.md).
 
 ## 5. Day to day
 

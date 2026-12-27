@@ -35,7 +35,7 @@ static int sc3_fa_run_pair(struct sc3_ctx *c, const struct sc3_fa_layer *fl, uin
     struct sc3_fa2 *f = &c->fa2; float *qg[2], *k[2], *v[2]; int rc;
     *f = (struct sc3_fa2){ .q_norm = (const float *)(c->w_base + fl->q_norm_off), .k_norm = (const float *)(c->w_base + fl->k_norm_off),
         .k_cache = c->arena_base[fl->kv_arena] + fl->k_cache_off, .v_cache = c->arena_base[fl->kv_arena] + fl->v_cache_off,
-        .n = { pos + 1u, pos + 2u }, .pos = pos, .seq_max = fl->kv_seq_max };
+        .n = { pos + 1u, pos + 2u }, .pos = pos, .seq_max = fl->kv_seq_max, .kinds = fl->kv_type };
     memcpy(&f->eps, &fl->eps_bits, 4); memcpy(&f->scale, &fl->scale_bits, 4);
     for (uint32_t i = 0; i < 2u; i++) { /* the places sc3_fa_run_token uses, one workspace per token */
         f->qgate[i] = qg[i] = (float *)ws[i]; f->k[i] = k[i] = (float *)(ws[i] + 32768u); f->v[i] = v[i] = (float *)(ws[i] + 34816u);

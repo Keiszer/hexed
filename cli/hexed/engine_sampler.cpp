@@ -8,8 +8,8 @@ void * hx_sampler_new(const hx_generate * g, const uint32_t * prompt) {
     for (uint32_t i = g->tokens > k ? g->tokens - k : 0u; i < g->tokens; i++) z->accept(prompt[i]);
     return z;
 }
-int64_t hx_sampler_pick(void * s, float * row, uint32_t n) { return static_cast<hexed::Sampler *>(s)->pick(row, n); }
-int64_t hx_sampler_judge(void * s, float * row, uint32_t n, const uint32_t * ids, const float * q, uint32_t nq, uint32_t x) { return static_cast<hexed::Sampler *>(s)->judge(row, n, ids, q, nq, x); }
+int64_t hx_sampler_pick(void * s, float * row, uint32_t n, const float * highest) { return static_cast<hexed::Sampler *>(s)->pick(row, n, highest); }
+int64_t hx_sampler_judge(void * s, float * row, uint32_t n, const uint32_t * ids, const float * q, uint32_t nq, uint32_t x, const float * highest) { return static_cast<hexed::Sampler *>(s)->judge(row, n, ids, q, nq, x, highest); }
 void hx_sampler_accept(void * s, uint32_t id) { static_cast<hexed::Sampler *>(s)->accept(id); }
 void hx_sampler_free(void * s) { delete static_cast<hexed::Sampler *>(s); }
 }

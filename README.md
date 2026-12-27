@@ -1,6 +1,6 @@
 # hexed
 
-Runs large language models on the NPU of **Snapdragon X laptops with Linux**: a chat and coding agent in the terminal, or a
+Runs large language models on the NPU of **Snapdragon devices with Linux**: a chat and coding agent in the terminal, or a
 server with the OpenAI API. It loads GGUF files and does the matrix work on the NPU (Hexagon DSP) with its own kernels.
 
 > **Status: experimental.** Developed and tested on one laptop, a Snapdragon X2 Elite with 32 GB. Ready-made
@@ -12,18 +12,20 @@ Not affiliated with or endorsed by Qualcomm. Snapdragon and Hexagon are trademar
 
 | Laptop | NPU | State |
 |---|---|---|
-| Snapdragon X2 Elite | Hexagon v81 | **works**, the only one tested |
+| Snapdragon X2 Elite | Hexagon v81 | **works**, tested on one laptop |
 | Snapdragon X2 Elite Extreme, X2 Plus | not checked | not tested; needs a Hexagon v81 |
-| Snapdragon 8 Elite, with Linux | Hexagon v79 | **very experimental**: Quasar IQ2_XXS answered on one device, an AYN Odin 3 Portal, at about 19 tokens per second. [State and steps](docs/odin-3-portal-armada.md) |
-| Snapdragon X Elite, X Plus, X (first generation) | Hexagon v73 | **does not run**: the kernels are written for v81 |
+| Snapdragon 8 Elite, with Linux | Hexagon v79 | **very experimental**: Quasar IQ2_XXS on one device, an AYN Odin 3 Portal, writes about 22 tokens per second. [What differs](docs/snapdragon-8-elite.md) |
+| Snapdragon X Elite, X Plus, X (first generation) | Hexagon v73 | **does not run** |
+| Snapdragon 8 Gen 2, 8 Gen 3 | older | **not supported** |
 
 Also needed: Linux with FastRPC, about 20 GB of free memory for the Quasar model, 28 GB on an SSD. Windows is not supported.
-[docs/setup.md](docs/setup.md) shows how to check all of this.
+[docs/setup.md](docs/setup.md) shows how to check all of this. Before you rely on it, read the [known limits](docs/limits.md).
 
 ## Run
 
 ```sh
 # 1. the model, 28 GB with its engram table; read its licence on huggingface.co first
+# (other sources, the drafter and the tables: docs/getting-models.md)
 hexed download --hf QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF --target IQ3_S
 MODEL=~/.local/share/hexed/models/QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF/Swift-Qwen4-35B-A3B-QUASAR-IQ3_S-00001-of-00002.gguf
 
@@ -45,7 +47,7 @@ enough. The whole way, with every check: **[docs/setup.md](docs/setup.md)**.
 | `hexed simmer` or `tune` | Tries settings on this machine for a given model, context size and cache format, and writes the best ones as a config file. |
 | `hexed scry` or `describe` | Says what a GGUF holds, how much memory it needs and whether the engine can run it. |
 | `hexed summon` or `download` | Saves a model from Hugging Face. |
-| `hexed brew` or `quantize` | Makes a smaller GGUF from a GGUF or safetensors model, tensor by tensor. |
+| `hexed brew` or `quantize` | Makes a smaller GGUF from a GGUF, or a drafter's files from its original weights. |
 | `hexed haunt` or `monitor` | Watches the running server. |
 | `hexed omen` or `status` | One line about the running server. |
 | `hexed banish` or `stop` | Ends the running server. |
@@ -76,32 +78,45 @@ Models are not included. Check the licence of each model you download.
 
 ## Measured speed
 
-Snapdragon X2 Elite, Quasar IQ3_S, default settings, NPU at full clock. This is the engine alone: **a real chat writes at 40 to 41
-tokens per second at short context, about 37 with other programs busy beside it**, and a warm laptop is slower. More in
-[docs/benchmarks.md](docs/benchmarks.md).
+One Snapdragon X2 Elite laptop, processor limited to 2.8 GHz, Quasar IQ3_S, engram table read from the SSD:
 
-| Context | Writing, tokens/s | Reading, tokens/s |
+| Test | Time | Tokens per second |
 |---|---|---|
-| 2,000 tokens | 42.0 | 2,050 |
-| 8,000 tokens | 40.6 | 2,230 |
-| 87,000 tokens | 39.6 | about 1,900 |
+| Reading 16,507 tokens (batches of 4,096, 4-bit cache) | 7.91 s | 2,086 |
+| Reading 87,118 tokens (same) | 44.8 s | 1,943 |
+| Writing with drafting, after 85,321 tokens (one pass) | | 50.6 |
+
+On a Snapdragon 8 Elite (Odin 3 Portal, IQ2_XXS): writing 22.0 tokens per second, reading 1,050 at 3,877 tokens (one pass each).
+All figures, settings and how they were measured: [docs/benchmarks.md](docs/benchmarks.md) and [docs/tuning.md](docs/tuning.md).
 
 The NPU handles one request at a time; further ones wait.
 
 ## Documentation
 
-- [docs/setup.md](docs/setup.md): **run it**: check the laptop, get a model, start, and what to do when it fails.
-- [docs/models.md](docs/models.md): what runs, weight formats, where to get models.
-- [docs/getting-models.md](docs/getting-models.md): downloading with `download` (`summon`) and quantizing with `quantize` (`brew`).
-- [docs/benchmarks.md](docs/benchmarks.md): speed and accuracy, and how they were measured.
-- [docs/building.md](docs/building.md): **build it** from this source.
-- [docs/sdk.md](docs/sdk.md): getting and installing Qualcomm's Hexagon SDK, which the build needs.
-- [docs/config.md](docs/config.md): every setting of hexed, as a flag and in the config file.
-- [docs/drafting.md](docs/drafting.md): **faster writing** with a second model that guesses ahead: setup, settings, measurements.
-- [docs/here.md](docs/here.md): the window of `hexed here`, the sandbox and what it can reach.
-- [docs/internals.md](docs/internals.md): flags of the test programs, environment variables, build switches.
-- [docs/development.md](docs/development.md): design rules, build switches, measurements, tests.
+**Using it**
+
+- [docs/setup.md](docs/setup.md): check the machine, install, start, and what to do when it fails.
+- [docs/getting-models.md](docs/getting-models.md): where to get the model, the engram table and the drafter; download and quantize.
+- [docs/models.md](docs/models.md): which models and weight formats run.
+- [docs/tuning.md](docs/tuning.md): the settings behind the measured speeds, and memory.
+- [docs/config.md](docs/config.md): every setting of hexed.
+- [docs/drafting.md](docs/drafting.md): faster writing with a second model that guesses ahead.
+- [docs/here.md](docs/here.md): the window of `hexed here` and its sandbox.
+- [docs/benchmarks.md](docs/benchmarks.md): speed and accuracy.
+- [docs/limits.md](docs/limits.md): known problems, what is untested, what does not work.
 - [docs/security.md](docs/security.md): using hexed safely. Reporting a problem: [SECURITY.md](SECURITY.md).
+
+**Particular devices**
+
+- [docs/snapdragon-8-elite.md](docs/snapdragon-8-elite.md): what differs on an 8 Elite.
+- [docs/odin-3-portal-armada.md](docs/odin-3-portal-armada.md): the AYN Odin 3 Portal, step by step.
+- [docs/immutable-fedora.md](docs/immutable-fedora.md): Silverblue, Kinoite, Bazzite.
+
+**Working on it**
+
+- [docs/building.md](docs/building.md) and [docs/sdk.md](docs/sdk.md): build from this source.
+- [docs/internals.md](docs/internals.md): test programs, environment variables, build switches.
+- [docs/development.md](docs/development.md): design rules, measurements, tests.
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to change things.
 
 ## Licence

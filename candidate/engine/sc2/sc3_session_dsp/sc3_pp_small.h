@@ -1,7 +1,7 @@
 #ifndef SC3_PP_SMALL_H
 #define SC3_PP_SMALL_H
 /* The parts that make batches of up to 8 tokens fast (SC3_PP_SMALL, default OFF), to check a draft. Each has a bit here, so that one engine can measure every part alone and all of
- * them together: the top 8 bits of a batch request's R switch parts OFF for that batch (cli/quasar/quasar_gen.c: QUASAR_FEW). With SC3_PP_SMALL_FIXED, and in the simulator tests, all are on. */
+ * them together: the top 8 bits of a batch request's R, and for the bits from 256 on SC3_PP_FEW_MORE in its mode, switch parts OFF for that batch (cli/quasar/quasar_gen.c: QUASAR_FEW). With SC3_PP_SMALL_FIXED, and in the simulator tests, all are on. */
 #define SC3_FEW_MIX      1u   /* mixes: weights by DMA (sc3_pp_hc_int.inc); with MIX2 on: drafts empty the whole cache only where it is needed (sc3_pp_hc_run) */
 #define SC3_FEW_EXPERTS  2u   /* experts multiplied directly (sc3_moe_few.h) */
 #define SC3_FEW_STATE    4u   /* GDN: the state as activations (sc3_pp_gdn.c) */
@@ -10,11 +10,26 @@
 #define SC3_FEW_MIX2     32u  /* mixes: cheaper conversion of the weights */
 #define SC3_FEW_ATT      64u  /* attention */
 #define SC3_FEW_EXPERTS2 128u /* experts: further kernels */
+#define SC3_FEW_OUT_EARLY 256u /* GDN, drafts: the output matrix begins to load during the state step (sc3_pp_gdn_layer.c) */
+#define SC3_FEW_CARRY     512u /* experts: up to three quarters of the next mix's first matrix come during SwiGLU, when transfers have nothing else to do (sc3_moe_few.h) */
+#define SC3_FEW_ROUTER    1024u /* experts: the router takes two tokens at a time (sc3_bf16_strip.h) */
+/* 2048 to 16384: SC3_QK_P_* in sc3_quasar_kern.h */
+#define SC3_FEW_SLICE     32768u /* output layer of a draft: slices of 36,864 outputs instead of 12,288, so 7 hand-overs instead of 21 (sc3_pp_head.inc). The last bit the request has room for */
+/* Bits from 65536 on are the other way round: a check has these parts only when it asks for them, with the same bits in K of its request (SC3_PP_K_FEW). Without SC3_PP_SMALL_SWITCH they are left out. */
+#define SC3_FEW_UNIT_ONCE 0x10000u /* the matrix unit is taken by the first step that needs it and given back at the request's end (sc3_unit_lock) */
+#define SC3_FEW_QUICK     0x20000u /* less for the main thread to do alone between two steps: no times by step (USE lines), structures cleared only where the reset does not do it anyway */
+#define SC3_FEW_GDN_CODE  0x200000u /* the mix before a GDN layer asks for that layer's code (sc3_pp_code.inc) */
+#define SC3_FEW_AHEAD     0x100000u /* GDN: the first units of the mix behind it load while the output matrix ends, and go on loading across the border of the two steps (sc3_ppl.carry, sc3_pph.late) */
+#define SC3_FEW_CODE      0x80000u /* experts: the code of the layer's kernels is asked for before it runs (sc3_moef_code); needs SC3_QK_SWITCH. on for drafts since 2026-12-27: 0.87 ms a check of 5 tokens. */
+#define SC3_FEW_STEPS     0x40000u /* the code of the mixes, attention, the indexer and the experts' step is asked for ahead (sc3_pp_code.inc) */
+#define SC3_FEW_NEAR      0x400000u /* experts: the bytes of 740's inputs lie in cached memory once for all threads, written with the inputs (sc3_moef.near), instead of a copy in every call. Bits 0x100000 and 0x200000: below */
 #ifdef SC3_PP_SMALL_SWITCH
 #include <stdint.h>
 extern uint32_t sc3_few_off;
 #define FEW_ON(part) (!(sc3_few_off & (part)))
+#define FEW_ASKED(part) (sc3_few_off & (part))
 #else
 #define FEW_ON(part) 1
+#define FEW_ASKED(part) 0u
 #endif
 #endif

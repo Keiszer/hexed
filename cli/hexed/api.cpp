@@ -12,6 +12,13 @@
 namespace hexed {
 
 using Clock = std::chrono::steady_clock;
+static double a_second(double tokens, double ms) { return ms >= 1 ? tokens * 1000 / ms : 0; } // 0: too short to say
+// reading and writing as the engine measured them, with the names llama.cpp's server uses
+static json speeds(const hx_done & d) {
+    const auto round = [](double x) { return std::round(x * 100) / 100; }; const uint32_t fresh = d.prompt > d.reused ? d.prompt - d.reused : 0;
+    return { { "cache_n", d.reused }, { "prompt_n", fresh }, { "prompt_ms", round(d.read_ms) }, { "prompt_per_token_ms", fresh ? round(d.read_ms / fresh) : 0 }, { "prompt_per_second", round(a_second(fresh, d.read_ms)) },
+             { "predicted_n", d.made }, { "predicted_ms", round(d.answer_ms) }, { "predicted_per_token_ms", d.made ? round(d.answer_ms / d.made) : 0 }, { "predicted_per_second", round(a_second(d.made, d.answer_ms)) } };
+}
 static std::string compact(const json & j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); }
 
 bool same_key(const std::string & a, const std::string & b) {
@@ -269,22 +276,24 @@ void Api::generate(const HttpRequest & r, const Reply & a, bool chat) {
         if (!failure.empty()) why = "failed"; else if (d.why == HX_CANCELLED && !stopped) why = "cancelled"; else why = d.why == HX_LENGTH && !stopped ? "length" : "stop";
         if (why == "stop" || why == "length") {
             s->give(s->answer.finish()); if (why == "stop" && s->answer.called()) why = "tool_calls";
-            const json usage = { { "prompt_tokens", d.prompt }, { "completion_tokens", d.made }, { "total_tokens", d.prompt + d.made }, { "prompt_tokens_details", { { "cached_tokens", d.reused } } } };
+            const json usage = { { "prompt_tokens", d.prompt }, { "completion_tokens", d.made }, { "total_tokens", d.prompt + d.made }, { "prompt_tokens_details", { { "cached_tokens", d.reused } } } }, timings = speeds(d);
             if (s->live) {
-                s->open(); s->event(s->chunk(json::object(), why));
+                s->open(); json last = s->chunk(json::object(), why); last["timings"] = timings; s->event(last);
                 if (s->usage) { json u = s->chunk(json::object(), nullptr); u["choices"] = json::array(); u["usage"] = usage; s->event(u); }
                 s->reply->write("data: [DONE]\n\n"); s->reply->end();
             } else {
                 json m = { { "role", "assistant" }, { "content", s->text.empty() && !s->calls.empty() ? json(nullptr) : json(s->text) } }; if (!s->reasoning.empty()) m["reasoning_content"] = s->reasoning; if (!s->calls.empty()) m["tool_calls"] = s->calls;
                 json c = { { "index", 0 } }; if (chat) c["message"] = m; else c["text"] = s->text; c["finish_reason"] = why;
-                s->reply->send(200, "application/json", compact({ { "id", s->id }, { "object", chat ? "chat.completion" : "text_completion" }, { "created", s->created }, { "model", s->model }, { "choices", json::array({ c }) }, { "usage", usage } }) + "\n");
+                s->reply->send(200, "application/json", compact({ { "id", s->id }, { "object", chat ? "chat.completion" : "text_completion" }, { "created", s->created }, { "model", s->model }, { "choices", json::array({ c }) }, { "usage", usage }, { "timings", timings } }) + "\n");
             }
         } else {
             const std::string text = failure.empty() ? "The answer was cancelled." : failure;
             if (s->reply->begun()) { s->event(json::parse(error_body("server_error", "engine_error", text))); s->reply->end(); }
             else answer_error(s->reply, failure.empty() ? 503 : 500, "engine_error", text);
         }
-        char b[300]; snprintf(b, sizeof b, " %s: prompt %u (reused %u), answer %u, %.1f s, %.1f tokens/s, %s", chat ? "chat" : "completion", d.prompt, d.reused, d.made, std::chrono::duration<double>(Clock::now() - since).count(), d.answer_ms > 0 ? d.made * 1000.0 / d.answer_ms : 0.0, why.c_str());
+        const uint32_t fresh = d.prompt > d.reused ? d.prompt - d.reused : 0;
+        char b[300]; snprintf(b, sizeof b, " %s: prompt %u (reused %u) at %.0f tokens/s, answer %u at %.1f tokens/s, %.1f s, %s", chat ? "chat" : "completion", d.prompt, d.reused, a_second(fresh, d.read_ms), d.made, a_second(d.made, d.answer_ms), std::chrono::duration<double>(Clock::now() - since).count(), why.c_str());
+        if (!d.made && d.why == HX_CANCELLED) snprintf(b, sizeof b, " %s: prompt %u (reused %u), cancelled while it was read, after %.1f s", chat ? "chat" : "completion", d.prompt, d.reused, d.read_ms / 1e3); // how far it came, the engine does not say
         log.line(who + b, true);
     };
     { const std::lock_guard<std::mutex> hold(lock); streams.push_back(s); }

@@ -88,6 +88,23 @@ INL void ft_tile(const uint32_t m, const uint8_t *s, uint32_t nb, uint32_t b, co
         return;
     }
 #endif
+#if __HVX_ARCH__ >= 79
+    else if (m == 766u || m == 767u) {
+        const uint32_t bv = m == 766u ? 16u : 18u; const HVX_Vector *Bk = (const HVX_Vector *)s + b * bv, *S = (const HVX_Vector *)s + nb * bv + 2u * b; HVX_Vector P[8], h[4]; iq2_tile(m, Bk, t, P);
+        for (int j = 0; j < 2; j++) { ft_t4(P + 4 * j, h); g[j] = h[0]; g[4 + j] = h[1]; g[2 + j] = h[2]; g[6 + j] = h[3]; }
+        const HVX_Vector d = FMUL(fp16_sf(ft_uv(s + nb * (bv + 2u) * 128u + b * 64u), lo16), vsf(0.125f)), m15 = Q6_V_vsplat_R(15);
+        for (int c = 0; c < 2; c++) sc[c] = FMUL(d, ft_odd(AND(Q6_Vuw_vlsr_VuwR(S[c], 4 * t), m15))); two = 1;
+    }
+    else if (m == 765u || m == 768u) { /* the loop's own index bytes */
+        const HVX_Vector *w = (const HVX_Vector *)s + b * 16u + 2 * t, mt = *(const HVX_Vector *)iq2_765_m, u = lut256(w[0], ((const HVX_Vector *)iq2_765_t)[0], ((const HVX_Vector *)iq2_765_t)[1]);
+        const HVX_Vector u0 = Q6_V_vxor_VV(w[0], Q6_V_vxor_VV(AND(u, B(0x33)), AND(w[1], B(0x55)))), v0 = Q6_V_vxor_VV(u0, u), x[4] = { u0, Q6_V_vxor_VV(u0, w[1]), v0, Q6_V_vxor_VV(Q6_V_vxor_VV(v0, w[1]), m == 768u ? iq2_eighth(w[0], w[1], u) : Q6_V_vzero()) };
+        HVX_Vector P[2][4], h[4];
+        #pragma unroll
+        for (int k = 0; k < 4; k++) { P[k >> 1][2 * (k & 1)] = Q6_Vb_vlut32_VbVbR_nomatch(x[k], mt, k); P[k >> 1][2 * (k & 1) + 1] = Q6_Vb_vlut32_VbVbR_nomatch(SHR(x[k], 4), mt, k); }
+        for (int j = 0; j < 2; j++) { ft_t4(P[j], h); g[j] = h[0]; g[4 + j] = h[1]; g[2 + j] = h[2]; g[6 + j] = h[3]; }
+        sc[0] = FMUL(FMUL(fp16_sf(ft_uv(s + nb * (m == 768u ? 2048u : 2176u) + b * 64u), lo16), vsf(0.125f)), ft_odd(m == 768u ? iq2_scale66(w[1]) : AND(Q6_Vuw_vlsr_VuwR(((const HVX_Vector *)s)[nb * 16u + b], 4 * t), Q6_V_vsplat_R(15))));
+    }
+#endif
     else { /* blocks of 8 tiles, then the scale vectors of all blocks, then the floats of all blocks */
         const uint32_t wv = (m == 741u || m == 742u || m == 743u || m == 747u) ? 2u : wv_of(m), bv = m == 747u ? 16u : (m >= 741u && m <= 743u) ? 16u : bv_of(m), sv = m == 741u ? 4u : m == 743u ? 3u : (m == 742u || m == 747u || m == 746u) ? 1u : sv_of(m);
         const HVX_Vector *Bk = (const HVX_Vector *)s + b * bv, *w = Bk + (uint32_t)t * wv, *S = (const HVX_Vector *)s + nb * bv + b * sv;
@@ -164,8 +181,25 @@ INL void ft_tile(const uint32_t m, const uint8_t *s, uint32_t nb, uint32_t b, co
     #pragma unroll
     for (int k = 0; k < 8; k++) ft_put(o + 2 * k, g[k], k < 4 ? h0 : h1, off, of);
 }
+/* Long hardware loops can lie where the X2 ends them wrongly (docs/development.md), depending on all code before them, and with the faster kernels one of these did (sim-test/loops.py).
+ * So the function begins on a page: its loops keep their places whatever comes before. */
+/* The small IQ2 formats in a function of their own: in the one below they would move its loops, and a long hardware loop in a bad place can end wrongly on the X2 (docs/development.md) */
+#if __HVX_ARCH__ >= 79
+static __attribute__((noinline, aligned(4096))) void tiles_f16_iq2(uint32_t mode, const uint8_t *strips, uint32_t nb, uint32_t sb, const float *mul, uint32_t q0, uint32_t q1, void *dst) {
+    #define FT(m) case m: for (uint32_t q = q0; q < q1; q++) { const uint32_t st = q / nb, b = q % nb; const HVX_Vector f = mul ? ft_uv((const uint8_t *)(mul + 32u * st)) : Q6_V_vzero(); HVX_Vector *o = (HVX_Vector *)dst + (uint64_t)q * 128u; \
+        for (int t = 0; t < 8; t++) ft_tile(m, strips + (uint64_t)st * sb, nb, b, t, o + 16 * t, f); } break;
+    switch (mode) { FT(765u) FT(766u) FT(767u) FT(768u) default: break; }
+    #undef FT
+}
+#endif
+#if defined SC3_QK_SCALAR || defined SC3_QK_ACT_FAST || defined SC3_PP_BYTES_FAST || defined SC3_CALM_WAITS
+#define TILES_PLACE __asm__ __volatile__(".rept 10\n{ nop }\n.endr"); /* 40 bytes in the combined engine: 0 of 28 long loops end on a line */ /* v81: with 8 bytes more no long loop's last packet begins on a 128-byte line (sim-test/loops.py). Check again after a change in this file */
+__attribute__((aligned(4096)))
+#else
+#define TILES_PLACE
+#endif
 /* Blocks [q0, q1) of a run of whole strips, numbered strip by strip, 8 tiles each. mul: a factor per row (SC3_QK_ROW_SCALED), 32 per strip. */
-void sc3_qk_tiles_f16(uint32_t mode, const uint8_t *strips, uint32_t K, const float *mul, uint32_t q0, uint32_t q1, void *dst) {
+void sc3_qk_tiles_f16(uint32_t mode, const uint8_t *strips, uint32_t K, const float *mul, uint32_t q0, uint32_t q1, void *dst) { TILES_PLACE
     const uint32_t nb = K / 256u, sb = K / 32u * sc3_qk_tile_bytes(mode);
     if (mode < 761u) /* these decode their own layout */
     mode = canon(mode);
@@ -175,6 +209,7 @@ void sc3_qk_tiles_f16(uint32_t mode, const uint8_t *strips, uint32_t K, const fl
         FT(763u) FT(764u)
 #if __HVX_ARCH__ >= 79
         FT(761u) FT(762u)
+        case 765u: case 766u: case 767u: case 768u: tiles_f16_iq2(mode, strips, nb, sb, mul, q0, q1, dst); break;
 #endif
         default: break; }
     #undef FT

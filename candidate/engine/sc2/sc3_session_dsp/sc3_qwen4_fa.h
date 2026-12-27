@@ -37,6 +37,11 @@ int sc3_fa_dense_decode_worker(const float *q_normed, const float *qgate_buf,
  * another order, so its last bits differ. append handles one key/value head, right after that head is normalized. */
 void sc3_fa_opt_append(const float *k_normed, const float *v_buf, uint8_t *k_cache, uint8_t *v_cache,
                        uint32_t pos, uint32_t kv_seq_max, uint32_t kv);
+void sc3_fa_opt_row(const float *src, uint8_t *dst); /* one row in 8 bits */
+/* n (at most 16) rows from `first` on, or those of r: *k and *v get their 288 bytes each, one after the other */
+typedef int (*sc3_fa_rows_fn)(void *arg, const uint32_t *r, uint32_t first, uint32_t n, const uint8_t **k, const uint8_t **v);
+int sc3_fa_opt_decode_by(const float *q_normed, const float *qgate_buf, uint32_t n_vis, float kq_scale, float *pregate_out, float *gated_out, const uint32_t *sel, sc3_fa_rows_fn rows, void *arg, uint32_t ti, void *work);
+#define SC3_FA_BY_WORK 4096u
 int sc3_fa_opt_decode_worker(const float *q_normed, const float *qgate_buf,
                              const uint8_t *k_cache, const uint8_t *v_cache,
                              uint32_t n_vis, uint32_t kv_seq_max, float kq_scale,

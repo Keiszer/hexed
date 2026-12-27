@@ -10,7 +10,7 @@ Made by cli/hexed/test/config_page.py from the program; change the table in cli/
   tune         simmer     finds the best settings for this machine and writes a config file
   describe     scry       shows what a model file holds and whether it can run
   download     summon     fetches a model from Hugging Face
-  quantize     brew       makes a smaller GGUF from a model
+  quantize     brew       makes a smaller GGUF from a model, or a drafter's files from its original weights
   monitor      haunt      watches the running server; leaving it does not stop the server
   status       omen       one line about the running server
   stop         banish     ends the running server
@@ -31,13 +31,14 @@ The first one that sets a value wins: flag, variable of your shell, `env` in the
 | `-m, --model` | `model` |  |  | GGUF file to load |
 | `--table` | `table` |  |  | engram table, only for models with engram layers and only if it is not found by itself |
 | `-md, --model-draft` | `model-draft` |  |  | drafter's file (.df2, with its .books beside it): a small second model guesses tokens, the model checks them; faster for most texts, the same probabilities |
+| `--draft-text` | `draft-text` | `false` |  | guess from the conversation itself: text that comes again is written faster; needs no second model, and is always on with one |
 | `--draft-max` | `draft-max` | `5` | 0 to 7 | most tokens guessed at a time; 0: no drafting |
 | `-a, --alias` | `alias` |  |  | model name in the API; otherwise the file name without .gguf |
-| `-c, --ctx-size` | `ctx-size` | `32768` | 16 to 1048576 | tokens of context, prompt and answer together, rounded up to a multiple of 16; about 15 KB of memory each |
+| `-c, --ctx-size` | `ctx-size` | `32768` | 16 to 1048576 | tokens of context, prompt and answer together, rounded up to a multiple of 16; about 15 KB of memory each, 11 KB with q5_0 for keys and values |
 | `-n, --predict` | `predict` | `8192` | 1 to 1048576 | most tokens of one answer; a request may ask for fewer |
 | `-b, -ub, --ubatch-size` | `ubatch-size` | `4096` | 0 to 8192 | prompt tokens read together, an even number from 4; 0 reads one at a time |
-| `-ctk, --cache-type-k` | `cache-type-k` | `"q8_0"` | q8_0 | format of the cached keys |
-| `-ctv, --cache-type-v` | `cache-type-v` | `"q8_0"` | q8_0 | format of the cached values |
+| `-ctk, --cache-type-k` | `cache-type-k` | `"q8_0"` | q8_0, q5_0, q4_0 | format of the cached keys; q5_0 and q4_0 save memory in long contexts and are less exact |
+| `-ctv, --cache-type-v` | `cache-type-v` | `"q8_0"` | q8_0, q5_0, q4_0 | format of the cached values; as for the keys |
 | `--temp` | `temp` |  | 0 to 100 | temperature; 0 always takes the most likely token; otherwise the model's own value |
 | `--top-p` | `top-p` |  | 0 to 1 | sample from the most likely tokens that together reach this share; otherwise the model's own value |
 | `--top-k` | `top-k` |  | 0 to 1000000 | sample from this many tokens at most, 0 for all; otherwise the model's own value |
@@ -59,6 +60,7 @@ The first one that sets a value wins: flag, variable of your shell, `env` in the
 | `--power-mode` | `power-mode` | `"burst"` | burst, high_performance, sustained_high_performance, balanced, low_balanced, high_power_saver, power_saver, low_power_saver | clock and voltage of the DSP; also the variable `HOST_ENGINE_POWER_MODE` |
 | `--load-power-mode` | `load-power-mode` |  | burst, high_performance, sustained_high_performance, balanced, low_balanced, high_power_saver, power_saver, low_power_saver | the same while the model loads, for example low_power_saver against heat; otherwise power-mode counts there, too |
 | `--ram-headroom` | `ram-headroom` |  | 0 to 64 | GB of memory that stay free beside the model; idle memory of other programs goes to zram and swap for it. Given: at least that much, or no start; otherwise 1, or what the others can give up |
+| `--shared-memory` | `shared-memory` | `"on"` | on, off | one work area for all DSP sessions, which never work at the same time: about 560 MB less with two sessions; off: one for each, as before; also the variable `HOST_ENGINE_SHARED_MEMORY` |
 | `--compact` | `compact` | `false` |  | smaller kernels: less memory, slower |
 | `--sessions` | `sessions` | `0` | 0 to 10 | DSP sessions, 0 or 2 to 10; 0: as few as fit. More sessions are slower |
 | `-t, --threads` | `threads` | `0` | 0 to 64 | threads that pack the weights while loading; 0: all |

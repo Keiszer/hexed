@@ -135,8 +135,10 @@ void fit_to_model(Config & c, const ModelFile & m, int family) {
     if (q3) {
         adapt("ubatch-size", 0, "Qwen3 reads prompts in its own groups of up to 64 tokens; larger batches are not available for it yet");
         adapt("sessions", 0, "Qwen3 always runs in one session");
+        for (const char * k : { "cache-type-k", "cache-type-v" }) adapt(k, "q8_0", "the engine's part for Qwen3 stores keys and values in q8_0 only");
         adapt("threads", 0, "the engine's part for Qwen3 loads in its own way");
-        if (c.has("model-draft")) { c.notes.push_back("model-draft is ignored: drafting works with Quasar only"); c.values.erase("model-draft"); }
+        if (c.has("model-draft")) { if (!c.text("model-draft").empty()) c.notes.push_back("model-draft is ignored: drafting works with Quasar only"); c.values.erase("model-draft"); }
+        if (c.flag("draft-text")) { c.notes.push_back("draft-text is ignored: drafting works with Quasar only"); c.values.erase("draft-text"); }
         if (c.has("load-power-mode")) { c.notes.push_back("load-power-mode is ignored: the engine's part for Qwen3 has no level of its own for loading yet"); c.values.erase("load-power-mode"); }
         if (c.has("ram-headroom")) { c.notes.push_back("ram-headroom is ignored: the engine's part for Qwen3 does not make room yet"); c.values.erase("ram-headroom"); }
         if (c.has("ssd-awake")) adapt("ssd-awake", "off", "Qwen3 reads nothing from the SSD while it answers");

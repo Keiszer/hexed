@@ -1,11 +1,19 @@
 /* See sc3_pp_mat.h. */
 #include <string.h>
+#include <stddef.h>
 #ifndef SC3_PPX_CTL
 #include <hexagon_protos.h>
 #include <hexagon_types.h>
 #include <hvx_hexagon_protos.h>
 #endif
 #include "sc3_pp_mat.h"
+#ifndef SC3_OLD_SHIFT /* before v81 some functions are longer (sc3_chip_old.h), and a long loop then ends on a 128-byte line: n * 32 bytes of nop in front (sim-test/loop-starts.py). Nothing on v81 */
+#if defined SC3_ALIGN128 && __HVX_ARCH__ < 81
+#define SC3_OLD_SHIFT(n) __asm__ __volatile__(".rept 8 * " #n "\n{ nop }\n.endr");
+#else
+#define SC3_OLD_SHIFT(n)
+#endif
+#endif
 #if defined SC3_PP_INT && !defined SC3_PPX_CTL
 #include "sc3_pp_hvx.h" /* INL, le, l2f, too */
 #else
@@ -94,7 +102,7 @@ static void decode_share(struct sc3_ppx *o, uint32_t c, uint32_t tid) {
 #ifdef SC3_PP_INT
     if (o->ints) { const uint32_t ns = strips(o, c), first = c % (SC3_PPX_HVX * 8u) * o->nt % SC3_PPX_HVX; /* the strips go round the threads */
         for (uint32_t s = (tid + SC3_PPX_HVX - first) % SC3_PPX_HVX; s < ns; s += SC3_PPX_HVX) { float sc[32] __attribute__((aligned(128))); int32_t su[32] __attribute__((aligned(128)));
-            sc3_qk_bytes(o->mode, o->vtcm + SC3_PPX_RAW + c % SC3_PPX_NRAW * SC3_PPX_RAW_B, o->K, o->ord, s, s + 1u, o->vtcm + SC3_PPX_F16 + c % SC3_PPX_NF * SC3_PPX_F16_B, (float *)((uintptr_t)sc - s * 128u), (int32_t *)((uintptr_t)su - s * 128u));
+            SC3_QK_BYTES_ONE(o->mode, o->vtcm + SC3_PPX_RAW + c % SC3_PPX_NRAW * SC3_PPX_RAW_B, o->K, o->ord, s, o->vtcm + SC3_PPX_F16 + c % SC3_PPX_NF * SC3_PPX_F16_B, (float *)((uintptr_t)sc - s * 128u), (int32_t *)((uintptr_t)su - s * 128u));
             int_bank(o->vtcm + SC3_PPX_BK(c) + s * 256u, (HVX_Vector *)(o->vtcm + SC3_PPX_SW(c)) + s, su, sc, int_e(o->K), 1.0f); }
         return; }
 #endif
@@ -189,7 +197,7 @@ void sc3_ppx_long(struct sc3_ppx *o) {
     const uint32_t P = le(2u * o->P, SC3_PPX_OUT_B / (o->nt * TILE) * 32u); if (o->nc < 3u || P <= o->P) return;
     o->one = 1u; o->P = P; o->np = (o->M + P - 1u) / P;
 }
-static int task(struct sc3_ppx *o, dma_ring *r, uint32_t tid, uint32_t s) {
+static int task(struct sc3_ppx *o, dma_ring *r, uint32_t tid, uint32_t s) { SC3_OLD_SHIFT(1)
     const uint32_t c = s / NTASK, k = s % NTASK, n = total(o), done = get(&o->hmx); uint32_t *sub = &o->th[tid].sub; int rc;
     if (k == 0u) { const uint32_t p = c / o->nc;
         if (c == 0u && tid < 2u && tid < n && (rc = push_chunk(o, r, tid, tid))) return rc; /* the first two; every later one is queued two chunks ahead */

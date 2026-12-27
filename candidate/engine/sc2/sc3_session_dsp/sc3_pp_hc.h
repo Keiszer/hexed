@@ -49,9 +49,10 @@ struct sc3_pph {
     _Alignas(128) atomic_uint low; _Alignas(128) atomic_uint gates; _Alignas(128) atomic_uint nmid; _Alignas(128) atomic_uint nemit; /* passes multiplied by the first and the second matrix; passes and pairs taken for steps 2 and 3 */
     struct { _Alignas(128) atomic_uint in, mid; } pass[4]; _Alignas(128) atomic_uint out[32]; /* pairs in place; pass + 1 after step 2; pair + 1 after step 3 */
 #ifdef SC3_PP_SMALL /* sc3_pp_hc_few.inc */
+    uint32_t carried, late; _Alignas(128) atomic_uint nturn; _Alignas(128) atomic_uint turned; /* carried: set by the caller, see SC3_PPH_CARRY_U, 0 to it; those units taken, and turned. late: set by the caller, 1: they are still on their way, unit k the k / 7 + 1st transfer in the ring of thread k % 7, before all others */
     const uint8_t *keep; uint32_t few; /* keep: set by the caller, sc3_pph_keep's block or NULL; few: this mix goes that way */
     _Alignas(128) atomic_uint jobs; _Alignas(128) atomic_uint there; _Alignas(128) atomic_uint cols; _Alignas(128) atomic_uint filled; _Alignas(128) atomic_uint fmid; _Alignas(128) atomic_uint strips[64]; /* what the threads begin with; parts of keep in VTCM, a bit each; units of the first matrix turned, pairs filled in, SiLU done; units of the second matrix */
-    struct { _Alignas(128) uint32_t begun, job, held, cur, unit[2], in[2], fill, kept; } ft[SC3_PPH_HVX]; /* a thread's units on their way; in, fill, kept: how many of its transfers have to end first, 0: nothing (left) to do */
+    struct { _Alignas(128) uint32_t begun, job, held, cur, unit[2], in[2], fill, kept, landed; } ft[SC3_PPH_HVX]; struct { _Alignas(128) atomic_uint v; } land[SC3_PPH_HVX]; /* land, landed: how many of the thread's late units are there */ /* a thread's units on their way; in, fill, kept: how many of its transfers have to end first, 0: nothing (left) to do */
 #endif
 #endif
     atomic_int err; _Alignas(128) atomic_uint phase; _Alignas(128) atomic_uint here; _Alignas(128) atomic_uint next; _Alignas(128) atomic_uint hmx;
@@ -61,6 +62,11 @@ struct sc3_pph {
 #ifdef SC3_PP_SMALL
 #define SC3_PP_SMALL_M 8u /* tokens of a small batch */
 #define SC3_PPH_KEEP_B 0x29B80u /* what sc3_pp_hc_few.inc keeps for a site */
+/* The first units of the first matrix may be in VTCM already when a mix with keep begins (carried, at most SC3_PPH_CARRY_U), one after another as in memory: where the second matrix goes later. The step
+ * before has loaded them (sc3_moe_few.h) */
+#define SC3_PPH_CARRY_AT 0x280000u
+#define SC3_PPH_CARRY_U  48u
+#define SC3_PPH_CARRY_B  (SC3_PPH_CARRY_U * 41472u)
 int sc3_pph_keep(struct sc3_pph *o, uint8_t *dst); /* fills them in with vtcm, down, up, up_mode, groups and gamma set: 0, or -77 (these mixes go the ordinary way). By one thread with HVX; overwrites VTCM */
 #endif
 /* Times with SC3_PP_PROF, all mixes of a request summed, ticks of 19.2 MHz: 0 the mixes, 1 how many, 2 writing the cache back before them. By phase (DOWN_W to UP) the seven vector threads'

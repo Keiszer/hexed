@@ -187,7 +187,7 @@ const std::vector<CommandInfo> & commands() {
           "  --dry-run             only shows files and sizes\n\n"
           "Every file is checked against the repository's checksum. After an interruption the same command goes on.\n"
           "Nothing that is there is overwritten, and nothing that was fetched is run.", 0, run_summon },
-        { "quantize", "brew", "brew MODEL.gguf (--quant TYPE | --size SIZE) [options]", "makes a smaller GGUF from a model",
+        { "quantize", "brew", "brew MODEL.gguf (--quant TYPE | --size SIZE) [options]\n  hexed brew DRAFTER.safetensors --for MODEL.gguf [options]", "makes a smaller GGUF from a model, or a drafter's files from its original weights",
           "  --quant TYPE               the format, such as Q4_K_M or IQ3_S\n"
           "  --size SIZE                the size to reach, such as 15G; chooses a format for every tensor and takes much longer\n"
           "  --imatrix FILE             importance matrix; one beside the model (imatrix.gguf) is used by itself\n"
@@ -197,7 +197,16 @@ const std::vector<CommandInfo> & commands() {
           "  --threads N                otherwise all\n"
           "  --max-buffer-size MIB      memory for one tensor, 8192\n"
           "  --dry-run                  only shows formats and size\n\n"
-          "The result is the same as from llama.cpp's llama-quantize. Reads GGUF files; safetensors and --hf come later.", 0, run_brew },
+          "The result is the same as from llama.cpp's llama-quantize. Reads GGUF files; safetensors and --hf come later.\n\n"
+          "A DFlash2 drafter becomes NAME.df2 and NAME.books. Its config.json defines it and has to lie beside it;\n"
+          "of a drafter in several files, name the folder:\n\n"
+          "  --for MODEL.gguf           the main model it drafts for; llama.cpp runs it over a few sample texts on the processor\n"
+          "  --table FILE               the main model's engram table, if it needs one that is not in its folder\n"
+          "  --samples FILE             a text to use instead of the built-in ones; may be given again\n"
+          "  --config FILE              the drafter's config.json, if it lies elsewhere\n"
+          "  --rank 512 | 1024          size of the short output matrix; otherwise 1024 only where 512 misses too much\n"
+          "  --out NAME, --threads N, --dry-run   as above\n\n"
+          "Everything about the drafter is read from its own files, so it may belong to any main model llama.cpp can run.", 0, run_brew },
         { "monitor", "haunt", "monitor [--once]", "watches the running server; leaving it does not stop the server", "", 0, run_monitor },
         { "status", "omen", "status [--json]", "one line about the running server", "Ends with 1 if none is running.", 0, run_status },
         { "stop", "banish", "stop", "ends the running server", "", 0, run_stop },

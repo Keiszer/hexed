@@ -30,6 +30,7 @@ ids/
 *.err
 logs/
 check*/
+!sim-test/checkgap/
 quasar-data/
 scratch/
 HANDOFF*.md

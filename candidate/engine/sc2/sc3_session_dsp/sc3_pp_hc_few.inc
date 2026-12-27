@@ -12,6 +12,10 @@
 #define FEW_U  128u /* and of the second: 4 strips */
 #define FEW_E  16u /* steps of the sums: 2 lines, 4 units of the second matrix */
 #ifndef SC3_PPH_CTL
+#ifndef SC3_PPH_LANDED
+#define SC3_PPH_LANDED(r) (((volatile dma_descriptor_2d *)&(r)->desc[(r)->pop_idx])->done)
+#endif
+INL int few_there(dma_ring *r) { if (SC3_PPH_LANDED(r)) return 1; gg_dmpoll(); return 0; } /* a look must be followed by dmpoll while it is not: transfers can pause until then */
 #define FEW_COLS (4u * 9u * DOWN_TILE)
 #define FEW_STRIPS (4u * 8704u)
 #define H1_INV (H1_ACT + H1_BUF) /* 9 + 256 vectors: 2^14 x the factor of a scale of 1 for every output */
@@ -59,6 +63,8 @@ INL const uint8_t *few_src(const struct sc3_pph *o, uint32_t u) { return u < FEW
 static int few_queue(const struct sc3_pph *o, dma_ring *r, uint32_t u, uint32_t tid, uint32_t b) {
     const uint32_t row = u < FEW_U1 ? FEW_COLS / 4u : FEW_STRIPS / 4u; return gg_push2d(r, (dma_addr_t)(uintptr_t)few_buf(o, tid, b), (dma_addr_t)(uintptr_t)few_src(o, u), row, row, row, 4u) ? 1 : -41; }
 static void few_turn(const struct sc3_pph *o, uint32_t u, uint32_t tid, uint32_t b) { if (u < FEW_U1) few_down(o, u, few_buf(o, tid, b)); else few_strips(o, few_strip(u - FEW_U1), few_buf(o, tid, b)); }
+static void few_carried(const struct sc3_pph *o, uint32_t u) { few_down(o, u, o->vtcm + SC3_PPH_CARRY_AT + (size_t)u * FEW_COLS); }
+_Static_assert(SC3_PPH_CARRY_AT == H1_WU && SC3_PPH_CARRY_B == SC3_PPH_CARRY_U * FEW_COLS && SC3_PPH_CARRY_AT + SC3_PPH_CARRY_B <= H1_ACT && SC3_PPH_CARRY_U < FEW_U1, "units that are there already");
 /* part p of the kept block: 0 the factors, 1 what the pairs and the first product need, 2 banks and scales of the second matrix */
 static int few_kept(const struct sc3_pph *o, dma_ring *r, uint32_t p) {
     static const uint32_t part[4][3] = { { H1_INV, KEEP_I, KEEP_I_B }, { H1_GAM, KEEP_A + H1_GAM - H1_BKU, H1_LO - H1_GAM }, { H1_BKU, KEEP_A, H1_GAM - H1_BKU }, { H1_TAB, KEEP_B, KEEP_B_B } };
@@ -88,6 +94,7 @@ static void few_bank(const HVX_Vector *d, uint32_t nk, uint8_t *bank, HVX_Vector
     *(HVX_Vector *)su = sum; int_bank_fit(bank, scale, su, sq, sc); }
 /* Once a site, one thread, before its first mix for a few tokens: the kept block at dst (128-aligned), of which the caller then drops the cached lines. About 1 ms. It turns both matrices with the
  * loops above and takes the sums from their bytes, so the two always fit. VTCM is overwritten. */
+__attribute__((aligned(4096))) /* fixed place for its loops: sim-test/loops.py */
 int sc3_pph_keep(struct sc3_pph *o, uint8_t *dst) {
     if (!layout_ok(o) || !ints_ok(o) || !few_ok(o) || o->vtcm_size < SC3_PPH_VTCM || (((uintptr_t)dst | (uintptr_t)o->down | (uintptr_t)o->up | (uintptr_t)o->gamma | (uintptr_t)o->vtcm) & 127u)) return -77;
     HVX_Vector *inv = (HVX_Vector *)(o->vtcm + H1_INV); float *sc = (float *)(o->vtcm + H1_SLOT); /* scales as floats: used only here */
@@ -105,11 +112,16 @@ int sc3_pph_keep(struct sc3_pph *o, uint8_t *dst) {
 static int few_k0(const struct sc3_pph *o) { return *(const int32_t *)(o->keep + KEEP_K); }
 #endif
 /* ---- order ---- */
+static inline uint32_t few_due(const struct sc3_pph *o, uint32_t tid) { return o->late ? (o->carried + SC3_PPH_HVX - 1u - tid) / SC3_PPH_HVX : 0u; } /* late units in this thread's ring */
+/* so many of the units that the step before asked for are there, counted from the first */
+static uint32_t few_lying(struct sc3_pph *o) { uint32_t n = o->carried; if (o->late) for (uint32_t t = 0; t < SC3_PPH_HVX; t++) n = le(n, get(&o->land[t].v) * SC3_PPH_HVX + t); return n; }
 static int few_step(struct sc3_pph *o, dma_ring *r, uint32_t tid) {
-    __typeof__(&o->ft[0]) f = &o->ft[tid]; uint32_t *pushed = &o->th[tid].pushed, k, lim; const uint32_t np = (o->M + 1u) / 2u; int rc;
-    if (!f->begun) { f->begun = 1u; f->job = claim(&o->jobs, 3u + np); /* first what others wait for, one thing for each thread, by whoever comes first: the kept factors, then the pairs. A pair takes the buffers of thread q */
+    __typeof__(&o->ft[0]) f = &o->ft[tid]; uint32_t *pushed = &o->th[tid].pushed, k, lim; const uint32_t np = (o->M + 1u) / 2u, due = few_due(o, tid); int rc;
+    if (!f->begun) { f->begun = 1u; *pushed = due; f->job = claim(&o->jobs, 3u + np); /* first what others wait for, one thing for each thread, by whoever comes first: the kept factors, then the pairs. A pair takes the buffers of thread q */
         if (f->job < 3u) { if ((rc = few_kept(o, r, f->job)) < 0) return rc; *pushed += (uint32_t)rc; f->kept = *pushed; }
         else if (f->job < 3u + np) { SC3_PPH_PART(o, tid, SC3_PPH_D_QUEUE, rc = load1(o, r, f->job - 3u, f->job - 3u, 0u)); if (rc < 0) return rc; *pushed += (uint32_t)rc; f->fill = *pushed; } }
+    if (f->landed < due) { while (o->th[tid].popped < due && few_there(r)) if ((rc = pop_to(o, r, tid, o->th[tid].popped + 1u))) return rc;
+        const uint32_t n = le(o->th[tid].popped, due); if (n != f->landed) { f->landed = n; set(&o->land[tid].v, n); } }
     while (f->held < 2u && !o->th[tid].end) { const uint32_t u = claim(&o->next, FEW_U), b = (f->cur + f->held) % 2u; if (u == FEW_U) { o->th[tid].end = 1u; break; }
         SC3_PPH_PART(o, tid, SC3_PPH_D_QUEUE, rc = few_queue(o, r, u, tid, b)); if (rc < 0) return rc; *pushed += (uint32_t)rc; f->in[b] = *pushed; f->unit[b] = u; f->held++; }
     if (f->kept) { SC3_PPH_PART(o, tid, SC3_PPH_D_LOAD, rc = pop_to(o, r, tid, f->kept)); if (rc) return rc; f->kept = 0u; RELEASE(&o->there); atomic_fetch_or_explicit(&o->there, 1u << f->job, memory_order_release); return 1; }
@@ -119,7 +131,9 @@ static int few_step(struct sc3_pph *o, dma_ring *r, uint32_t tid) {
         SC3_PPH_PART(o, tid, SC3_PPH_D_STORE, rc = store1(o, r, q, q, 0u)); if (rc < 0) return rc; *pushed += (uint32_t)rc; RELEASE(&o->filled); atomic_fetch_add_explicit(&o->filled, 1u, memory_order_release); return 1; }
     if (get(&o->low) && claim(&o->nmid, 1u) == 0u) { SC3_PPH_PART(o, tid, SC3_PPH_D_LOAD + 1u, mid_int(o, 0u)); set(&o->fmid, 1u); return 1; }
     lim = get(&o->gates) / 4u; if ((k = claim(&o->nemit, lim)) < lim) { SC3_PPH_PART(o, tid, SC3_PPH_D_EMIT, few_emit(o, k)); return 1; }
+    if ((there & 1u) && atomic_load_explicit(&o->nturn, memory_order_relaxed) < o->carried && (lim = few_lying(o), k = claim(&o->nturn, lim)) < lim) { SC3_PPH_PART(o, tid, SC3_PPH_D_FREE, few_carried(o, k)); RELEASE(&o->cols); atomic_fetch_add_explicit(&o->cols, 1u, memory_order_release); atomic_fetch_add_explicit(&o->turned, 1u, memory_order_release); return 1; }
     if (f->held && (there & 1u)) { const uint32_t b = f->cur, u = f->unit[b];
+        if (u >= FEW_U1 && get(&o->turned) != o->carried) return 0; /* the second matrix goes where they lie. Whoever has the last of them never waits here */
         SC3_PPH_PART(o, tid, SC3_PPH_D_LOAD, rc = pop_to(o, r, tid, f->in[b])); if (rc) return rc;
         SC3_PPH_PART(o, tid, SC3_PPH_D_FREE, few_turn(o, u, tid, b)); if (u < FEW_U1) { RELEASE(&o->cols); atomic_fetch_add_explicit(&o->cols, 1u, memory_order_release); } else set(&o->strips[u - FEW_U1], 1u);
         f->cur = b ^ 1u; f->held--; return 1; }
@@ -127,6 +141,7 @@ static int few_step(struct sc3_pph *o, dma_ring *r, uint32_t tid) {
     SC3_PPH_PART(o, tid, SC3_PPH_D_LAST, rc = pop_to(o, r, tid, *pushed)); return rc ? rc : 2;
 }
 /* the matrix unit: the first product when everything for it is there, then the second along the units of its matrix, in their order */
+__attribute__((aligned(128))) /* its long loops then end in good places anywhere: sim-test/loop-starts.py */
 static int few_unit(struct sc3_pph *o) {
     uint32_t g = get(&o->gates); if (g == FEW_U - FEW_U1) return 2;
     const uint32_t there = get(&o->there);

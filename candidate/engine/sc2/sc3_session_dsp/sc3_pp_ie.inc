@@ -86,16 +86,16 @@ __attribute__((noinline)) static int sc3_pp_engram_run(struct sc3_ctx *c, const 
 /* sc3_qsa_run_token for the M inputs at X, from pos on: the same state, byte for byte, but for scores and queries. While every row is visible
  * there are none, since they cannot matter. Past that (only with SC3_QWEN4_QSA_BLOCKS, up to SC3_PPE_MOST_POOLS pools) every token from 2,051 on
  * leaves its 512 pools at SC3_PPE_LIST_AT. Until all is known only unused rows of the state are written */
-__attribute__((noinline)) static int sc3_pp_idx_run(struct sc3_ctx *c, uint32_t layer, uint32_t pos, uint32_t M, uint32_t cap) {
+__attribute__((noinline)) static int sc3_pp_idx_run(struct sc3_ctx *c, uint32_t layer, uint32_t pos, uint32_t M, uint32_t cap, uint32_t only_keys) { /* only_keys: nobody asks for the lists of these tokens */
     const struct sc3_header *hdr = c->hdr; const struct sc3_qsa_layer *ql = (const struct sc3_qsa_layer *)(c->w_base + hdr->qsa_tab_off) + layer; uint8_t *cb = c->arena_base[ql->cache_arena]; struct sc3_ppe *o = &c->ppe; int rc;
     struct sc3_qsa_state *st = (struct sc3_qsa_state *)(cb + ql->state_off); uint32_t *meta = (uint32_t *)(cb + ql->meta_off), *sel = (uint32_t *)(cb + ql->sel_off); const struct sc3_desc *dk = &hdr->desc[ql->ik_desc];
     if (!sc3_pp_ie_ready(c)) return -38;
     if (dk->K != 2048u || dk->R != 128u) return -77;
 #ifdef SC3_QWEN4_QSA_BLOCKS
-    const struct sc3_desc *dq = &hdr->desc[ql->iq_desc]; const uint32_t np = (pos + M) / 4u, pick = np > 512u; uint8_t *wa = (uint8_t *)SC3_S_PTR(c, SC3_PP_WORK_OFF(hdr, cap));
+    const struct sc3_desc *dq = &hdr->desc[ql->iq_desc]; const uint32_t np = (pos + M) / 4u, pick = np > 512u && !only_keys; uint8_t *wa = (uint8_t *)SC3_S_PTR(c, SC3_PP_WORK_OFF(hdr, cap));
     if (pick && (np > SC3_PPE_MOST_POOLS || (uint64_t)c->vtcm_size < SC3_PPE_PICK_VTCM || dq->K != 2048u || dq->R != 512u || SC3_PP_WORK_OFF(hdr, cap) + SC3_PPE_LIST_AT(cap) + (uint64_t)cap * 2048u > SC3_PP_X_OFF(hdr) + SC3_PP_BYTES(cap))) return -77;
 #else
-    const uint32_t pick = 0u;
+    const uint32_t pick = 0u, np = (pos + M) / 4u; (void)only_keys;
     if (pos + M > 2048u) return -77;
 #endif
     if (st->magic == 0u) { memset(st, 0, sizeof *st); st->magic = SC3_QSA_STATE_MAGIC; st->version = 1u; }
@@ -156,8 +156,10 @@ __attribute__((noinline)) static int sc3_pp_idx_run(struct sc3_ctx *c, uint32_t 
         st->sel_count = n;
     }
 #endif
-    for (uint32_t i = pick ? pos + M : st->sel_count == pos && (pos == 0u || sel[pos - 1u] < pos) ? pos : 0u; i < pos + M; i++) sel[i] = i; /* every row, in order */
-    if (!pick) st->sel_count = pos + M;
+    if (np <= 512u) { /* every row, in order; more do not fit */
+        for (uint32_t i = st->sel_count == pos && (pos == 0u || sel[pos - 1u] < pos) ? pos : 0u; i < pos + M; i++) sel[i] = i;
+        st->sel_count = pos + M; }
+    else if (!pick) st->sel_count = 0u; /* only_keys: no list. The next token chooses among all pools and never looks at this one */
     st->valid = pos + M; st->pools = st->valid / 4u;
 #ifdef SC3_QWEN4_QSA_ATTN
     if (layer < SC3_QSA_ATTN_LAYERS) c->qsa_sel_at[layer] = pos + M;

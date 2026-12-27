@@ -30,7 +30,7 @@ KEEP_MNT=1 SC3_UNIVERSAL=1 SC3_SESSION_BUILD_DIR="$PWD/candidate/engine/sc2/buil
 WORK="$PWD/out/work" bash cli/hexed/dist.sh "$PWD/out/hexed" candidate/engine/sc2/build-sc3-session-hexed
 ```
 
-`out/hexed` can then be used as described in [setup.md](setup.md#4-start). Building does not need the NPU.
+`out/hexed` can then be used as described in [setup.md](setup.md#5-start). Building does not need the NPU.
 
 Both commands were run from a fresh clone on the development laptop, with the outside parts already there; installing those from scratch
 has not been tried. **Do not pass the folder on**: it holds paths of your machine (`PORTABLE=1`, below, refuses such a folder), and what
@@ -42,7 +42,8 @@ The folder can also run on another ARM64 Linux machine, if its NPU is a Hexagon 
 A second library is added, and `PORTABLE=1` refuses anything that only this laptop's processor or system has:
 
 ```sh
-KEEP_MNT=1 SC3_DSP=v79 SC3_UNIVERSAL=1 SC3_SESSION_BUILD_DIR="$PWD/candidate/engine/sc2/build-sc3-session-v79" \
+KEEP_MNT=1 SC3_DSP=v79 SC3_UNIVERSAL=1 \
+  SC3_QK_SCALAR=1 SC3_QK_ACT_FAST=1 SC3_PP_BYTES_FAST=1 SC3_CALM_WAITS=1 SC3_QK_SWITCH=1 SC3_SESSION_BUILD_DIR="$PWD/candidate/engine/sc2/build-sc3-session-v79" \
   bash candidate/engine/sc2/build_sc3_session.sh
 bash sim-test/chip/loads.sh candidate/engine/sc2/build-sc3-session-v79/libsc3session-v79.so \
   candidate/engine/sc2/build-sc3-session-hexed/libsc3session-v81.so        # does the NPU have every function it asks for?

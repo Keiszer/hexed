@@ -6,6 +6,7 @@
 #include "sc3_hc_pack.h"
 #include "sc3_kern_pack.h"
 #include "sc3_iq3_pack.h"
+#include "sc3_iq2_pack.h"
 #include "sc3_kern_pairs.h"
 enum { L_RAW = 0, L_HOST = 1, L_HC = 900, L_BAD = -1 };
 #define NTH 1u /* strips lie back to back, rows rounded up to 32; for multiples of 256 rows this equals 8 separate shares */
@@ -16,14 +17,19 @@ typedef struct { const uint8_t *map; sc3_gguf_t g; } shard;
 typedef struct { int layout; uint64_t K, R, n, native, bytes; } place; /* n slices, native and packed bytes per slice */
 static int kp(uint32_t t) { for (int i = 0; i < (int)(sizeof kern_pairs/sizeof *kern_pairs); i++) if (kern_pairs[i].type == t) return i; return -1; }
 static const char *tname(uint32_t t) { return kp(t) >= 0 ? kern_pairs[kp(t)].name : t == 7 ? "Q5_1" : "?"; }
-static uint64_t strip_tile(int m) { if (m == 761) return 408; if (m == 762) return 472; if (m == 649) return 536; /* no longer in the table */ if (m >= 740) return pk_tile_bytes((uint32_t)m); for (size_t i = 0; i < sizeof kern_pairs/sizeof *kern_pairs; i++) { if (kern_pairs[i].fast == m) return 4ull*kern_pairs[i].fast_b; if (kern_pairs[i].compact == m) return 4ull*kern_pairs[i].compact_b; } return 0; } /* bytes per 32x32 */
+static uint64_t strip_tile(int m) { if (m >= 765 && m <= 768) return m == 765 ? 280 : m == 766 ? 296 : m == 767 ? 328 : 264; if (m == 761) return 408; if (m == 762) return 472; if (m == 649) return 536; /* no longer in the table */ if (m >= 740) return pk_tile_bytes((uint32_t)m); for (size_t i = 0; i < sizeof kern_pairs/sizeof *kern_pairs; i++) { if (kern_pairs[i].fast == m) return 4ull*kern_pairs[i].fast_b; if (kern_pairs[i].compact == m) return 4ull*kern_pairs[i].compact_b; } return 0; } /* bytes per 32x32 */
 /* Kernels the session engine contains (sc3_quasar_kern.c, sc3_qk_tile_bytes; test/engine_kernels.py keeps this list equal to it).
  * plan, blob and check cover every kernel in the pairs table; pack writes weights for the engine, so it takes only these. */
-static const int engine_kernels[] = { 628, 646, 647, 649, 650, 684, 685, 687, 688, 700, 701, 702, 707, 719, 733, 740, 741, 742, 743, 744, 745, 746, 747, 748, 750, 751, 752, 753, 754, 755, 756, 757, 758, 761, 762, 763, 764 };
+static const int engine_kernels[] = { 628, 646, 647, 649, 650, 684, 685, 687, 688, 700, 701, 702, 707, 719, 733, 740, 741, 742, 743, 744, 745, 746, 747, 748, 750, 751, 752, 753, 754, 755, 756, 757, 758, 761, 762, 763, 764, 765, 766, 767, 768 };
 static int g_dsp = 81; /* version of the DSP the weights are for: sc3_fmt_dsp(), sc3_ql_dsp() */
+/* v79 (Snapdragon 8 Elite): the scheduled IQ2 kernels, timed on that NPU on 2026-12-27 (docs/kernel-pairs.tsv); v81 keeps its table, where they have no times yet. QUASAR_IQ2_OLD=1: the kernels of before, to look for a fault */
+static int pick79(uint32_t type, int compact, int m) {
+    static int old = -1; if (old < 0) { const char *e = getenv("QUASAR_IQ2_OLD"); old = e && *e == '1'; }
+    return old ? m : type == 16 ? 768 : type == 17 ? 766 : type == 22 && compact ? 767 : m;
+}
 static int pick(int i, int compact) {
-    const int m = compact ? kern_pairs[i].compact : kern_pairs[i].fast;
-    return g_dsp >= 79 ? m : m == 761 ? 750 : m == 762 ? 751 : m; /* the loops of 761 and 762 need two shifts a packet */
+    const int m = compact ? kern_pairs[i].compact : kern_pairs[i].fast; if (g_dsp == 79) return pick79(kern_pairs[i].type, compact, m);
+    return g_dsp >= 79 ? m : m == 761 ? 750 : m == 762 ? 751 : m == 765 || m == 768 ? 747 : m == 766 ? 763 : m == 767 ? 764 : m; /* the loops of 761, 762 and 765 to 767 need two shifts a packet */
 }
 static int engine_has(int m) { if (m < 500 || m == L_HC) return 1; for (size_t i = 0; i < sizeof engine_kernels/sizeof *engine_kernels; i++) if (engine_kernels[i] == m) return 1; return 0; }
 static place place_of(const sc3_tensor_t *t) {
@@ -104,7 +110,7 @@ static int pack_slice(const place *p, const uint8_t *src, uint8_t *dst) {
     else if (m == 700 || m == 719 || (m >= 684 && m <= 688) || m == 707) pack_small(m, dst, src, R, K);
     else if (m == 646 || m == 733) pack_nibble_strips(m, dst, src, R, K);
     else { const uint64_t nb = K/256, rp = R/NTH, nt = (rp+31)/32, st = nb*8*strip_tile(m);
-        for (uint64_t r = 0; r < R; r++) for (uint64_t b = 0; b < nb; b++) (m == 761 || m == 762 ? iq3_pack : pk_pack_host)((uint32_t)m, src, r*nb+b, dst + (r/rp*nt + r%rp/32)*st, nb, b, (uint32_t)(r%rp%32)); }
+        for (uint64_t r = 0; r < R; r++) for (uint64_t b = 0; b < nb; b++) (m >= 765 && m <= 768 ? iq2_pack : m == 761 || m == 762 ? iq3_pack : pk_pack_host)((uint32_t)m, src, r*nb+b, dst + (r/rp*nt + r%rp/32)*st, nb, b, (uint32_t)(r%rp%32)); }
     return 0;
 }
 /* ---- read-back from the layout text, separate from the packers ---- */
@@ -142,6 +148,16 @@ static float read_back(const place *p, const uint8_t *blob, uint64_t r, uint64_t
     if (m == 649 || m == 748) { const uint8_t *q = m == 649 ? s + kt*512 : s + (b*32 + t*4)*128; int v = (q[cc/8*128 + 4*j + cc%4] >> (cc%8 >= 4 ? 4 : 0)) & 15; static const float X[8] = {4,12,20,28,36,44,52,62};
         float mag, d; int sc; if (m == 649) { const uint8_t *x = s + nkt*512 + b*192; d = hf(x + 2*hp); sc = (x[64 + t/2*32 + j] >> (4*(t&1))) & 15; mag = (float)(2*(v&7)+1); } else { d = hf(s + nb*33*128 + b*64 + 2*hp); sc = (s[nb*32*128 + b*128 + 4*j + SL[t&3]] >> (t>>2)*4) & 15; mag = 0.25f*X[v&7]; }
         return d * (float)(2*sc+1) * (v&8 ? -mag : mag); }
+    if (m == 765 || m == 768) { /* the layout text in sc3_iq2_loops.inc; the label's grid entry by search, the signs from the stored bits */
+        const uint8_t *w = s + (b*16 + t*2)*128 + 4*j + SL[cc/8], l = w[0], S66 = m == 768; uint8_t x = (uint8_t)(w[128] ^ l ^ iq2_765_tab[l]); uint32_t u; if (!S66) memcpy(&u, s + (nb*16 + b)*128 + 4*j, 4);
+        else { x &= 127; x |= (uint8_t)(__builtin_parity(x) << 7); u = 0; for (int i = 0; i < 4; i++) u |= (uint32_t)(s[(b*16 + t*2 + 1)*128 + 4*j + i] >> 7) << (4*t + i); }
+        int e = 0; while (e < 256 && iq2_765_label[e] != l) e++; if (e == 256) return NAN;
+        const float g = ((const uint8_t *)(iq2xxs_grid + e))[cc%8]; return hf(s + nb*(S66 ? 2048 : 2176) + b*64 + 2*hp) / 8.f * (float)(2*(u >> 4*t & 15) + 1) * (x >> iq2_765_sbit[cc%8] & 1 ? -g : g); }
+    if (m == 766 || m == 767) { /* the same with two scales a tile; a label of 9 bits and 7 signs, or of 10 bits and 8 signs */
+        const int S3 = m == 767; const uint64_t bv = S3 ? 18 : 16, L = 4*j + SL[cc/8]; const uint8_t *B = s + b*bv*128, *w = B + (S3 ? t/4*9 + 1 + t%4*2 : t*2)*128 + L; uint32_t u; memcpy(&u, s + (nb*bv + b*2 + (cc >= 16))*128 + 4*j, 4);
+        const int l = w[0] | (S3 ? (B[t/4*1152 + L] >> 2*(t%4) & 3) << 8 : (w[128] >> 7) << 8), n = S3 ? 1024 : 512; uint8_t x = (uint8_t)(w[128] ^ l ^ (S3 ? iq2_767_tab : iq2_766_tab)[l]); int e = 0; while (e < n && (S3 ? iq2_767_label : iq2_766_label)[e] != l) e++; if (e == n) return NAN;
+        if (!S3) { x &= 127; x |= (uint8_t)(__builtin_parity(x) << 7); } const float g = S3 ? ((const uint8_t *)(iq2s_grid + e))[cc%8] : ((const uint8_t *)(iq2xs_grid + e))[cc%8];
+        return hf(s + nb*(bv + 2)*128 + b*64 + 2*hp) / 8.f * (float)(2*(u >> 4*t & 15) + 1) * (x >> iq2_766_sbit[cc%8] & 1 ? -g : g); }
     if (m == 761 || m == 762) { /* the layout text in sc3_iq3_loops.inc, undone bit by bit */
         const int v = cc/16, L = 4*(int)j + cc%16/4, k = cc%4, S3 = m == 762; const uint64_t bv = S3 ? 28 : 24; const uint8_t *B = s + b*bv*128, *w = B + (S3 ? (t/2*7 + 1 + t%2*3) : t*3)*128; uint32_t u; memcpy(&u, s + (nb*bv + b)*128 + 4*j, 4);
         const int sc = (int)((u >> 1 | u << 31) >> 4*t & 15), l = w[128*v + L], ex = S3 ? B[t/2*896 + L] >> (4*v + t%2) : 0, b8 = ex & 1, b9 = ex >> 2 & 1, g = (S3 ? iq3_762_tab : iq3_761_tab)[l], f = l ^ (b8 ? 0x11 : 0) ^ (b9 ? 0x44 : 0);

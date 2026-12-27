@@ -3,10 +3,12 @@
 /* Which NPU is this, and which library fits it? Asked before anything is loaded. The library lies beside the program as libsc3session-vNN.so, NN the Hexagon version it is built for.
  * If the driver does not answer, nothing is refused here: v81 is taken, as before there was this question.
  * HEXED_TEST_DSP="73:4:8" (version:vector units:MB of fast memory) stands in for the answer, for tests. Include after remote.h. */
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #pragma weak remote_handle_control
 struct dsp_chip { int version; unsigned units, fast_mb; int asked; }; /* asked: the driver answered */
@@ -40,6 +42,19 @@ static inline int dsp_library(const char *named, int big, char out[PATH_MAX], in
     const unsigned need = *version < 79 ? 4u : *version < 81 ? 6u : 8u; /* v79: dsp/sc3_twin.h */
     if (c.units < need || c.fast_mb < 8u) { snprintf(err, cap, "%s with %u vector units and %u MB of fast memory; this library needs %u and 8 MB", who, c.units, c.fast_mb, need); return -1; }
     return 0;
+}
+/* The program and the library must agree on the work areas, and those differ between chips. So a package holds a program of its own for every further chip: vNN/hexed-engine with vNN/libsc3session-vNN.so
+ * beside this one. Call it first thing: goes over to that program if the NPU is such a one, also if its library lies beside this program: there it is left over from a package before v0.1.0-pre.3 and does not fit. A child asks the driver, because asking can keep a connection to the NPU open. */
+static inline void dsp_engine_other(int argc, char **argv) {
+    static const int known[] = { 79, 73 }; char at[PATH_MAX]; const ssize_t k = readlink("/proc/self/exe", at, sizeof at - 60); int some = 0, v = 0; if (k <= 0) return;
+    at[k] = 0; char *base = strrchr(at, '/') + 1; for (int i = 1; i < argc; i++) if (!strncmp(argv[i], "--engine", 8)) return; /* the user's own choice of a library */
+    for (size_t i = 0; i < sizeof known / sizeof *known; i++) { snprintf(base, 40, "v%d/hexed-engine", known[i]); if (!access(at, X_OK)) some = 1; }
+    if (!some) return;
+    const pid_t p = fork(); if (p < 0) return;
+    if (!p) { const struct dsp_chip c = dsp_chip_ask(); _exit(c.asked && c.version > 0 && c.version < 256 ? c.version : 0); }
+    int st = 0; while (waitpid(p, &st, 0) < 0) if (errno != EINTR) return;
+    if (!WIFEXITED(st) || !(v = WEXITSTATUS(st))) return;
+    snprintf(base, 40, "v%d/hexed-engine", v); if (!access(at, X_OK)) execv(at, argv);
 }
 /* What --npu prints: enough to see on a new machine whether the NPU answers and what it has. 0 if a Qwen4 model may run. */
 static inline int dsp_chip_print(void) {

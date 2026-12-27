@@ -11,6 +11,7 @@ g++ -std=c++17 -O1 -w $X -Icli/hexed -Icli/quasar/vendor-jinja cli/hexed/test/we
 g++ -std=c++17 -O2 $X cli/hexed/test/sha_test.cpp -o "$T/sha_test" && run sha python3 -B cli/hexed/test/sha_test.py "$T/sha_test"
 run summon python3 -B cli/hexed/test/hub_test.py "$B"
 [[ -z ${LLAMA_BUILD:-} || ! -x $B/hexed-brew ]] || run brew "$PYTHON" -B cli/hexed/test/brew_test.py "$B" "$LLAMA_BUILD/bin/llama-quantize" "$LLAMA/gguf-py" ${F16_MODEL:-}
+[[ -z ${LLAMA:-} || ! -x $B/hexed-brew ]] || run drafter "${PYTHON:-python3}" -B cli/hexed/test/drafter_test.py "$B" "$LLAMA/gguf-py"
 run cli python3 -B cli/hexed/test/cli_test.py "$B/hexed"; run page python3 -B cli/hexed/test/config_page.py "$B/hexed"; run server python3 -B cli/hexed/test/server_test.py "$B" "$1"
 for m in "$@"; do run safety python3 -B cli/quasar/test/chat_safety.py "$T/chat_tool" - "$m"; run answer "$T/answer_test" "$m"; done
 [[ -n ${PYTHON:-} ]] && run jinja "$PYTHON" -B cli/quasar/test/chat_jinja.py "$T/chat_tool" "$@"

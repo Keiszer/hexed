@@ -26,13 +26,14 @@ const std::vector<Setting> & settings() {
         { "model", { "-m", "--gguf" }, Type::Path, nullptr, 0, 0, none, MODEL_COMMANDS, true, nullptr, "GGUF file to load" },
         { "table", {}, Type::Path, nullptr, 0, 0, none, MODEL_COMMANDS, true, nullptr, "engram table, only for models with engram layers and only if it is not found by itself" },
         { "model-draft", { "-md", "--draft-model" }, Type::Path, nullptr, 0, 0, none, SERVE, true, nullptr, "drafter's file (.df2, with its .books beside it): a small second model guesses tokens, the model checks them; faster for most texts, the same probabilities" },
+        { "draft-text", {}, Type::Flag, "false", 0, 0, none, SERVE, true, nullptr, "guess from the conversation itself: text that comes again is written faster; needs no second model, and is always on with one" },
         { "draft-max", { "--draft", "--draft-n" }, Type::Int, "5", 0, 7, none, SERVE, true, nullptr, "most tokens guessed at a time; 0: no drafting" },
         { "alias", { "-a" }, Type::Text, nullptr, 0, 0, none, SERVE, true, nullptr, "model name in the API; otherwise the file name without .gguf" },
-        { "ctx-size", { "-c", "--context" }, Type::Int, "32768", 16, 1048576, none, SERVE | TUNE, true, nullptr, "tokens of context, prompt and answer together, rounded up to a multiple of 16; about 15 KB of memory each" },
+        { "ctx-size", { "-c", "--context" }, Type::Int, "32768", 16, 1048576, none, SERVE | TUNE, true, nullptr, "tokens of context, prompt and answer together, rounded up to a multiple of 16; about 15 KB of memory each, 11 KB with q5_0 for keys and values" },
         { "predict", { "-n", "--n-predict", "--gen-tokens" }, Type::Int, "8192", 1, 1048576, none, SERVE, true, nullptr, "most tokens of one answer; a request may ask for fewer" },
         { "ubatch-size", { "-ub", "-b", "--batch-size" }, Type::Int, "4096", 0, 8192, none, SERVE | TUNE, true, nullptr, "prompt tokens read together, an even number from 4; 0 reads one at a time" },
-        { "cache-type-k", { "-ctk" }, Type::Name, "\"q8_0\"", 0, 0, { "q8_0" }, SERVE | TUNE, true, nullptr, "format of the cached keys" },
-        { "cache-type-v", { "-ctv" }, Type::Name, "\"q8_0\"", 0, 0, { "q8_0" }, SERVE | TUNE, true, nullptr, "format of the cached values" },
+        { "cache-type-k", { "-ctk" }, Type::Name, "\"q8_0\"", 0, 0, { "q8_0", "q5_0", "q4_0" }, SERVE | TUNE, true, nullptr, "format of the cached keys; q5_0 and q4_0 save memory in long contexts and are less exact" },
+        { "cache-type-v", { "-ctv" }, Type::Name, "\"q8_0\"", 0, 0, { "q8_0", "q5_0", "q4_0" }, SERVE | TUNE, true, nullptr, "format of the cached values; as for the keys" },
         { "temp", { "--temperature" }, Type::Number, nullptr, 0, 100, none, SERVE, true, nullptr, "temperature; 0 always takes the most likely token; otherwise the model's own value" },
         { "top-p", {}, Type::Number, nullptr, 0, 1, none, SERVE, true, nullptr, "sample from the most likely tokens that together reach this share; otherwise the model's own value" },
         { "top-k", {}, Type::Int, nullptr, 0, 1000000, none, SERVE, true, nullptr, "sample from this many tokens at most, 0 for all; otherwise the model's own value" },
@@ -58,6 +59,7 @@ const std::vector<Setting> & settings() {
         { "power-mode", {}, Type::Name, "\"burst\"", 0, 0, power, SERVE | TUNE, true, "HOST_ENGINE_POWER_MODE", "clock and voltage of the DSP" },
         { "load-power-mode", {}, Type::Name, nullptr, 0, 0, power, SERVE | TUNE, true, nullptr, "the same while the model loads, for example low_power_saver against heat; otherwise power-mode counts there, too" },
         { "ram-headroom", {}, Type::Number, nullptr, 0, 64, none, SERVE | TUNE, true, nullptr, "GB of memory that stay free beside the model; idle memory of other programs goes to zram and swap for it. Given: at least that much, or no start; otherwise 1, or what the others can give up" },
+        { "shared-memory", {}, Type::Name, "\"on\"", 0, 0, { "on", "off" }, SERVE | TUNE, true, "HOST_ENGINE_SHARED_MEMORY", "one work area for all DSP sessions, which never work at the same time: about 560 MB less with two sessions; off: one for each, as before" },
         { "compact", {}, Type::Flag, "false", 0, 0, none, SERVE | TUNE, true, nullptr, "smaller kernels: less memory, slower" },
         { "sessions", {}, Type::Int, "0", 0, 10, none, SERVE | TUNE, true, nullptr, "DSP sessions, 0 or 2 to 10; 0: as few as fit. More sessions are slower" },
         { "threads", { "-t", "--load-threads" }, Type::Int, "0", 0, 64, none, SERVE | TUNE, true, nullptr, "threads that pack the weights while loading; 0: all" },
@@ -284,7 +286,7 @@ std::string default_config_text(const Seed & seed) {
     // "top-k": 20,
   },
 
-  // Environment variables of the engine: HOST_ENGINE_POWER_MODE, HOST_ENGINE_VERBOSE and HEXED_API_KEY are allowed.
+  // Environment variables of the engine: HOST_ENGINE_POWER_MODE, HOST_ENGINE_SHARED_MEMORY, HOST_ENGINE_VERBOSE and HEXED_API_KEY are allowed.
   "env": {
     "HOST_ENGINE_POWER_MODE": "burst"
   },
@@ -311,8 +313,10 @@ std::string default_config_text(const Seed & seed) {
   },
 
   // Settings for one model, by file name.
+  // "model-draft" names a drafter (.df2) that belongs to this model: a second, small model guesses tokens, which makes writing faster. "": no drafting.
+  // hexed never looks for a drafter by itself. docs/drafting.md says more.
   "models": {
-    // "some-model.gguf": { "args": { "ctx-size": 65536 } }
+    )" + (seed.model.empty() ? "// \"some-model.gguf\": { \"args\": { \"model-draft\": \"\", \"ctx-size\": 65536 } }" : json(seed.model.substr(seed.model.rfind('/') + 1)).dump() + ": { \"args\": { \"model-draft\": \"\" } }") + R"(
   }
 }
 )";
@@ -418,6 +422,7 @@ void take_args(const File & f, const json & args, std::vector<std::string> at, u
         }
         if (!s->in_file) f.refuse(here, key == "api-key" ? "does not belong into this file; use \"api-key-file\"" : "is only taken on the command line");
         if (v == "" && (key == "model" || key == "table")) continue; // still to be filled in
+        if (v == "" && key == "model-draft") { if (s->commands & command) into[key] = { v, origin }; continue; } // no drafting, said in so many words
         json value;
         try { value = checked(*s, v); } catch (const std::runtime_error & e) { f.refuse(here, e.what()); }
         if (!(s->commands & command)) continue; // checked all the same, but of no use to this command
@@ -427,7 +432,7 @@ void take_args(const File & f, const json & args, std::vector<std::string> at, u
 }
 
 const std::vector<std::string> & allowed_variables() {
-    static const std::vector<std::string> all = { "HOST_ENGINE_POWER_MODE", "HOST_ENGINE_VERBOSE", "HEXED_API_KEY" };
+    static const std::vector<std::string> all = { "HOST_ENGINE_POWER_MODE", "HOST_ENGINE_SHARED_MEMORY", "HOST_ENGINE_VERBOSE", "HEXED_API_KEY" };
     return all;
 }
 
@@ -443,7 +448,8 @@ static const std::map<std::string, bool> & ignored_flags() {
 
 static std::string last_path() { if (!deployed_folder().empty()) return deployed_folder() + "/configs/last-start.json"; const char * x = getenv("XDG_STATE_HOME"); return (x && *x == '/' ? std::string(x) : expand_home("~/.local/state")) + "/hexed/last-start.json"; }
 static bool rememberable(const Setting & s) {
-    for (const char * n : { "api-key", "no-auth", "no-sandbox", "sandbox-access", "network-access", "fresh" }) if (s.name == std::string(n)) return false;
+    // Whether hexed drafts, and with what, is for the config file alone to say; a flag counts for its one start.
+    for (const char * n : { "api-key", "no-auth", "no-sandbox", "sandbox-access", "network-access", "fresh", "model-draft", "draft-max", "draft-text" }) if (s.name == std::string(n)) return false;
     return (s.commands & SERVE) != 0;
 }
 static json read_last() {
@@ -589,6 +595,7 @@ Config read_config(Command command, const std::vector<std::string> & args, bool 
     }
     for (const auto & [name, v] : flags) values[name] = v;
     if (values.count("power-mode")) c.env["HOST_ENGINE_POWER_MODE"] = values["power-mode"].value.get<std::string>();
+    if (values.count("shared-memory")) c.env["HOST_ENGINE_SHARED_MEMORY"] = values["shared-memory"].value.get<std::string>();
 
     // Limits of the server.
     for (const auto & l : server_limits()) c.server[l.name] = l.fallback;

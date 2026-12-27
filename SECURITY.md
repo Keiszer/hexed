@@ -7,7 +7,7 @@ to use both safely: [docs/security.md](docs/security.md).
 
 ## Supported versions
 
-Only the newest version: the latest release, or the `main` branch while there is no release. Older versions get no
+Only the newest version: the latest release or pre-release. Older versions get no
 fixes.
 
 ## How to report a problem

@@ -14,31 +14,44 @@
  * numbers of the prompt batches: 16-bit inputs, 8-bit weights. The tokens' results then are not the bits of single tokens. The steps stay the same; the vector threads turn the stored strips
  * into bytes where they multiplied them before, and thread 7 multiplies all pairs at once when it finds them ready between two pieces of its own. To make up for that the others unpack its strips.
  * Nobody waits for these products but at the end of a step: gate's and up's are read after the meeting point behind SC3_MOEO_GU, and the shared down comes behind the experts' first pieces
- * instead of last. Its transfers therefore begin with SC3_MOEO_SWIGLU, in room that is free then. */
+ * instead of last. Its transfers therefore begin with SC3_MOEO_SWIGLU, in room that is free then.
+ *
+ * With carry the mix behind this block finds the first carry_u of the 64 units of its first matrix in VTCM (SC3_PPH_CARRY_* in sc3_pp_hc.h): each thread asks for its eighth when SwiGLU begins, behind the
+ * pieces of down that are under way already, and waits for it before the first piece that it asked for later. Then the map has a gap from SC3_MOEO_SWIGLU on, which before that only holds what gate, up
+ * and the router need. carry_u is 48, or as many eights fewer as the map needs, 16 at least. If that does not fit either, carry is set to 0. */
 #include "sc3_qwen4_moe_opt.h"
 #include "sc3_pp_small.h"
+#define SC3_MOEF_CARRY_AT 0x280000u /* as SC3_PPH_CARRY_AT and _B (sc3session_impl.c compares them) */
+#define SC3_MOEF_CARRY_U  48u
+#define SC3_MOEF_UNIT_B   41472u
 #define SC3_MOEF_M    8u
 #if defined SC3_PP_INT
 #define SC3_MOEU 1
 #define SC3_MOEU_LEAST 3u
 #endif
 #define SC3_MOEF_NE   (SC3_MOEF_M * SC3_MOEP_TOPK)
+#define SC3_MOEF_NEAR_H (SC3_MOEF_M * SC3_MOEP_D)
+#define SC3_MOEF_NEAR_B (SC3_MOEF_NEAR_H + SC3_MOEF_NE * SC3_MOEP_FF)
 struct sc3_moef {
     struct sc3_moeo sync;                 /* err, routed and the steps' meeting points */
     atomic_uint next, chosen;             /* SwiGLU's work; tokens whose experts are picked */
     atomic_uint pick;
     /* set by the caller; pointers 128-aligned */
     uint8_t *vtcm; uint32_t vtcm_size, M, n_exp, mode[7]; /* mode: SC3_MOEQ_* */
+    uint64_t carry; /* address of the next mix's first matrix, or 0; sc3_moef_ok clears it when there is no room */ uint32_t carry_u; /* by sc3_moef_ok: units of it that are loaded, a multiple of 8 */
     uint64_t router, sh[3], base[3], stride[3]; /* gate, up, down; stride: from one expert to the next */
     const float *gate_vec; const __fp16 *x; __fp16 *y; /* [M][2048] */
+    uint8_t *near; /* SC3_FEW_NEAR: SC3_MOEF_NEAR_B bytes of cached memory, 128-aligned, that no transfer touches; NULL: every call copies its inputs. The threads write it in SC3_MOEO_STAGE and SC3_MOEO_SWIGLU, beside
+                    * the inputs in VTCM, and read it behind the meeting points of those steps: [8][2048] the tokens' inputs of gate and up, then [64][512] hidden values, as act_hf */
 #ifdef SC3_PP_PROF
-    uint64_t pf[8][SC3_MOEO_NSTEP][3]; uint32_t ps[8];
+    uint64_t pf[8][SC3_MOEO_NSTEP][3]; uint32_t ps[8]; uint64_t pk[8][2][2][2][2], pq[8][3]; /* KERN: ticks, pieces; requests for transfers: ticks, how many; the shared expert on the matrix unit */
 #endif
     /* results */
     uint32_t ids[SC3_MOEF_M][SC3_MOEP_TOPK]; float wgt[SC3_MOEF_M][SC3_MOEP_TOPK], g[SC3_MOEF_M];
     /* state */
     uint32_t ne, expert[SC3_MOEF_NE]; uint8_t users[SC3_MOEF_NE], user[SC3_MOEF_NE][SC3_MOEF_M]; /* the distinct experts in loading order; for each the results it gives: token * 8 + rank */
-    uint32_t nx, at_x[7], slot_b, sh_b, shd_b, act_x_b, act_h_b, o_sh, o_x, o_xf, o_lg, o_r, o_h, o_gu, o_dn, need;
+    uint32_t nx, at_x[7], slot_b, sh_b, shd_b, act_x_b, act_h_b, o_sh, o_x, o_xf, o_lg, o_r, o_h, o_gu, o_dn, o_shd, need; /* o_shd: the shared down that is multiplied directly */
+    struct { _Alignas(128) uint32_t due; } cw[8]; /* the thread's part of carry has not been waited for */
 #ifdef SC3_MOEU
     uint32_t unit; /* 1: the shared expert goes through the matrix unit, whose lock thread 7 then holds. Places: the inputs, x and hidden values; results, banks and scales of its products; pairs of strips of gate and up; stored strips and pairs of down */
     uint32_t u_ax, u_ah, u_out, u_bank, u_scl, u_pair, u_raw, u_dpair; int u_kx[SC3_MOEF_M], u_kh[SC3_MOEF_M]; /* exponents of the tokens' factors */
@@ -48,6 +61,9 @@ struct sc3_moef {
 };
 int sc3_moef_ok(struct sc3_moef *o);      /* 1 if the formats and the number of tokens fit; lays out the map */
 void sc3_moef_reset(struct sc3_moef *o);  /* before the threads start */
+/* SC3_FEW_CODE: asks for the code of this layer's kernels, which has left the cache since they ran last (first pieces took 3 to 5 us longer then, NPU 2026-12-27: about 200 ns a line of 128 bytes).
+ * part 0: what prepares gate's inputs, by the main thread before anything else; 1 to 8: one of the others each, by the threads when they begin. One request a thread: a second one may replace the first. */
+void sc3_moef_code(const struct sc3_moef *o, uint32_t part);
 int sc3_moef_run(struct sc3_moef *o, dma_ring *r, uint32_t tid); /* as sc3_moeo_run */
 /* For tests that run the threads one after another: */
 int sc3_moef_step(struct sc3_moef *o, dma_ring *r, uint32_t tid, uint32_t step); /* as sc3_moeo_step */

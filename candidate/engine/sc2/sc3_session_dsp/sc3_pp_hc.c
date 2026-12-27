@@ -11,6 +11,7 @@ static inline uint32_t le(uint32_t a, uint32_t b) { return a < b ? a : b; }
 #include "sc3_pp_hvx.h"
 #include "sc3_pp_hmx.h"
 #define SYNC() asm volatile("syncht" ::: "memory")
+#define STEP_PAD() __asm__ __volatile__(".rept 8\n{ nop }\n.endr") /* see step */
 #define RELEASE(p) asm volatile("release(%0):at" :: "r"(p) : "memory") /* the compiler makes a plain store of memory_order_release */
 #include "sc3_pp_gate.h"
 #ifdef SC3_PP_INT
@@ -74,7 +75,7 @@ INL HVX_Vector two_halves(float a, float b) { const __fp16 h[2] = { (__fp16)a, (
 /* r0 and r1 += w0 y0 and w1 y1 (one stream; y NULL: nothing to add; line i of y is i ys + (i & hop) further); their sums of squares. The weights are taken as halves. */
 /* A function of its own: inlined into pair_step the compiler overlaps the rounds of its loop further, and that form failed on the DSP in 4 of 10 passes over 87,095 tokens (wrong registers right
  * behind the loop: crashes, invalid values, once other results), wherever it lay and at a lower clock, too. The cause is not known; this form is the one the whole-number mix always had */
-static __attribute__((noinline)) void add_squares(HVX_Vector *restrict r0, HVX_Vector *restrict r1, const HVX_Vector *y0, const HVX_Vector *y1, uint32_t ys, uint32_t hop, float w0, float w1, float ss[2]) {
+static __attribute__((noinline)) SC3_LOOP_PLACE void add_squares(HVX_Vector *restrict r0, HVX_Vector *restrict r1, const HVX_Vector *y0, const HVX_Vector *y1, uint32_t ys, uint32_t hop, float w0, float w1, float ss[2]) {
     HVX_Vector a = Q6_V_vzero(), b = a;
     if (y0) { const HVX_Vector w = two_halves(w0, w1); /* the hardware multiplies once a packet, and that limits this loop: so no second product for what rounding the weight left, at most 0.025 % */
         for (uint32_t i = 0; i < 32u; i++) { const HVX_VectorPair y = Q6_W_vshuff_VVR(y1[i * ys + (i & hop)], y0[i * ys + (i & hop)], -2), p = HMUL(Q6_V_lo_W(y), w), q = HMUL(Q6_V_hi_W(y), w); const uint32_t j = 2u * i;
@@ -149,6 +150,12 @@ static int few_ok(const struct sc3_pph *o); static int few_k0(const struct sc3_p
 static inline uint32_t last(const struct sc3_pph *o) { return FEW(o) ? 1u : INTS(o) ? 2u : o->x ? 4u * rounds(o) : 1u; }
 static inline uint32_t get(atomic_uint *a) { return atomic_load_explicit(a, memory_order_acquire); }
 static inline uint32_t take(struct sc3_pph *o) { return atomic_fetch_add_explicit(&o->next, 1u, memory_order_relaxed); }
+#ifdef SC3_PP_SMALL
+#include "sc3_pp_small.h"
+#define SKIP(o) (FEW(o) && FEW_ASKED(SC3_FEW_QUICK)) /* the way for a few tokens does not know these counters, 8 KB */
+#else
+#define SKIP(o) 0
+#endif
 int sc3_pph_reset(struct sc3_pph *o) {
     if (!o->M || o->M > 8192u || (!o->x && !o->y) || (((uintptr_t)o->res | (uintptr_t)o->inj | (uintptr_t)o->y | (uintptr_t)o->x | (uintptr_t)o->vtcm) & 127u)) return -77;
     if (o->x && (o->vtcm_size < SC3_PPH_VTCM || (((uintptr_t)o->down | (uintptr_t)o->up | (uintptr_t)o->gamma) & 127u) || !layout_ok(o))) return -77;
@@ -158,11 +165,14 @@ int sc3_pph_reset(struct sc3_pph *o) {
     for (uint32_t i = 0; i < 32u; i++) atomic_store(&o->out[i], 0u);
 #ifdef SC3_PP_SMALL
     o->few = o->ints && o->keep && o->M <= SC3_PP_SMALL_M && few_ok(o) && FEW_ON(SC3_FEW_MIX2); if (o->few) o->k0 = few_k0(o);
-    atomic_store(&o->jobs, 0u); atomic_store(&o->there, 0u); atomic_store(&o->cols, 0u); atomic_store(&o->filled, 0u); atomic_store(&o->fmid, 0u); for (uint32_t i = 0; i < 64u; i++) atomic_store(&o->strips[i], 0u); memset(o->ft, 0, sizeof o->ft);
+    if (!o->few || o->carried > SC3_PPH_CARRY_U) o->carried = 0u; if (!o->carried) o->late = 0u; for (uint32_t i = 0; i < SC3_PPH_HVX; i++) atomic_store(&o->land[i].v, 0u); atomic_store(&o->nturn, 0u); atomic_store(&o->turned, 0u); atomic_store(&o->jobs, 0u); atomic_store(&o->there, 0u); atomic_store(&o->cols, 0u); atomic_store(&o->filled, 0u); atomic_store(&o->fmid, 0u); for (uint32_t i = 0; i < 64u; i++) atomic_store(&o->strips[i], 0u); memset(o->ft, 0, sizeof o->ft);
 #endif
 #endif
     atomic_store(&o->err, 0); atomic_store(&o->phase, 0u); atomic_store(&o->here, 0u); atomic_store(&o->next, 0u); atomic_store(&o->hmx, 0u);
-    for (uint32_t i = 0; i < SC3_PPH_ROUND / 32u; i++) atomic_store(&o->full[i].v, 0u);
+    if (!SKIP(o)) for (uint32_t i = 0; i < SC3_PPH_ROUND / 32u; i++) atomic_store(&o->full[i].v, 0u);
+#ifdef SC3_PP_SMALL
+    if (FEW(o)) atomic_store(&o->next, o->carried); /* the first unit to load */
+#endif
     memset(o->th, 0, sizeof o->th); return 0;
 }
 void sc3_pph_fail(struct sc3_pph *o, int rc) { int z = 0; atomic_compare_exchange_strong(&o->err, &z, rc); }
@@ -232,7 +242,8 @@ static int one_step(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t np) {
 #include "sc3_pp_hc_few.inc"
 #endif
 /* one step of the thread's phase: 2 when it has nothing left there */
-static int step(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t phase) {
+__attribute__((aligned(4096))) /* a fixed place: its long loops stay inside a page, none ends on a 128-byte line (sim-test/loops.py) */
+static int step(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t phase) { STEP_PAD(); /* 32 bytes on, so that no loop ends on a line */
     if (!o->x) { if (tid == SC3_PPH_HVX) return 2; const uint32_t q = take(o); if (2u * q >= o->M) return 2; return add_pair(o, 2u * q, o->M); }
 #ifdef SC3_PP_INT
 #ifdef SC3_PP_SMALL

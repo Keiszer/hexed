@@ -15,19 +15,22 @@ need() { local v; for v in "$@"; do [[ -n ${!v:-} ]] || { echo "dist: $v is not 
 need CDSPRPC_DIR LLAMA_BUILD LLAMA_SRC LLAMA_STATIC FASTRPC_LICENSE; RPC=$CDSPRPC_DIR; G=$LLAMA_BUILD/lib
 LICENSE_FILE=${LICENSE_FILE:-LICENSE}; [[ -f $LICENSE_FILE ]] || { echo "dist: no LICENSE in the source (LICENSE_FILE names another)"; exit 2; }
 bash cli/hexed/build.sh "$WORK/hexed" & a=$!; HEXED=1 RUN_LIBS='$ORIGIN/lib' bash cli/quasar/build-quasar.sh "$WORK/engine" "$B" & b=$!; wait $a; wait $b
+# the program and its library agree on the work areas, and those differ between NPUs: every further build gets a program of its own, in vNN/. hexed-engine goes over to it (cli/dsp_chip.h)
+EN=(); for ((i = 1; i < ${#BUILDS[@]}; i++)); do v=${SO[i]##*-}; v=${v%.so}; HEXED=1 RUN_LIBS='$ORIGIN/../lib' bash cli/quasar/build-quasar.sh "$WORK/engine-$v" "${BUILDS[i]}"; EN+=("$v"); done
 bash cli/hexed/build-brew.sh "$WORK/hexed" "$LLAMA_SRC" "$LLAMA_STATIC"
 N=$(mktemp -d "$(dirname "$O")/.hexed-dist.XXXXXX"); trap 'rm -rf -- "${N:?}"' EXIT; mkdir "$N"/{lib,docs,licences,extras}; install -m 755 cli/hexed/extras/npu-power.sh "$N/extras/"; mkdir -m 700 "$N/configs" # hexed keeps its settings there
-install -m 755 "$WORK/hexed"/hexed{,-summon,-brew} "$WORK/engine/hexed-engine" "$N/"; strip --strip-debug "$N"/hexed{,-summon,-brew,-engine}; install -m 644 "${SO[@]}" "$N/"
+install -m 755 "$WORK/hexed"/hexed{,-summon,-brew} "$WORK/engine/hexed-engine" "$N/"; strip --strip-debug "$N"/hexed{,-summon,-brew,-engine}; install -m 644 "${SO[0]}" "$N/"
+XP=(); for ((i = 1; i < ${#BUILDS[@]}; i++)); do v=${EN[i-1]}; mkdir "$N/$v"; install -m 755 "$WORK/engine-$v/hexed-engine" "$N/$v/"; strip --strip-debug "$N/$v/hexed-engine"; install -m 644 "${SO[i]}" "$N/$v/"; XP+=("$N/$v/hexed-engine"); done
 for f in "$RPC/libcdsprpc.so.1" "$G/libggml-cpu.so.1" "$G/libggml-base.so.1"; do install -m 644 "$(realpath "$f")" "$N/lib/$(basename "$f")"; strip --strip-debug "$N/lib/$(basename "$f")"; done
 install -m 644 docs/config.md docs/here.md docs/drafting.md "$N/docs/"; install -m 644 cli/hexed/dist-README.md "$N/README.md"; install -m 644 "$LICENSE_FILE" "$N/licences/hexed.txt"
 install -m 644 cli/vendor/LICENSE.llama.cpp "$N/licences/llama.cpp.txt"; install -m 644 "$LLAMA_SRC/licenses/LICENSE-jsonhpp" "$N/licences/json.txt"
 install -m 644 "$FASTRPC_LICENSE" "$N/licences/fastrpc.txt"
-chmod 755 "$N" "$N"/{lib,docs,licences,extras}
+chmod 755 "$N" "$N"/{lib,docs,licences,extras}; for v in ${EN[@]+"${EN[@]}"}; do chmod 755 "$N/$v"; done
 # every library must be found inside the folder or in the system
-bad=$(ldd "$N"/hexed{,-summon,-brew,-engine} | grep -E 'not found|/home/' | grep -v "$N/" || true); [[ -z $bad ]] || { echo "dist: libraries from outside:"; echo "$bad"; exit 1; }
+bad=$(ldd "$N"/hexed{,-summon,-brew,-engine} ${XP[@]+"${XP[@]}"} | grep -E 'not found|/home/' | grep -v "$N/" || true); [[ -z $bad ]] || { echo "dist: libraries from outside:"; echo "$bad"; exit 1; }
 if [[ ${PORTABLE:-} == 1 ]]; then
   own=$(grep -rlaF -e "$HOME" -e "/home/$(id -un)" -- "$N" || true); [[ -z $own ]] || { echo "dist: these files name your home folder; build under another path before you pass them on:"; echo "$own"; [[ ${PRIVATE_PATHS:-} == 1 ]] || exit 1; }
-  for f in "$N"/hexed{,-summon,-brew,-engine} "$N"/lib/*; do
+  for f in "$N"/hexed{,-summon,-brew,-engine} ${XP[@]+"${XP[@]}"} "$N"/lib/*; do
     odd=$(readelf -d "$f" | grep NEEDED | grep -oE '\[.*\]' | tr -d '[]' | grep -vxE 'ld-linux-aarch64\.so\.1|lib(c|m|gcc_s|stdc\+\+|gomp|curl|yaml-0|bsd|cdsprpc|ggml-(cpu|base))\.so\.[0-9]+' | tr '\n' ' ' || true); [[ -z $odd ]] || { echo "dist: ${f##*/} needs $odd: not in the list of packages in docs/setup.md"; exit 1; }
     new=$(objdump -T "$f" | grep -oE 'GLIBC_2\.[0-9]+' | sort -Vu | awk -F. '$2 > 38' | tr '\n' ' '); sve=$(objdump -d --no-show-raw-insn "$f" | grep -cE '\b(z[0-9]+\.[bhsd]|smstart|[su]mmla|usmmla|bfdot|bfmmla)\b' || true)
     [[ -z $new && $sve == 0 ]] || { echo "dist: ${f##*/} is not portable: $sve special instructions, system functions of ${new:-none}"; exit 1; }; done; fi

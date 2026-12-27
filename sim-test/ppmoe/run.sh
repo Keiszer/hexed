@@ -2,6 +2,7 @@
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/hexed-env.sh"; need HEXAGON_SDK_ROOT GGML_SRC HEXED_LLAMA_ROOT
 # ppmoe/run.sh: the batched MoE block on a layer of a local Quasar file against the exact result, in the simulator, which cannot multiply on the matrix unit: that step is software. No DSP.
 # INT=1: with integer products (sc3_pp_moe_int.inc). ROWSI=32: passes of 32 tokens (whole tiles only), so that with 40 tokens the shared expert needs two.
+# REF_DSP=79: the weights as the loader packs them for that NPU with --compact.
 # CASES = "BLOCK:SEED:MIX:TOKENS:ORDER[:FAULT] ..." FAULT: list | slot | where | hidden | gate | turn | oslot | sums | early | share must FAIL (slot and hidden show only at ORDER 4), inf must be refused; tail (old values in rows without a token) changes nothing here, shares.sh catches it.
 H=$(cd "$(dirname "$0")" && pwd); L=$(cd $H/../.. && pwd); W=$L/candidate/engine; P=$W/sc2/sc3_session_dsp; S=${SIMDIR:?}; mkdir -p $S; cd $S; export QEMU_LD_PREFIX=$FEX_MNT; T=$HEXED_LLAMA_ROOT; SDK=$HEXAGON_SDK_ROOT; B=$SDK/tools/HEXAGON_Tools/21.0.04/Tools/bin; Q=$(ls -d $SDK/rtos/qurt/computev81*/include/qurt | head -1); G=$GGML_SRC
 M=${FILE:-$T/models/quasar-swift-iq3s/Swift-Qwen4-35B-A3B-QUASAR-IQ3_S-00001-of-00002.gguf}

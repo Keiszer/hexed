@@ -136,6 +136,7 @@ INL void groups(const uint8_t *b, const uint32_t *r, uint32_t n, uint8_t *room, 
     }
 }
 /* n <= 32 rows for the eight queries */
+__attribute__((aligned(128))) /* its long loops then end in good places anywhere: sim-test/loop-starts.py */
 static void block(struct sc3_fa_part *w, const uint8_t *kb, const uint8_t *vb, const uint32_t *r, uint32_t n, const uint8_t *const *at_k, const uint8_t *const *at_v) {
     HVX_Vector *restrict k = (HVX_Vector *)w->k, *restrict v = (HVX_Vector *)w->v, *s = (HVX_Vector *)w->s, *y = (HVX_Vector *)w->y, *z = (HVX_Vector *)w->z, un[8], sc[8]; const HVX_Vector *at[8], *c = (const HVX_Vector *)w->spread; HVX_Vector *most = (HVX_Vector *)w->most;
     groups(kb, r, n, w->room, at_k, at); scales(at, sc, un, most);

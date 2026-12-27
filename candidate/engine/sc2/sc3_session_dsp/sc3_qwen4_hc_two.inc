@@ -1,3 +1,10 @@
+#ifndef SC3_LOOP_SHIFT /* with SC3_ALIGN128 every function begins on a 128-byte line; 32 bytes of nop then keep the ends of these functions' long loops off such lines (sim-test/loop-starts.py --128) */
+#ifdef SC3_ALIGN128
+#define SC3_LOOP_SHIFT __asm__ __volatile__(".rept 8\n{ nop }\n.endr");
+#else
+#define SC3_LOOP_SHIFT
+#endif
+#endif
 /* The integer hyper-connection loops of sc3_qwen4_hc_opt.c for two tokens at once (SC3_TWO_TOK): each weight is
  * loaded and decoded once and multiplied by both tokens' inputs. Every token keeps its own sums, taken in the same
  * order as alone, so u, ss, part, gated and gate equal two one-token runs bit for bit. j[0] and j[1] are jobs of the
@@ -57,7 +64,7 @@ int sc3_hc_opt_down2_worker(struct sc3_hc_job *const *j, dma_ring *r, uint8_t *v
     return 0;
 }
 
-int sc3_hc_opt_up2_worker(struct sc3_hc_job *const *j, dma_ring *r, uint8_t *vtcm, uint32_t tid) {
+int sc3_hc_opt_up2_worker(struct sc3_hc_job *const *j, dma_ring *r, uint8_t *vtcm, uint32_t tid) { SC3_LOOP_SHIFT
 #ifdef SC3_QWEN4_QUASAR
     const uint32_t up8 = j[0]->up8;
 #else

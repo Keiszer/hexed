@@ -15,6 +15,7 @@
 #include "dspqueue.h"
 #include "sc3session_iface.h"
 #include "sc3_session_layout.h"
+#include "sc3_kv_rows.h"
 static uint8_t *B[64]; static size_t Z[64]; static int mext[64], mdom[64]; static int nb, own_fd = -1; /* own_fd: the last buffer is the caller's, by remote_register_buf */ static struct sc3_rsp R; static struct sc3_header *H; static int bug; static uint32_t npk;
 void rpcmem_init(void) { bug = getenv("MOCK_BUG") ? atoi(getenv("MOCK_BUG")) : 0; }
 void *rpcmem_alloc(int h, uint32_t f, int n) { Z[nb] = (size_t)n; return B[nb++] = aligned_alloc(4096, ((size_t)n + 4095) & ~4095ul); }
@@ -84,7 +85,7 @@ int engine_iface_session_init_ma(remote_handle64 h, uint64 qid, uint32_t nth, ui
     C(H->gdn_tab_off >= vec + 8192 && H->fa_tab_off >= H->gdn_tab_off + 64 && H->qsa_tab_off >= H->fa_tab_off + 80 && H->qsa_tab_off + 64 <= 131072u); C(!((H->gdn_tab_off | H->fa_tab_off | H->qsa_tab_off) & 127));
     C(gl->flags == 0 && gl->reserved == 0 && gl->ssm_a_off >= 131072 && gl->ssm_norm_off + 512u <= z0 && gl->conv1d_off + 131072ull <= z1 && gl->state_off + 2097152ull <= z2 && !((gl->conv1d_off | gl->ring_off | gl->state_off) & 127));
     const float *sa = (void *)(B[0] + gl->ssm_a_off); for (int i = 0; i < 32; i++) C(sa[i] < 0);
-    const uint64_t pl = 2ull * (fl->kv_seq_max / 16) * 4608; C(!((fl->k_cache_off | fl->v_cache_off | fl->rope_tab_off) & 127) && fl->k_cache_off >= gl->state_off + 2097152u && fl->v_cache_off >= fl->k_cache_off + pl);
+    const uint64_t pk = 2u * sc3_kv_plane(SC3_KV_K(fl->kv_type), fl->kv_seq_max), pl = 2u * sc3_kv_plane(SC3_KV_V(fl->kv_type), fl->kv_seq_max); C(!((fl->k_cache_off | fl->v_cache_off | fl->rope_tab_off) & 127) && fl->k_cache_off >= gl->state_off + 2097152u && fl->v_cache_off >= fl->k_cache_off + pk);
     C(ql->state_off >= fl->v_cache_off + pl && ql->sel_off + SC3_QSA_MAX_SEL * 4ull <= z2 && !((ql->state_off | ql->raw_off | ql->pool_off | ql->meta_off | ql->score_off | ql->sel_off) & 127));
     C(ql->raw_off + ql->capacity * 256ull <= ql->pool_off && ql->pool_off + ql->capacity * 64ull <= ql->meta_off && ql->meta_off + ql->capacity * 8ull <= ql->score_off && ql->score_off + ql->capacity <= ql->sel_off);
     C(H->desc[ql->iq_desc].R == 512 && H->desc[ql->ik_desc].R == 128 && H->desc[fl->wo_desc].mode == 736 && H->desc[fl->wo_desc].K == 4096);
@@ -173,8 +174,8 @@ int mock_req(dspqueue_t q, uint32_t f, uint32_t n, struct dspqueue_buffer *b, ui
     if (r->op == SC3_OP_QWEN4_PLE) { qple(r); return 0; }
 #endif
 #if defined(SC3_PP_BATCH) && defined(SC3_QWEN4_PLE)
-    if (r->op == SC3_OP_QWEN4_CHAIN_BATCH) { /* one token after the other. MOCK_BUG 65: one residual is off; 66: odd batches accepted */
-        const uint32_t m = r->mode, cap = r->R; if (cap > SC3_PP_MAX_M || m < 2u || m > cap || (m & 1u && bug != 66) || SC3_PP_RES_OFF(H, cap) + SC3_PP_CHAIN_BYTES(cap) > Z[SARENA]) { R.status = SC3_ST_BAD_ARG; return 0; }
+    if (r->op == SC3_OP_QWEN4_CHAIN_BATCH) { /* one token after the other. MOCK_BUG 65: one residual is off; 66: odd batches refused, as by engines before QUASAR_PREFILL */
+        const uint32_t m = r->mode, cap = r->R; if (cap > SC3_PP_MAX_M || m < 2u || m > cap || (m & 1u && bug == 66) || SC3_PP_RES_OFF(H, cap) + SC3_PP_CHAIN_BYTES(cap) > Z[SARENA]) { R.status = SC3_ST_BAD_ARG; return 0; }
         float *b_ = (float *)(s + SC3_PP_RES_OFF(H, cap)), *e_ = (float *)(s + SC3_PP_ENG_OFF(H, cap)), *r0 = (float *)(s + SC3_HC_RES_OFF(H)); struct sc3_req z = *r; z.op = SC3_OP_QWEN4_CHAIN; z.mode = z.R = 0;
         for (uint32_t t = 0; t < m; t++, z.pos++) { memcpy(r0, b_ + t * 8192u, 32768); memcpy(s + SC3_PLE_IN_OFF(H), e_ + t * 2048u, 8192); mock_req(q, 0, 0, NULL, sizeof z, (const uint8_t *)&z, 0); if (R.status) return 0; if (bug == 65 && t == m - 1u) for (int i = 0; i < 2048; i++) r0[i] *= 1.3f; memcpy(b_ + t * 8192u, r0, 32768); }
         return 0; }

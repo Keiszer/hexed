@@ -41,6 +41,10 @@ static const float *qmat(uint32_t mode, uint32_t R, uint32_t K, const uint8_t *p
 static void qmul(uint32_t desc, uint64_t add, const double *x, double *y) { /* inputs rounded as the engine's kernels round them */
     const struct sc3_desc *d = H->desc + desc; int raw = d->mode == 701 && d->R == 64; /* GDN's beta/alpha is stored as plain rows; a router with 64 experts is not */ for (uint32_t l = 0; raw && l < H->moe_n_layers; l++) raw = ((const struct sc3_moe_layer *)(B[0] + H->moe_tab_off))[l].router_desc != desc; const uint32_t g = raw || d->mode == 701 || d->mode == 702 || d->mode == 703 || d->mode == 700 ? 0 : 32; double xq[4096]; memcpy(xq, x, d->K * 8);
     for (uint32_t i = 0; g && i < d->K; i += g) { double a = 0; for (uint32_t j = 0; j < g; j++) a = fmax(a, fabs(x[i+j])); for (uint32_t j = 0; j < g; j++) xq[i+j] = a < 1e-30 ? 0 : round(x[i+j] / a * 127) * a / 127; }
+    if (!raw && d->mode != 703u && (size_t)d->R * d->K * 4 > (getenv("MOCK_CACHE") ? strtoull(getenv("MOCK_CACHE"), 0, 10) : 3000000000ull)) { /* larger than all that may be kept (the output layer is 2 GB in floats): row by row */
+        #pragma omp parallel for num_threads(4)
+        for (uint32_t r = 0; r < d->R; r++) { float w[4096]; double s = 0; q_unpack_row(d->mode, d->R, d->K, B[d->arena_id] + d->blob_off + add, r, w); for (uint32_t i = 0; i < d->K; i++) s += w[i] * xq[i]; y[r] = s; }
+        return; }
     const float *w = qmat(raw ? 703u : d->mode, d->R, d->K, B[d->arena_id] + d->blob_off + add);
     #pragma omp parallel for num_threads(4)
     for (uint32_t r = 0; r < d->R; r++) { double s = 0; for (uint32_t i = 0; i < d->K; i++) s += w[(size_t)r * d->K + i] * xq[i]; y[r] = s; } }

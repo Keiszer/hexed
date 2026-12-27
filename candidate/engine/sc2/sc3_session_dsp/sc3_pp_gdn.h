@@ -24,6 +24,7 @@
 #define SC3_PPG_NEAR_B 12288u
 #define SC3_PPG_FEW 8u /* with SC3_PP_SMALL: up to so many tokens take the ways for small batches */
 #include "sc3_pp_small.h"
+#define SC3_PPG_TIGHT_B (32u * 0x20000u) /* see sc3_ppg.load */
 #define SC3_PPG_SMALL(M) ((M) <= SC3_PPG_FEW && FEW_ON(SC3_FEW_STATE))
 struct sc3_ppg {
     /* set by the caller; pointers 128-aligned */
@@ -38,6 +39,9 @@ struct sc3_ppg {
     /* To check a draft, whose tokens may be rejected: state stays without these tokens; their updates go to the list next (sc3_gdn_opt.h), and sc3_gdn_lazy_take keeps the accepted
      * ones. past: the list of the batch before, folded into the state here, or NULL. Two lists, because two heads share their keys. next NULL: the state is updated at once. Up to 8 tokens. */
     struct sc3_gdn_lazy *past, *next;
+    /* Or NULL: asks for transfers that belong to the step behind this one, one at a call: 1 asked, 0 nothing left, negative: an error. The vector threads call it after each head's first part, thread 7
+     * after its first products. Those of the vector threads have landed at the end, thread 7's need not have. It may use VTCM from SC3_PPG_TIGHT_B to SC3_PPG_SCL: with next the heads lie closer then */
+    int (*load)(void *arg, dma_ring *r, uint32_t tid); void *arg;
 #endif
     __fp16 *out; uint32_t os;               /* [M][os]: [32][128], normalized and gated */
 #ifdef SC3_PP_PROF
@@ -57,5 +61,6 @@ static inline uint64_t sc3_ppg_now(void) { uint64_t t; asm volatile("%0 = c31:30
 #define SC3_PPG_PART(pf, tid, k, ...) do { __VA_ARGS__; } while (0)
 #endif
 int sc3_ppg_reset(struct sc3_ppg *o, uint32_t vtcm_size); /* 0 or -77 */
+int sc3_ppg_check(const struct sc3_ppg *o, uint32_t vtcm_size); /* only whether the reset would refuse */
 int sc3_ppg_poll(struct sc3_ppg *o, dma_ring *r, uint32_t tid); /* r: the ring of an HVX thread, empty at first and in the end; as sc3_ppx_poll: 0 waiting, 1 advanced, 2 finished, negative: an error */
 #endif

@@ -10,6 +10,9 @@
 #         coarse = rounds its inputs with one scale per 256 numbers although a finer kernel of the same size exists: less accurate, never picked
 #         new = built and simulator-checked, waiting for a recorded DSP time; never picked until then
 #         test = benchmark stand-in | other = not a type in this ggml, needs a rotated input
+# Hexagon v79 (Snapdragon 8 Elite, an AYN Odin 3 with six vector units), 12096x8192, median us of 2 runs of 50 windows, 2026-12-27, all kernels of a format with the same bits
+#     (2026-12-27): IQ2_XXS 747 1023, 746 787, 765 577, 768 581; IQ2_XS 763 1506, 744 835, 766 800; IQ2_S 764 2288, 745 835, 767 1137.
+#     So the loader takes there (sc3_fmt_pack.h, pick79): fast 768, 766, 745; --compact 768, 766, 767. No X2 times of 765 to 768 yet: status new, v81 keeps its pairs.
 # retired or diagnostic modes, never candidates: 600 601 602 603 610 620 623 624 625 626 627 641 642 643 644 645 651 652 653 654 655 668 671 672 681 696 712 713 714 715
 # modes that are not weight kernels: 732 (input preparation) 760 (token benchmark). Same stored layout as another mode, different input: 734 (628) 735 (731) 736 (670)
 format	type	mode	bytes	native	us	status
@@ -46,12 +49,15 @@ IQ2_XXS	16	717	138	66	421	use
 IQ2_XXS	16	722	106	66	357	use
 IQ2_XXS	16	746	102	66	316	use
 IQ2_XXS	16	747	70	66	520	use
+IQ2_XXS	16	765	70	66	-	new
+IQ2_XXS	16	768	66	66	-	new
 IQ2_XS	17	710	160	74	-	approx
 IQ2_XS	17	711	138	74	421	use
 IQ2_XS	17	720	106	74	450	use
 IQ2_XS	17	744	106	74	334	use
 IQ2_XS	17	758	94	74	493	use
 IQ2_XS	17	763	74	74	~754	use
+IQ2_XS	17	766	74	74	-	new
 IQ3_XXS	18	648	138	98	420	use
 IQ3_XXS	18	748	134	98	433	use
 IQ3_XXS	18	749	102	98	617	use
@@ -69,6 +75,7 @@ IQ2_S	22	721	106	82	450	use
 IQ2_S	22	745	106	82	333	use
 IQ2_S	22	757	94	82	489	use
 IQ2_S	22	764	82	82	~1198	use
+IQ2_S	22	767	82	82	-	new
 IQ4_XS	23	621	160	136	516	use
 IQ4_XS	23	640	144	136	460	approx
 IQ4_XS	23	646	138	136	438	use

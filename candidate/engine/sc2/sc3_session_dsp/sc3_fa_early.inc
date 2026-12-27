@@ -55,10 +55,10 @@ _Static_assert(SC3_FAE_OUT_B + SC3_FAE_LOADS * SC3_FAE_LOAD_B <= SC3_FAE_KV_T &&
 _Static_assert(SC3_FAE_OUT_B + SC3_FAK_LOADS * 2u * SC3_FAE_LOAD_B <= SC3_FAE_KV_T && SC3_FAK_LOADS <= SC3_FAE_LOADS && SC3_FAE_LOAD_B == 2u * 8u * 1152u, "slots with new groups");
 static inline int sc3_fak_there(const struct sc3_ctx *c, uint32_t group) { return group * 4u + 4u <= c->fa_mem; } /* in memory, not only in the cache */
 /* n groups from src + 1,152 from[i] to dst + 1,152 to[i], both rising: two in a transfer, which takes as long as one */
-static int sc3_fak_move(struct sc3_fa_early *L, uint8_t *dst, const uint8_t *src, const uint32_t *to, const uint32_t *from, uint32_t n) {
+static int sc3_fak_move(struct sc3_fa_early *L, uint8_t *dst, const uint8_t *src, const uint32_t *to, const uint32_t *from, uint32_t n, uint32_t gb) { /* gb: bytes of a group at src; at dst each has 1,152 */
     for (uint32_t i = 0; i < n;) {
-        const uint32_t two = i + 1u < n && from[i + 1u] - from[i] <= 0xFFFFFFu / 1152u; /* a transfer's rows lie less than 16 MiB apart */
-        if (!gg_push2d(L->f.r, (dma_addr_t)(uintptr_t)(dst + (size_t)to[i] * 1152u), (dma_addr_t)(uintptr_t)(src + (size_t)from[i] * 1152u), 1152u, two ? (from[i + 1u] - from[i]) * 1152u : 1152u,
+        const uint32_t two = i + 1u < n && from[i + 1u] - from[i] <= 0xFFFFFFu / gb; /* a transfer's rows lie less than 16 MiB apart */
+        if (!gg_push2d(L->f.r, (dma_addr_t)(uintptr_t)(dst + (size_t)to[i] * 1152u), (dma_addr_t)(uintptr_t)(src + (size_t)from[i] * gb), gb, two ? (from[i + 1u] - from[i]) * gb : gb,
                        two ? (to[i + 1u] - to[i]) * 1152u : 1152u, 1u + two)) return -41;
         L->f.in++; i += 1u + two;
     }
@@ -94,7 +94,7 @@ static int sc3_fak_copy(const struct sc3_ctx *c, struct sc3_fa_early *L) {
     for (uint32_t s = 8u * R->b0; s < 8u * (R->b0 + R->n) && s < SC3_FAK_GROUPS; s++) if (K->fresh[s] && sc3_fak_there(c, K->group[s])) {
         if (n == SC3_FAK_GROUPS / 4u) return -41;
         to[n] = s; from[n++] = K->group[s]; }
-    for (uint32_t m = 0; m < 2u && rc == 0; m++) rc = sc3_fak_move(L, K->rows + (2u * m + R->kv) * (size_t)SC3_FAK_TABLE, (m ? c->fa_v_cache : c->fa_k_cache) + R->head, to, from, n);
+    for (uint32_t m = 0; m < 2u && rc == 0; m++) rc = sc3_fak_move(L, K->rows + (2u * m + R->kv) * (size_t)SC3_FAK_TABLE, (m ? c->fa_v_cache : c->fa_k_cache) + R->head, to, from, n, SC3_KV_FULL);
     return rc;
 }
 /* after block b of head kv has been summed up: the new groups that are not in memory yet go to their places */
@@ -104,6 +104,15 @@ static void sc3_fak_store(const struct sc3_ctx *c, const struct sc3_fa_keep *K, 
         #pragma unroll
         for (uint32_t i = 0; i < 9u; i++) ((HVX_Vector *)to)[i] = from[i];
         sc3_fak_clean(to, 1152u); }
+}
+/* A block of rows in 5 or 4 bits, only where the tiles are not used (a text's first tokens, a list out of order): 0 brings it closer, 1 makes whole groups of it in the slot; not before this token's
+ * rows are stored. A list consists of groups, the last may be unfinished. */
+static int sc3_fae_whole(const struct sc3_ctx *c, struct sc3_fa_loads *R, uint8_t *slot, uint32_t b, uint32_t s, uint32_t n, uint32_t now) {
+    const uint32_t *r = R->sel ? R->sel + b * 32u : NULL;
+    for (uint32_t m = 0; m < 2u; m++) { const uint32_t t = m ? SC3_KV_V(c->fa_kv) : SC3_KV_K(c->fa_kv), gb = sc3_kv_group(t); const uint8_t *src = (m ? c->fa_v_cache : c->fa_k_cache) + R->kv * (size_t)sc3_kv_plane(t, c->fa_seq_max); uint8_t *d = slot + m * (SC3_FAE_LOAD_B / 2u);
+        for (uint32_t g = 0; g < 8u; g++) { R->at[s][m][g] = NULL; if (4u * g >= n) continue; const uint32_t p = r ? r[4u * g] : b * 32u + 4u * g; if (p % 4u) return -44;
+            const uint8_t *f = src + (size_t)(p / 4u) * gb; if (now) { sc3_kv_full(t, f, d + g * 1152u, 1u); R->at[s][m][g] = d + g * 1152u; } else Q6_l2fetch_AP((void *)(uintptr_t)f, ((uint64_t)gb << 32) | (gb << 16) | 1u); } }
+    return 0;
 }
 /* queues block R->b0 + R->pushed of this thread's rows */
 static int sc3_fae_load(struct sc3_ctx *c, struct sc3_fa_early *L, uint32_t tid) {
@@ -118,9 +127,10 @@ static int sc3_fae_load(struct sc3_ctx *c, struct sc3_fa_early *L, uint32_t tid)
                 if (F[g] && !in) Q6_l2fetch_AP((void *)(uintptr_t)((m ? c->fa_v_cache : c->fa_k_cache) + R->head + (size_t)G[g] * 1152u), (1152ull << 32) | (1152u << 16) | 1u); }
             if (in) from[k++] = G[g]; }
         if (old) { if (!gg_push2d(L->f.r, (dma_addr_t)(uintptr_t)slot, (dma_addr_t)(uintptr_t)(K->rows + R->kv * (size_t)SC3_FAK_TABLE + (size_t)b * 9216u), 9216u, 2u * SC3_FAK_TABLE, SC3_FAE_LOAD_B / 2u, 2u)) return -41; L->f.in++; }
-        for (uint32_t m = 0; m < 2u && rc == 0; m++) rc = sc3_fak_move(L, slot + SC3_FAE_LOAD_B + m * (SC3_FAE_LOAD_B / 2u), (m ? c->fa_v_cache : c->fa_k_cache) + R->head, to, from, k);
+        for (uint32_t m = 0; m < 2u && rc == 0; m++) rc = sc3_fak_move(L, slot + SC3_FAE_LOAD_B + m * (SC3_FAE_LOAD_B / 2u), (m ? c->fa_v_cache : c->fa_k_cache) + R->head, to, from, k, SC3_KV_FULL);
         R->seq[s] = L->f.in; R->pushed++; return rc;
     }
+    if (c->fa_kv) { R->seq[s] = L->f.in; R->pushed++; return sc3_fae_whole(c, R, slot, b, s, n, 0u); }
     for (uint32_t g = 0; g < 8u; g++) { /* groups of four neighbours that are in memory, joined to runs */
         const uint32_t p = r ? r[4u * g < n ? 4u * g : n - 1u] : b * 32u + 4u * g; const int ok = 4u * g + 3u < n && p % 4u == 0u && (!r || r[4u * g + 3u] - p == 3u) && p + 4u <= c->fa_mem;
         from[g] = ok ? p : 0xFFFFFFFFu;
@@ -189,7 +199,13 @@ static struct sc3_fa_tiles *sc3_fat_plan(struct sc3_ctx *c, uint32_t li, uint32_
     return K;
 }
 #define SC3_FAT_SCORE(vt, h, b) ((vt) + SC3_FAT_S + ((h) * 65u + (b)) * 2048u) /* b = 64: the unfinished group */
-static inline const uint8_t *sc3_fat_rows(const struct sc3_ctx *c, uint32_t tab, uint32_t group) { return (tab >= 2u ? c->fa_v_cache : c->fa_k_cache) + (tab & 1u) * (size_t)(c->fa_seq_max / 16u) * 4608u + (size_t)group * 1152u; }
+static inline uint32_t sc3_fat_kind(const struct sc3_ctx *c, uint32_t tab) { return tab >= 2u ? SC3_KV_V(c->fa_kv) : SC3_KV_K(c->fa_kv); }
+static inline const uint8_t *sc3_fat_rows(const struct sc3_ctx *c, uint32_t tab, uint32_t group) { const uint32_t t = sc3_fat_kind(c, tab); return (tab >= 2u ? c->fa_v_cache : c->fa_k_cache) + (tab & 1u) * (size_t)sc3_kv_plane(t, c->fa_seq_max) + (size_t)group * sc3_kv_group(t); }
+/* rows 0 to n - 1 of a group from the cache, or from raw, where it may be changed, as sc3_fat_arrange takes them */
+static __attribute__((noinline)) void sc3_fat_take(const struct sc3_ctx *c, uint32_t tab, uint32_t group, uint8_t *raw, uint32_t n, uint32_t g, uint8_t *at) {
+    const uint32_t t = sc3_fat_kind(c, tab); const uint8_t *p = raw ? raw : sc3_fat_rows(c, tab, group); if (t == SC3_KV_Q8) { sc3_fat_arrange(p, n, g, at); return; }
+    uint8_t own[SC3_KV_FULL] __attribute__((aligned(128))), *const w = raw ? raw : own; sc3_kv_full(t, p, w, 1u); sc3_fat_arrange(w, n, g, at);
+}
 /* room for n more transfers in this thread's queue */
 static int sc3_fat_room(struct sc3_fa_early *L, uint32_t n) { const dma_ring *r = L->f.r; int rc = 0; while (rc == 0 && ((r->push_idx - r->pop_idx) & r->idx_mask) + n >= r->idx_mask) rc = sc3_qk_fifo_to(&L->f, L->f.out + 1u); return rc; }
 /* queues this thread's block of its next round: 1, or 0 if that must wait for HMX or for a place for cache rows */
@@ -203,8 +219,9 @@ static int sc3_fat_load(struct sc3_ctx *c, uint32_t tid) {
     if (old) { if (!gg_push(L->f.r, (dma_addr_t)(uintptr_t)SC3_FAT_AT(c->vtcm_base, tid, i), (dma_addr_t)(uintptr_t)(K->tab + tab * (size_t)SC3_FAT_TAB + (size_t)b * SC3_FAT_BLOCK), SC3_FAT_BLOCK)) return -41; L->f.in++; }
     uint8_t *raw = c->vtcm_base + SC3_FAT_RAW + tid * SC3_FAT_RAW_T; uint32_t to[8], cut = 0;
     for (uint32_t k = 0; k < n; k++) { to[k] = (T->raw_in + k) % SC3_FAT_RAWS; if (k && to[k] == 0u) cut = k; }
-    if ((rc = sc3_fak_move(L, raw, sc3_fat_rows(c, tab, 0u), to, from, cut ? cut : n)) != 0 || (cut && (rc = sc3_fak_move(L, raw, sc3_fat_rows(c, tab, 0u), to + cut, from + cut, n - cut)) != 0)) return rc;
-    for (uint32_t g = 0; g < n8; g++) if (K->fresh[8u * b + g] && !sc3_fak_there(c, K->group[8u * b + g])) Q6_l2fetch_AP((void *)(uintptr_t)sc3_fat_rows(c, tab, K->group[8u * b + g]), (1152ull << 32) | (1152u << 16) | 1u);
+    const uint32_t gb = sc3_kv_group(sc3_fat_kind(c, tab));
+    if ((rc = sc3_fak_move(L, raw, sc3_fat_rows(c, tab, 0u), to, from, cut ? cut : n, gb)) != 0 || (cut && (rc = sc3_fak_move(L, raw, sc3_fat_rows(c, tab, 0u), to + cut, from + cut, n - cut, gb)) != 0)) return rc;
+    for (uint32_t g = 0; g < n8; g++) if (K->fresh[8u * b + g] && !sc3_fak_there(c, K->group[8u * b + g])) Q6_l2fetch_AP((void *)(uintptr_t)sc3_fat_rows(c, tab, K->group[8u * b + g]), ((uint64_t)gb << 32) | (gb << 16) | 1u);
     T->first[s] = T->raw_in; T->raw_in += n; T->seq[s] = L->f.in; T->pushed++; return 1;
 }
 /* waits for the block of round T->done and completes it */
@@ -215,7 +232,7 @@ static int sc3_fat_fill(struct sc3_ctx *c, uint32_t tid) {
     if (8u * b < K->m) {
         uint32_t run = 0; if ((rc = sc3_fat_room(L, 8u)) != 0) return rc;
         for (uint32_t g = 0; g <= 8u; g++) { const uint32_t p = 8u * b + g, fresh = g < 8u && p < K->m && K->fresh[p];
-            if (fresh) { sc3_fat_arrange(sc3_fak_there(c, K->group[p]) ? raw + k++ % SC3_FAT_RAWS * 1152u : sc3_fat_rows(c, tab, K->group[p]), 4u, g, at); run++; }
+            if (fresh) { sc3_fat_take(c, tab, K->group[p], sc3_fak_there(c, K->group[p]) ? raw + k++ % SC3_FAT_RAWS * 1152u : NULL, 4u, g, at); run++; }
             else { if (g < 8u && p >= K->m) sc3_fat_arrange(NULL, 0u, g, at); /* zeros where no group is: a weight of 0 times an old infinity is not 0 */
                 if (run) { const size_t of = (g - run) * 256u; /* neighbours in one transfer */
                     if (!gg_push2d(L->f.r, (dma_addr_t)(uintptr_t)(K->tab + tab * (size_t)SC3_FAT_TAB + (size_t)b * SC3_FAT_BLOCK + of), (dma_addr_t)(uintptr_t)(at + of), run * 256u, 2048u, 2048u, 8u)) return -41;
@@ -255,7 +272,7 @@ static int sc3_fat_begin(struct sc3_ctx *c, uint32_t tid) {
     const struct sc3_fa_tiles *K = c->fat; uint8_t *vt = c->vtcm_base;
     if (tid == 7u) { if (HAP_compute_res_hmx_lock(c->vtcm_rctx) != 0) return -42; c->fat_run.held = 1u; sc3_fat_scl(vt + SC3_FAT_SCL, 0u); }
     for (uint32_t h = 0; h < 2u; h++) { HVX_Vector *a = (HVX_Vector *)(vt + SC3_FAT_TOP) + 8u * h + tid; a[0] = Q6_V_vsplat_R(SC3_FAT_NONE); a[16] = Q6_V_vzero(); }
-    if (tid < 4u && K->open) { uint8_t *at = vt + SC3_FAT_REST + tid * SC3_FAT_BLOCK; sc3_fat_arrange(sc3_fat_rows(c, tid, K->last), K->open, 0u, at); for (uint32_t g = 1; g < 8u; g++) sc3_fat_arrange(NULL, 0u, g, at); }
+    if (tid < 4u && K->open) { uint8_t *at = vt + SC3_FAT_REST + tid * SC3_FAT_BLOCK; sc3_fat_take(c, tid, K->last, NULL, K->open, 0u, at); for (uint32_t g = 1; g < 8u; g++) sc3_fat_arrange(NULL, 0u, g, at); }
     return sc3_fat_query(c->fa_q_normed + tid / 4u * 2048u, c->fa_scale, tid % 4u, vt + SC3_FAT_Q + tid / 4u * SC3_FAT_BLOCK) ? 0 : -55;
 }
 /* 2 something done, 0 waiting for others, 1 all done, or an error */
@@ -360,10 +377,10 @@ static int sc3_fa_early_part(struct sc3_ctx *c, uint32_t part, dma_ring *r, uint
 #endif
         if ((rc = sc3_qk_run_push(&q[3], &L->f)) != 0) return rc;
         sc3_fa_qk_norm_rope_worker(c->fa_qgate, c->fa_k_in, c->fa_q_norm, c->fa_k_norm, c->fa_cos, c->fa_sin, c->fa_eps, c->fa_q_out, c->fa_k_out, tid, c->nth);
-        if (tid < 2u) sc3_fa_opt_append(c->fa_k_out, c->fa_v_in, c->fa_k_dst, c->fa_v_dst, c->fa_pos, c->fa_seq_max, tid);
+        if (tid < 2u) sc3_fa_kv_append(c->fa_k_out, c->fa_v_in, c->fa_k_dst, c->fa_v_dst, c->fa_pos, c->fa_seq_max, tid, c->fa_kv);
 #if defined(SC3_QWEN4_FA_ROWS) && defined(SC3_QWEN4_AHEAD)
         if (tid < 2u && c->fa_pos % 32u == 31u) for (uint32_t m = 0; m < 2u; m++) /* 32 whole rows: to memory with them */
-            qurt_mem_cache_clean((qurt_addr_t)(uintptr_t)((m ? c->fa_v_dst : c->fa_k_dst) + (size_t)tid * (c->fa_seq_max / 16u) * 4608u + (size_t)(c->fa_pos - 31u) * 288u), 9216u, QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
+            { const uint32_t t = m ? SC3_KV_V(c->fa_kv) : SC3_KV_K(c->fa_kv), gb = sc3_kv_group(t); qurt_mem_cache_clean((qurt_addr_t)(uintptr_t)((m ? c->fa_v_dst : c->fa_k_dst) + tid * (size_t)sc3_kv_plane(t, c->fa_seq_max) + (size_t)(c->fa_pos / 32u) * 8u * gb), 8u * gb, QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE); }
 #endif
         return 0;
     }
@@ -378,6 +395,7 @@ static int sc3_fa_early_part(struct sc3_ctx *c, uint32_t part, dma_ring *r, uint
         if ((rc = sc3_fa_rows_begin(c->fa_q_normed, c->fa_scale, w, R->kv)) != 0) return rc;
         for (; R->done < R->n; R->done++) { const uint32_t s = R->done % R->slots, b = R->b0 + R->done, n = c->fa_n_vis - b * 32u < 32u ? c->fa_n_vis - b * 32u : 32u;
             if ((rc = sc3_qk_fifo_to(&L->f, R->seq[s])) != 0) return rc;
+            if (c->fa_kv && (rc = sc3_fae_whole(c, R, vt + SC3_FAE_LOAD + tid * SC3_FAE_KV_T + s * SC3_FAE_LOAD_B, b, s, n, 1u)) != 0) return rc;
             sc3_fa_rows_block(w, c->fa_k_cache + R->head, c->fa_v_cache + R->head, R->sel ? R->sel + b * 32u : NULL, b * 32u, n, R->at[s][0], R->at[s][1]);
             if (c->fa_kept && b < SC3_FAK_GROUPS / 8u) sc3_fak_store(c, c->fa_kept, R->kv, R->head, b);
             if (R->pushed < R->n && (rc = sc3_fae_load(c, L, tid)) != 0) return rc; /* into the slot just read */

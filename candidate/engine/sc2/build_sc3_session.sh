@@ -65,6 +65,9 @@ if [ -n "$sc3_model" ]; then
   for sc3_x in $sc3_on; do eval ": \"\${SC3_$sc3_x:=1}\"; export SC3_$sc3_x"; done
   # The fastest tested options, in the order in which they need each other: one that is switched off leaves out what needs it.
   sc3_fast=0; if [ "$sc3_model" = quasar ]; then sc3_fast=${SC3_QUASAR_FAST:-1}; fi
+  # Drafting with fast checks, the lean and shared work area and the newer kernels, as they passed 30,000 generated tokens on an X2 (2026-12-26); both ways of the kernels stay in the library (QK_SWITCH), as tested. Below v81
+  # there is no drafting and the work area is shared anyway.
+  if [ "$sc3_fast" = "1" ] && [ "$SC3_DSP" = v81 ]; then for sc3_x in PP_SMALL DFLASH2 S_LEAN DF2_OWN QK_SCALAR QK_ACT_FAST PP_BYTES_FAST CALM_WAITS QK_SWITCH; do eval ": \"\${SC3_$sc3_x:=1}\"; export SC3_$sc3_x"; done; fi
   echo "build_sc3_session: default switches for $sc3_model$([ "$sc3_fast" != "1" ] || echo ", with the fastest tested options")"
 fi
 # --- end of default switches
@@ -746,6 +749,11 @@ if [ "${SC3_QK_PROF:-0}" = "1" ]; then
   EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QK_PROF=1"
   EXTRA_CC_FLAGS="$EXTRA_CC_FLAGS -DSC3_QK_PROF=1"
 fi
+# every function on a 128-byte line: whether a hardware loop ends in a bad place then no longer changes with every edit elsewhere (sim-test/loops.py)
+SC3_ALIGN128="${SC3_ALIGN128:-1}"
+if [ "$SC3_ALIGN128" = 1 ]; then
+  EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_ALIGN128=1"
+fi
 if [ "${SC3_UNIVERSAL:-0}" = "1" ]; then
   EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_UNIVERSAL=1"
   EXTRA_CC_FLAGS="$EXTRA_CC_FLAGS -DSC3_UNIVERSAL=1"
@@ -913,7 +921,7 @@ if [ "${SC3_QWEN4_GDN_OPT:-0}" = "1" ]; then
   EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QWEN4_GDN_OPT=1"
   if [ "${SC3_QWEN4_GDN_OPT2:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QWEN4_GDN_OPT2=1"; fi
   if [ "${SC3_QWEN4_GDN_EARLY:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QWEN4_GDN_EARLY=1"; fi
-  for f in SC3_QWEN4_GDN_LATE_Z SC3_QWEN4_FA_EARLY SC3_QWEN4_FA_ROWS SC3_QWEN4_GDN_LAZY SC3_QWEN4_MOE_STREAM SC3_QWEN4_AHEAD SC3_QWEN4_FA_TILES SC3_PP_SMALL SC3_DFLASH2; do if [ "${!f:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -D$f=1"; fi; done
+  for f in SC3_QWEN4_GDN_LATE_Z SC3_QWEN4_FA_EARLY SC3_QWEN4_FA_ROWS SC3_QWEN4_GDN_LAZY SC3_QWEN4_MOE_STREAM SC3_QWEN4_AHEAD SC3_QWEN4_FA_TILES SC3_PP_SMALL SC3_DFLASH2 SC3_S_LEAN SC3_DF2_OWN SC3_QK_SCALAR SC3_PP_BYTES_FAST SC3_CALM_WAITS SC3_QK_ACT_FAST SC3_QK_SWITCH; do if [ "${!f:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -D$f=1"; fi; done
 fi
 if [ "${SC3_QWEN4_MOE_POOL:-0}" = "1" ]; then
   EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QWEN4_MOE_POOL=1"
@@ -1029,6 +1037,15 @@ cmake -S "$DSP_SRC" -B "$BUILD_DIR/dsp" ${LAUNCH[@]+"${LAUNCH[@]}"} \
   $EXTRA_CMAKE_FLAGS \
   -DCMAKE_SHARED_LINKER_FLAGS="$LDFLAGS"
 cmake --build "$BUILD_DIR/dsp" -j "$(nproc)"
+# No library leaves here with a long hardware loop in a place where the DSP does not always end it correctly (docs/development.md). SC3_LOOP_CHECK=0: only for experiments that never run
+if [ "${SC3_LOOP_CHECK:-1}" = 1 ]; then
+  LOOPS_PY="$(cd "$PWD/../../.." && pwd)/sim-test/loops.py"; OBJDUMP=$(ls -d "$HEXAGON_SDK_ROOT"/tools/HEXAGON_Tools/*/Tools/bin/hexagon-llvm-objdump 2>/dev/null | tail -n 1)
+  [ -f "$LOOPS_PY" ] && [ -n "$OBJDUMP" ] || { echo "build_sc3_session: REFUSING: the check of the hardware loops needs sim-test/loops.py and hexagon-llvm-objdump" >&2; exit 3; }
+  X86=; [ -x /usr/bin/FEX ] && X86=/usr/bin/FEX; STRICT=; [ "$SC3_ALIGN128" = 1 ] && STRICT=--strict
+  $X86 "$OBJDUMP" -d --no-show-raw-insn "$BUILD_DIR/dsp/libsc3session-$SC3_DSP.so" > "$BUILD_DIR/loops.dis" < /dev/null
+  python3 -I "$LOOPS_PY" "$BUILD_DIR/loops.dis" $STRICT --some > "$BUILD_DIR/loops.txt" || { cat "$BUILD_DIR/loops.txt" >&2; echo "build_sc3_session: REFUSING this library: a hardware loop in a dangerous place (sim-test/loop-starts.py shows good ones)" >&2; exit 3; }
+  tail -n 1 "$BUILD_DIR/loops.txt"; rm -f -- "$BUILD_DIR/loops.dis"
+fi
 if [ -e "$BUILD_DIR/libsc3session-$SC3_DSP.so" ]; then
   echo "build_sc3_session: REFUSING overwrite: $BUILD_DIR/libsc3session-$SC3_DSP.so" >&2
   exit 2

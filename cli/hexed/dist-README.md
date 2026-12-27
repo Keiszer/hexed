@@ -1,12 +1,12 @@
 # hexed
 
-Runs language models on the NPU of a Snapdragon X2 laptop with Linux. The version for the Snapdragon 8 Elite, if `libsc3session-v79.so` lies in this folder, has not run on such a device yet; `./hexed-engine --npu` says whether the NPU here answers and fits.
+Runs language models on the NPU of a Snapdragon X2 laptop with Linux. The folder `v79`, if there is one, holds the engine for the Snapdragon 8 Elite and is used there by itself; `./hexed-engine --npu` says whether the NPU here answers and fits.
 
 ```
 ./hexed here         in the folder of a project: the model and Pi, a coding assistant, in a sandbox
 ./hexed everywhere   a server for other machines, protected by a key
 ./hexed summon       fetches a model from Hugging Face
-./hexed brew         makes a smaller GGUF from a GGUF
+./hexed brew         makes a smaller GGUF from a GGUF, or the files of a drafter (docs/drafting.md)
 ```
 
 The first start only puts `hexed` on your PATH and writes `configs/config.json` in this folder. Set `"model"` there, or give one with `-m FILE`.

@@ -14,6 +14,9 @@
 IN(w_q, "att-q.bin") IN(w_k, "att-k.bin") IN(w_v, "att-v.bin") IN(w_o, "att-o.bin")
 unsigned long long qurt_timer_timetick_to_us(unsigned long long t) { return 0; } unsigned long long qurt_timer_get_ticks(void) { return 0; } int qurt_hvx_lock(qurt_hvx_mode_t m) { return 0; } int qurt_hvx_unlock(void) { return 0; }
 #define MAXM 8
+#ifndef KIND /* SC3_KV_TYPES: the cache in 5 or 4 bits */
+#define KIND 0u
+#endif
 static uint8_t vt[0x800000 + 128] A, work[SC3_PPA_WORK(MAXM) + 128] A, near_[7 * SC3_PPA_NEAR_B] A, kc[2 * SEQ * 288] A, vc[2 * SEQ * 288] A, kc0[sizeof kc], vc0[sizeof vc], kc1[sizeof kc], vc1[sizeof vc]; static __fp16 x[MAXM * 2048] A, y[MAXM * 2048 + 64] A, y1[MAXM * 2048] A; static float qn[256] A, kn[256] A, rope[MAXM * 64] A; static struct sc3_ppa o; static unsigned long long soft; static uint32_t now;
 /* transfers; dirty: what this step wrote through the cache and nobody wrote back */
 static struct { uint8_t *d; const uint8_t *s; size_t n, ss, ds, c; } fq[8][256]; static dma_ring rg[8]; static int looks[8], early; static int64_t xback, gback; static unsigned tail_[8], head_[8];
@@ -43,9 +46,11 @@ static int go(uint32_t order) { uint32_t done = 0, idle = 0, t = order == 1 ? 7 
 int main(void) {
     SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; int fails = 0; for (uint32_t i = 0; i < MAXM * 2048; i++) x[i] = (__fp16)(((int)(rnd() % 2001) - 1000) * 1e-3f * (i % 97 ? 1.0f : 6.0f)); for (int i = 0; i < 256; i++) { qn[i] = 0.9f + i * 1e-3f; kn[i] = 1.1f - i * 1e-3f; } for (int i = 0; i < MAXM * 64; i++) rope[i] = i % 64 < 32 ? 0.8f : 0.6f;
     for (int i = 0; i < 2 * SEQ; i++) { for (int j = 0; j < 256; j++) { kc0[i * 288 + j] = (uint8_t)(int8_t)((int)(rnd() % 255) - 127); vc0[i * 288 + j] = (uint8_t)(int8_t)((int)(rnd() % 255) - 127); } for (int j = 0; j < 8; j++) ((float *)(kc0 + i * 288 + 256))[j] = 1e-3f, ((float *)(vc0 + i * 288 + 256))[j] = 2e-3f; }
+    for (int m = 0; KIND && m < 2; m++) { const uint32_t t = m ? SC3_KV_V(KIND) : SC3_KV_K(KIND); uint8_t *c = m ? vc0 : kc0; static uint8_t was[sizeof kc0]; static float r[256] A; if (!t) continue; memcpy(was, c, sizeof was); memset(c, 0x7E, sizeof kc0);
+        for (int h = 0; h < 2; h++) for (int p = 0; p < POS; p++) { const uint8_t *q = was + (h * SEQ + p) * 288; for (int j = 0; j < 256; j++) r[j] = (int8_t)q[j] * ((const float *)(const void *)(q + 256))[j / 32]; sc3_kv_store(t, r, c + h * sc3_kv_plane(t, SEQ), (uint32_t)p); } }
     static const uint32_t ms[] = { TOKENS };
     for (uint32_t c = 0; c < sizeof ms / sizeof ms[0]; c++) for (int k = -1; k < 3; k++) { const uint32_t M = now = ms[c], order = k < 0 ? 0u : (uint32_t)k + 1u + (k == 2) * M; memset(&o, 0, sizeof o); memset(vt, 0x7E, sizeof vt); memset(work, 0x7E, sizeof work); memset(y, 0x7E, sizeof y); memcpy(kc, kc0, sizeof kc); memcpy(vc, vc0, sizeof vc); memset(head_, 0, sizeof head_); memset(tail_, 0, sizeof tail_); xback = gback = 0; early = 0;
-        o.vtcm = vt; o.vtcm_size = 0x800000; o.M = M; o.pos = POS; o.seq_max = SEQ; o.x = x; o.y = y; o.eps = 1e-6f; o.scale = 0.0625f; o.k_cache = kc; o.v_cache = vc; o.near = near_; o.work = work; o.q_norm = qn; o.k_norm = kn; o.rope = rope; o.w[0] = (uint64_t)(uintptr_t)w_q; o.w[1] = (uint64_t)(uintptr_t)w_k; o.w[2] = (uint64_t)(uintptr_t)w_v; o.w[3] = (uint64_t)(uintptr_t)w_o; o.mode[0] = 752u; o.mode[1] = o.mode[2] = 701u; o.mode[3] = 753u;
+        o.vtcm = vt; o.vtcm_size = 0x800000; o.M = M; o.pos = POS; o.seq_max = SEQ; o.x = x; o.y = y; o.eps = 1e-6f; o.scale = 0.0625f; o.k_cache = kc; o.v_cache = vc; o.kinds = KIND; o.near = near_; o.work = work; o.q_norm = qn; o.k_norm = kn; o.rope = rope; o.w[0] = (uint64_t)(uintptr_t)w_q; o.w[1] = (uint64_t)(uintptr_t)w_k; o.w[2] = (uint64_t)(uintptr_t)w_v; o.w[3] = (uint64_t)(uintptr_t)w_o; o.mode[0] = 752u; o.mode[1] = o.mode[2] = 701u; o.mode[3] = 753u;
 #if LISTS
         static uint32_t list[MAXM * 512] A; for (uint32_t t = 0; t < M; t++) for (uint32_t i = 0; i < LISTS; i++) list[t * 512 + i] = i + (i >= LISTS / 2u) + 3u * (t & 1u) * (i + 1u == LISTS); o.list = list;
 #endif

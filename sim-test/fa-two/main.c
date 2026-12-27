@@ -15,11 +15,15 @@
 #include "sc3_qwen4_indexer_hvx.h"
 #ifdef SC3_QWEN4_QSA_ATTN
 #include "sc3_qwen4_qsa_attn.h"
-#define SC3_FA_DECODE(q, g, k, v, n, s, sc, pg, go, ti, nth) sc3_fa_opt_decode_worker(q, g, k, v, n, s, sc, pg, go, c->fa_sel, ti, nth)
+#define SC3_FA_DECODE(q, g, k, v, n, s, sc, pg, go, ti, nth) (c->fa_kv ? sc3_fa_kv_decode_worker(q, g, k, v, n, s, sc, pg, go, c->fa_sel, c->fa_kv, ti) : sc3_fa_opt_decode_worker(q, g, k, v, n, s, sc, pg, go, c->fa_sel, ti, nth))
 #else
-#define SC3_FA_DECODE sc3_fa_opt_decode_worker
+#define SC3_FA_DECODE(q, g, k, v, n, s, sc, pg, go, ti, nth) (c->fa_kv ? sc3_fa_kv_decode_worker(q, g, k, v, n, s, sc, pg, go, NULL, c->fa_kv, ti) : sc3_fa_opt_decode_worker(q, g, k, v, n, s, sc, pg, go, ti, nth))
 #endif
 #include "sc3_fa_tokens.h"
+#ifndef KIND /* SC3_KV_TYPES: the cache in 5 or 4 bits */
+#define KIND 0u
+#endif
+#define SC3_QSA_PF(s) ((void)0)
 #undef SC3_S_PTR
 #define SC3_S_PTR(c, off) ((c)->s_base + (off))
 #undef SC3_W_PTR64
@@ -46,7 +50,7 @@ struct sc3_p3_job { uint32_t job_kind; };
 struct sc3_ctx { struct sc3_qk_job qk_job; struct sc3_qk_job2 qk_job2; struct sc3_qk_top qk_top[8], qk_top2[8]; atomic_uint qk_ready, pool_active, guard_refusals, bad_packets, gemv_bad, gemv_calls; atomic_int qk_err; uint32_t qk_flush;
   struct sc3_header *hdr; struct sc3_p3_job p3_job; atomic_int pool_done, pool_bad, pool_gen; int pool_go[8]; dma_ring *ring; uint32_t last_act_mode, last_act_K, last_act_off_v, nth, pool_created;
   uint8_t *vtcm_base, *s_base, *w_base, *arena_base[8]; uint64_t arena_size[8], s_size, vtcm_size;
-  const float *fa_qgate, *fa_k_in, *fa_q_norm, *fa_k_norm, *fa_cos, *fa_sin, *fa_q_normed; const uint8_t *fa_k_cache, *fa_v_cache; float *fa_q_out, *fa_k_out, *fa_pregate, *fa_gated; uint32_t fa_n_vis, fa_seq_max, fa_peak;
+  const float *fa_qgate, *fa_k_in, *fa_q_norm, *fa_k_norm, *fa_cos, *fa_sin, *fa_q_normed; const uint8_t *fa_k_cache, *fa_v_cache; uint32_t fa_kv; float *fa_q_out, *fa_k_out, *fa_pregate, *fa_gated; uint32_t fa_n_vis, fa_seq_max, fa_peak;
   const float *fa_v_in; uint8_t *fa_k_dst, *fa_v_dst; uint32_t fa_pos; float fa_eps, fa_scale; const uint32_t *fa_sel; uint32_t qsa_sel_at[16], fa_sel0[SC3_QSA_MAX_SEL], fa_sel0_n, fa_sel0_li, fa_sel0_at; struct sc3_fa2 fa2;
   struct sc3_qsa_job qsa_job; uint32_t qsa_no_scores; };
 #ifndef SC3_QSA_ATTN_LAYERS
@@ -79,7 +83,7 @@ static int sess_gemv_qk2(struct sc3_ctx *c, const struct sc3_desc *d, const floa
 static void workers(struct sc3_ctx *c) { const int g = atomic_load(&c->pool_gen); if (g == seen_gen) return; seen_gen = g; const uint32_t k = c->p3_job.job_kind;
   for (int t = 6; t >= 0; t--) { int rc = 0;
     if (k == 21u) { sc3_fa_qk_norm_rope_worker(c->fa_qgate, c->fa_k_in, c->fa_q_norm, c->fa_k_norm, c->fa_cos, c->fa_sin, c->fa_eps, c->fa_q_out, c->fa_k_out, t, c->nth);
-      if (t < 2) sc3_fa_opt_append(c->fa_k_out, c->fa_v_in, c->fa_k_dst, c->fa_v_dst, c->fa_pos, c->fa_seq_max, t); }
+      if (t < 2) sc3_fa_kv_append(c->fa_k_out, c->fa_v_in, c->fa_k_dst, c->fa_v_dst, c->fa_pos, c->fa_seq_max, t, c->fa_kv); }
     else if (k == 22u) rc = SC3_FA_DECODE(c->fa_q_normed, c->fa_qgate, c->fa_k_cache, c->fa_v_cache, c->fa_n_vis, c->fa_seq_max, c->fa_scale, c->fa_pregate, c->fa_gated, t, c->nth);
     else if (k == 23u) rc = sc3_qsa_opt_proj_worker(&c->qsa_job, R[t], t, c->nth); else if (k == 24u) rc = sc3_qsa_hvx_score_worker(&c->qsa_job, t, c->nth);
     else rc = k >= 31u ? sc3_tok_share(c, k, R[t], t) : k == 30u ? sc3_qk_share(c, R[t], t) : -98;
@@ -113,7 +117,8 @@ static uint32_t desc(int i, const uint8_t *k, uint32_t mode, uint32_t R_, uint32
 #endif
 static void fill(uint32_t v) { memset(&start_, 0, sizeof start_); start_.st = (struct sc3_qsa_state){ .magic = SC3_QSA_STATE_MAGIC, .version = 1, .valid = v, .pools = v / 4, .sel_count = v < SC3_QSA_MAX_SEL ? v : SC3_QSA_MAX_SEL }; static uint16_t k[1024]; for (int i = 0; i < 1024; i++) k[i] = (uint16_t)(0x3000u + (rn() & 0x8BFFu));
   for (uint32_t i = 0; i < v; i++) memcpy(start_.raw + i * 128, k + (rn() % 896), 256); for (uint32_t i = 0; i < v / 4; i++) memcpy(start_.pools + i * 128, k + (rn() % 896), 256); for (uint32_t i = 0; i < v; i++) { start_.meta[2*i] = start_.meta[2*i+1] = i; if (i < 2051) start_.sel[i] = i; }
-  for (uint32_t h = 0; h < 2; h++) for (uint32_t i = 0; i < v; i++) for (int z = 0; z < 2; z++) { uint8_t *r = (z ? start_.v : start_.k) + ((size_t)h * CAP + i) * 288u; for (int e = 0; e < 64; e++) ((uint32_t *)r)[e] = rn() & 0xFEFEFEFEu; for (int e = 0; e < 8; e++) ((float *)(r + 256))[e] = .01f + .002f * rf(); } }
+  for (uint32_t h = 0; h < 2; h++) for (uint32_t i = 0; i < v; i++) for (int z = 0; z < 2; z++) { uint8_t *r = (z ? start_.v : start_.k) + ((size_t)h * CAP + i) * 288u; for (int e = 0; e < 64; e++) ((uint32_t *)r)[e] = rn() & 0xFEFEFEFEu; for (int e = 0; e < 8; e++) ((float *)(r + 256))[e] = .01f + .002f * rf(); }
+  for (int z = 0; KIND && z < 2; z++) { const uint32_t t = z ? SC3_KV_V(KIND) : SC3_KV_K(KIND); static float w[256] __attribute__((aligned(128))); if (t) for (uint32_t h = 0; h < 2; h++) for (uint32_t i = 0; i < v; i++) { for (int e = 0; e < 256; e++) w[e] = 1.2f * rf(); sc3_kv_store(t, w, (z ? start_.v : start_.k) + h * (size_t)sc3_kv_plane(t, CAP), i); } } }
 static int same(const struct state *a, const struct state *b, const char *what, uint32_t pos) { const int f0 = fails;
   CK(!memcmp(&a->st, &b->st, 128), "%s at %u: indexer header differs", what, (unsigned)pos); CK(!memcmp(a->raw, b->raw, sizeof a->raw) && !memcmp(a->pools, b->pools, sizeof a->pools) && !memcmp(a->meta, b->meta, sizeof a->meta), "%s at %u: indexer keys or pools differ", what, (unsigned)pos);
   CK(!memcmp(a->sel, b->sel, a->st.sel_count * 4u), "%s at %u: selection differs", what, (unsigned)pos); CK(!memcmp(a->k, b->k, KV) && !memcmp(a->v, b->v, KV), "%s at %u: keys or values differ", what, (unsigned)pos); return fails == f0; }
@@ -128,7 +133,7 @@ int main(int argc, char **argv) {
   float *nm = (float *)(w0 + 8192); for (int i = 0; i < 1024; i++) nm[i] = 1 + .3f * rf(); const float eps = 1e-6f, scale = .0625f;
   struct sc3_fa_layer *fl = (struct sc3_fa_layer *)(w0 + 1024); struct sc3_qsa_layer *ql = (struct sc3_qsa_layer *)(w0 + 2048); hd.fa_tab_off = 1024; hd.qsa_tab_off = 2048; hd.ma_flags = SC3_MA_FLAG_FA | SC3_MA_FLAG_QSA;
 #define AT(m) ((uint32_t)((uint8_t *)now.m - (uint8_t *)&now))
-  *fl = (struct sc3_fa_layer){ .wq_desc = 0, .wk_desc = 1, .wv_desc = 2, .wo_desc = 3, .q_norm_off = 8192, .k_norm_off = 9216, .kv_arena = 1, .k_cache_off = AT(k), .v_cache_off = AT(v), .rope_arena = 7, .rope_max_pos = CAP, .kv_seq_max = CAP, .head_dim = 256, .n_head = 16, .n_kv_head = 2, .n_rot = 64 }; memcpy(&fl->eps_bits, &eps, 4); memcpy(&fl->scale_bits, &scale, 4);
+  *fl = (struct sc3_fa_layer){ .wq_desc = 0, .wk_desc = 1, .wv_desc = 2, .wo_desc = 3, .q_norm_off = 8192, .k_norm_off = 9216, .kv_arena = 1, .k_cache_off = AT(k), .v_cache_off = AT(v), .rope_arena = 7, .rope_max_pos = CAP, .kv_seq_max = CAP, .head_dim = 256, .n_head = 16, .n_kv_head = 2, .n_rot = 64, .kv_type = KIND }; memcpy(&fl->eps_bits, &eps, 4); memcpy(&fl->scale_bits, &scale, 4);
   *ql = (struct sc3_qsa_layer){ .iq_desc = 4, .ik_desc = 5, .q_norm_off = 10240, .k_norm_off = 10752, .cache_arena = 1, .state_off = 0, .raw_off = AT(raw), .pool_off = AT(pools), .meta_off = AT(meta), .score_off = AT(sc), .sel_off = AT(sel), .capacity = CAP, .rope_arena = 7 }; memcpy(&ql->eps_bits, &eps, 4);
   hd.raw_act_f32_off = 0; hd.raw_out_off = 16384; hd.raw_act_off = 32768; hd.kv_k_off = 65536; hd.x_off = sizeof sb;
   float *x[2] = { (float *)sb, (float *)(sb + SC3_HC_TOK_OFF(&hd) + SC3_HC_TOK_X) }, *y[2] = { (float *)(sb + 16384), (float *)(sb + SC3_FA_TOK_Y_OFF(&hd)) }, *q[2] = { (float *)(sb + 32768), (float *)(sb + SC3_FA_TOK_QN_OFF(&hd)) };

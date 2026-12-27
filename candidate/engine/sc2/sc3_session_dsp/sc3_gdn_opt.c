@@ -1,4 +1,11 @@
 /* See sc3_gdn_opt.h. DSP-only. */
+#ifndef SC3_LOOP_SHIFT /* with SC3_ALIGN128 every function begins on a 128-byte line; 32 bytes of nop then keep the ends of these functions' long loops off such lines (sim-test/loop-starts.py --128) */
+#ifdef SC3_ALIGN128
+#define SC3_LOOP_SHIFT __asm__ __volatile__(".rept 8\n{ nop }\n.endr");
+#else
+#define SC3_LOOP_SHIFT
+#endif
+#endif
 #include "sc3_gdn_opt.h"
 #include <string.h>
 
@@ -107,7 +114,7 @@ static void q80_rows4(const uint8_t *w, const float *x, float *y) {
 /* Four BF16 rows at once (rp[i] = row i); per row the same order as
  * sc3_gdn_bf16_gemv_worker. Widening with zeros and shifting left by 16 is
  * exactly the scalar conversion. */
-static void bf16_rows4(const uint16_t *const rp[4], const float *x, float y[4]) {
+static void bf16_rows4(const uint16_t *const rp[4], const float *x, float y[4]) { SC3_LOOP_SHIFT
     float t[32] __attribute__((aligned(128)));
     HVX_Vector a0 = Q6_V_vzero(), a1 = a0, a2 = a0, a3 = a0;
     for (uint32_t k = 0; k < BA_K; k += 64u) {

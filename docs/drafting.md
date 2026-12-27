@@ -12,12 +12,23 @@ Drafting is **off** unless a drafter is set. It works for one model so far: Quas
 
 | | Model card | Licence |
 |---|---|---|
-| Main model | [QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF](https://huggingface.co/QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF), the file `Swift-Qwen4-35B-A3B-QUASAR-IQ3_S` | see the card |
+| Main model | [QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF](https://huggingface.co/QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF), the file `Swift-Qwen4-35B-A3B-QUASAR-IQ3_S` | Apache 2.0 |
 | **Drafter, tested** | [quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent](https://huggingface.co/quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent), trained for agent work with tools | Apache 2.0 |
 | The drafter it comes from | [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) for [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) | Apache 2.0 |
 
 Both drafters have the same structure. Compared on the processor on six short texts at temperature 0, they were equally good:
 2.84 tokens a step each, with four guesses. Only the first one has run on the NPU.
+
+## Without a second model: `--draft-text`
+
+Text that comes again, such as a file that is printed with a small change, can be guessed from the conversation itself. hexed looks for the longest passage that ends as the text does now and
+guesses that it goes on in the same way. That needs no files and hardly any memory, and the same rule decides what stays.
+
+- With a drafter it is always on: where the text repeats itself, the guesses come from there, otherwise from the drafter.
+- Without a drafter `--draft-text` turns it on. It is off by default.
+- It learns during an answer how reliable such guesses are, so a text without repetitions costs next to nothing.
+
+First measurement, one run each: a file of 75 lines printed again with a class renamed took 108.9 tokens per second with both, 93.4 with the drafter alone.
 
 ## Setup
 
@@ -28,13 +39,7 @@ hexed needs two files with the same name in one folder. Neither is a GGUF:
 | `NAME.df2` | 402 MB | the drafter in 8 bits, laid out as the NPU's matrix unit reads it, with a smaller output matrix |
 | `NAME.books` | 254 MB | two tables with which the processor chooses among the guesses |
 
-Then start hexed with it:
-
-```bash
-hexed here --model-draft ~/models/swift.df2
-```
-
-or put it into the config file, for this model only:
+hexed drafts only if its config file (`hexed config path`) names the drafter, for the model it belongs to. It never looks for one by itself:
 
 ```json
 "models": {
@@ -44,26 +49,40 @@ or put it into the config file, for this model only:
 }
 ```
 
-The engine library has to be built with `SC3_PP_SMALL=1 SC3_DFLASH2=1`. If the engine says "built without drafting", it was not.
+`"model-draft": ""` means no drafting. For a single start, `--model-draft FILE` or `--draft-max 0` say otherwise; that is not remembered.
+
+The standard build of the engine library for the X2 can draft (`SC3_PP_SMALL`, `SC3_DFLASH2`). If the engine says "built without drafting", those two were switched off.
 
 ### Making the two files
 
-1. `python3 cli/quasar/df2_books.py model.safetensors swift.books` makes the tables.
-2. `df2_short` makes the smaller output matrix from the main model and from recordings of the drafter's last values.
-3. `df2_pack model.safetensors SHORT swift.df2` puts the weights together; `df2_pack --check` compares every weight with the source.
+```bash
+hexed brew model.safetensors --for Swift-Qwen4-35B-A3B-QUASAR-IQ3_S-00001-of-00002.gguf --table ENGRAM.gguf
+```
 
-**Step 2 cannot be repeated from this repository alone yet:** the recordings come from a development tool that is not part of it.
-The first lines of `cli/quasar/df2_short.cpp` and `df2_pack.c` say how both are compiled and called.
+makes both beside the drafter. It takes the original weights (`.safetensors`; of a drafter in several files, its folder). The drafter's `config.json` has to lie beside them: it defines the
+drafter, and nothing about any drafter is built into `brew`. `hexed summon --hf NAME --target safetensors` fetches both. `--table` is only needed if the engram table does not lie in the model's folder.
+
+What it does: it runs the main model with llama.cpp on the processor over a few sample texts, runs the drafter on the inner values it finds, and works out from that how the output layer
+is best squeezed through 512 numbers. That matrix only finds candidates; the engine scores them exactly. At the end every weight is read back and compared.
+
+Some main models carry several streams from layer to layer (Qwen4 does). What a drafter reads from such a model can be their mean or the layer's own mix of them. If the drafter's
+`config.json` names it (`aux_hidden_state`: `hc_mean` or `hc_mix`), that counts. Otherwise `brew` tries both on the sample texts and takes the one with which the drafter better guesses what the main model would
+write. It prints both shares. It warns if the drafter hardly ever guesses right: then it probably belongs to another main model.
+
+**Other main models:** all sizes come from the drafter, so any DFlash2 drafter can be converted whose main model llama.cpp can run and give inner values for. The `.df2` file says everything about itself in its
+header (`cli/quasar/df2_head.h`), and the engine decides by it whether it can draft with the file. Its program for the NPU is still built for one size (width 2,048, 5 layers, main model Qwen4 35B); it says so
+before it loads anything else. Drafters of other kinds (DFlash 1, DSpark, EAGLE, MTP heads) are refused by `brew`.
 
 ## Settings
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `--model-draft FILE`, `-md` | none | the drafter's `.df2` file; drafting is off without it |
-| `--draft-max N` | 5 | most tokens guessed at a time, 0 to 7; 0 turns drafting off |
+| `--draft-text` | off | guess from the conversation itself, without a drafter |
+| `--draft-max N` | 5 | most tokens guessed at a time, 0 to 7; 0 turns drafting off. Passages from the conversation itself: up to 7 |
 
 **Recommended: leave `draft-max` at 5.** hexed decides at every step how far to guess, by how sure the drafter is: the first guess
-needs a chance of at least 45 % to be kept, all further ones together at least 20 %. If the first is too unlikely, it writes a single token.
+needs a chance of at least 40 % to be kept, all further ones together at least 25 %. If the first is too unlikely, it writes a single token.
 
 - **Memory:** about 460 MB more, and the 254 MB of tables, which Linux can drop when memory is short.
 - **Without drafting** hexed goes on by itself, with a note in its log, if the model needs more than two DSP sessions, prompt batches are

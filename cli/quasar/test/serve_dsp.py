@@ -1,12 +1,12 @@
 """serve_dsp.py BUILD IDS [HS_FAULT]: hexed-engine on the DSP (BUILD: HEXED=1 TEST_DEFS=HS_FAULTS=1 build-quasar.sh). Going back to an earlier token has to
 give, byte for byte, the scores that reading the whole prompt anew gives. Prompts of equal length are read in the same batches, so rounding is no
-excuse. Places: at the end of a pool of 4 rows, in the middle of one, after the other conversation, and after the first turn."""
+excuse. Places: at the end of a pool of 4 rows, in the middle of one, after the other conversation, and after the first turn. MORE: options for the engine."""
 import os, sys, time, struct
 sys.argv, (B, IDS, *F) = [sys.argv[0], sys.argv[1], os.environ.get('OUT', '.'), 'none'], sys.argv[1:]
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import serve_check as C
 ids = [int(x) for x in open(IDS).read().replace(',', ' ').split()]; ONLY = bool(F); t0 = time.time()
 assert max(ids) < 248320 and len(ids) > 12100
-e = C.Engine('dsp'+''.join(F), '--table', C.TB, '--ctx-size', '16384', '--ubatch-size', '4096', '--ssd-awake', '10', '--load-threads', '6', env={'QUASAR_GEN_TEST_PACKS': None, **({'HS_FAULT': F[0]} if F else {})}); t, d = e.ready(); r = struct.unpack('6I', d) if t == C.READY else d
+e = C.Engine('dsp'+''.join(F), '--table', C.TB, '--ctx-size', '16384', '--ubatch-size', '4096', '--ssd-awake', '10', '--load-threads', '6', *os.environ.get('MORE', '').split(), env={'QUASAR_GEN_TEST_PACKS': None, **({'HS_FAULT': F[0]} if F else {})}); t, d = e.ready(); r = struct.unpack('6I', d) if t == C.READY else d
 C.check('ready', t == C.READY and r[2] == 16384, t, r); print(f'loaded in {time.time()-t0:.1f} s, batches of {r[4]}, {len(e.loading)} notes of progress', flush=True)
 def ask(what, slot, p, most): x = e.ask(slot, p, most); print(f'  {what}: {len(p)} tokens, {x["kept"]} kept, read in {x["read_ms"]:.0f} ms, {x["made"]} written in {x["answer_ms"]:.0f} ms{", REFUSED: "+e.last if x["why"] == C.ERROR else ""}', flush=True); return x
 def equal(what, a, b, kept): n = next((i for i, (x, y) in enumerate(zip(a['sums'], b['sums'])) if x != y), None); C.check(f'{what}: {len(a["sums"])} rows of scores are the same', a['kept'] == kept and b['kept'] == 0 and n is None and len(a['sums']) == len(b['sums']) > 1, 'kept', a['kept'], b['kept'], 'first difference at', n)

@@ -22,6 +22,35 @@
 #include <stdint.h>
 #include "gemv_kernels.h"
 
+/* A long hardware loop whose last packet begins on a 128-byte line can end wrongly on the X2 (docs/development.md: add_squares, 7 of 11 passes). Where a loop lies depends on all code before it,
+ * unless its function begins on such a line: then the offsets are fixed. Checked for v81 with sim-test/loops.py; strips2_756 needs a packet more. Only in builds with one of the switches below. */
+#if defined SC3_QK_SCALAR || defined SC3_QK_ACT_FAST || defined SC3_PP_BYTES_FAST || defined SC3_CALM_WAITS
+#define SC3_LOOP_PLACE __attribute__((aligned(128)))
+#define SC3_LOOP_NOP __asm__ __volatile__("{ nop }");
+#else
+#define SC3_LOOP_PLACE
+#define SC3_LOOP_NOP
+#endif
+#ifndef SC3_OLD_SHIFT /* before v81 some functions are longer (sc3_chip_old.h), and a long loop then ends on a 128-byte line: n * 32 bytes of nop in front (sim-test/loop-starts.py). Nothing on v81 */
+#if defined SC3_ALIGN128 && __HVX_ARCH__ < 81
+#define SC3_OLD_SHIFT(n) __asm__ __volatile__(".rept 8 * " #n "\n{ nop }\n.endr");
+#else
+#define SC3_OLD_SHIFT(n)
+#endif
+#endif
+/* Faster ways of the kernels, each with a build switch. With SC3_QK_SWITCH both ways are in the library and a request says which run (sc3_qk_off: the parts that are OFF, constant within a
+ * request), so that one load of the model measures them all: bits of QUASAR_FEW for batches (sc3_pp_small.h has the ones below), R of SC3_OP_QWEN4_CHAIN for single tokens and pairs. */
+#define SC3_QK_P_SCALAR 2048u  /* SC3_QK_SCALAR */
+#define SC3_QK_P_ACT    4096u  /* SC3_QK_ACT_FAST */
+#define SC3_QK_P_BYTES  8192u  /* SC3_PP_BYTES_FAST */
+#define SC3_QK_P_CALM   16384u /* SC3_CALM_WAITS */
+#define SC3_QK_P_ALL    30720u
+#ifdef SC3_QK_SWITCH
+extern uint32_t sc3_qk_off;
+#define SC3_QK_ON(part) (!(sc3_qk_off & (part)))
+#else
+#define SC3_QK_ON(part) 1
+#endif
 #define SC3_QK_NT       SC3_POOL_THREADS /* gemv_kernels.h */
 #ifdef SC3_ALL_FORMATS /* every fast and --compact pick of the table (sc3_fmt_kern.inc), any row count, wide matrices */
 #define SC3_QK_AV_MAX   129u
@@ -50,8 +79,13 @@ int  sc3_qk_tiles_ok(uint32_t mode, uint32_t K);
 #ifdef SC3_PP_INT /* sc3_fmt_bytes.inc: strips [r0, r1) as signed bytes for HMX */
 void sc3_qk_bytes(uint32_t mode, const uint8_t *strips, uint32_t K, uint32_t ord, uint32_t r0, uint32_t r1, void *out, float *scale, int32_t *sums);
 int sc3_qk_bytes_ok(uint32_t mode, uint32_t K, uint32_t ord);
-#ifdef SC3_PP_SMALL
+#if defined SC3_PP_SMALL || defined SC3_PP_BYTES_FAST
 void sc3_qk_bytes_few(uint32_t mode, const uint8_t *strips, uint32_t K, uint32_t ord, uint32_t r, void *out, float *scale, int32_t *sums); /* one strip, the same bytes in less time (sc3_fmt_bytes_few.inc) */
+#endif
+#ifdef SC3_PP_BYTES_FAST /* prompt batches take that way, too */
+#define SC3_QK_BYTES_ONE(mode, strips, K, ord, r, out, scale, sums) (SC3_QK_ON(SC3_QK_P_BYTES) ? sc3_qk_bytes_few(mode, strips, K, ord, r, out, scale, sums) : sc3_qk_bytes(mode, strips, K, ord, r, (r) + 1u, out, scale, sums))
+#else
+#define SC3_QK_BYTES_ONE(mode, strips, K, ord, r, out, scale, sums) sc3_qk_bytes(mode, strips, K, ord, r, (r) + 1u, out, scale, sums)
 #endif
 #endif
 void sc3_qk_tiles_f16(uint32_t mode, const uint8_t *strips, uint32_t K, const float *mul, uint32_t q0, uint32_t q1, void *dst);
@@ -62,6 +96,17 @@ uint32_t sc3_qk_act_bytes(uint32_t mode, uint32_t K);
 int sc3_qk_act(uint32_t mode, const float *x, uint8_t *act, uint32_t b0, uint32_t b1);
 /* n consecutive strips -> n vectors of 32 row results. Integer modes only. */
 void sc3_qk_strips(uint32_t mode, const uint8_t *strip, const uint8_t *act, uint32_t K, uint32_t n, HVX_Vector *out);
+
+#if defined SC3_QK_SCALAR && defined SC3_ALL_FORMATS
+/* sc3_qk_strips for any number of staged inputs (sc3_qk_scalar.inc). sc3_qk_many: how many inputs one pass over the weights serves at most, 0 = not this mode */
+uint32_t sc3_qk_many(uint32_t mode);
+void sc3_qk_strips_many(uint32_t mode, const uint8_t *strip, const uint8_t *const *act, uint32_t K, uint32_t n, HVX_Vector *const *out, uint32_t users);
+/* The same results with the input's bytes read from cached memory that whoever prepares the input filled once: 256 bytes a block, 128-aligned. sc3_qk_near: 1 if the mode has this. sc3_qk_near_put: blocks b0 to b1 - 1
+ * of a staged input to near, the start of that input's bytes. sc3_qk_strips_near: near[k] belongs to act[k], which is still read for the rest */
+int sc3_qk_near(uint32_t mode);
+void sc3_qk_near_put(const uint8_t *act, uint8_t *near, uint32_t b0, uint32_t b1);
+void sc3_qk_strips_near(uint32_t mode, const uint8_t *strip, const uint8_t *const *act, const uint8_t *const *near, uint32_t K, uint32_t n, HVX_Vector *const *out, uint32_t users);
+#endif
 
 /* Synchronous row range: nstrips strips from src, `per` strips per transfer,
  * `pushed` transfers already queued in slots 0.. by the caller. 0 or -41. */
@@ -120,6 +165,11 @@ struct sc3_qk_job2 { struct sc3_qk_job j; const float *x2; float *out2; struct s
 int sc3_qk_two_ok(uint32_t mode);
 /* sc3_qk_strips for two staged inputs, for the modes of sc3_qk_two_ok */
 void sc3_qk_strips2(uint32_t mode, const uint8_t *strip, const uint8_t *const act[2], uint32_t K, uint32_t n, HVX_Vector *const out[2]);
+#ifdef SC3_QK_SWITCH
+/* Where the machine code lies that runs for a format, and its lines of 128 bytes, for l2fetch; 0: not known. what: 0 sc3_qk_act, 1 sc3_qk_strips, 2 sc3_qk_strips2. Only a hint: a wrong place costs time, never a result.
+ * sim-test/checkgap/code.py compares the lengths with a finished library. */
+uint32_t sc3_qk_code(uint32_t mode, uint32_t what, const void **at);
+#endif
 struct sc3_qk_map sc3_qk_map2_of(uint32_t mode, uint32_t K);
 int sc3_qk_start2(const struct sc3_qk_job2 *q, dma_ring *r, uint32_t tid);
 int sc3_qk_finish2(const struct sc3_qk_job2 *q, dma_ring *r, uint32_t tid);

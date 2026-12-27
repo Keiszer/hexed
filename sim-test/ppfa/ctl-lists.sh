@@ -11,7 +11,7 @@ s=open(sys.argv[1]).read(); assert s.count(sys.argv[3])==1; open(sys.argv[2],'w'
 Y
   bld $1 $O/$1.c; for s in $(seq 1 ${SEEDS:-25}); do x=$(timeout 30 ./$1 $s 300 3000 || echo "FAIL ended"); grep -q FAIL <<< "$x" && { echo "$1 caught: $(head -1 <<< "$x")"; return; }; done; echo "$1 MISSED"; fail=1; }
 J=(); go() { ( fail=0; bug "$@"; exit $fail ) > $1.res 2>&1 & J+=($!); [ $((${#J[@]} % ${JOBS:-3})) != 0 ] || wait "${J[@]: -${JOBS:-3}}" || true; }
-go softmax 'if (get(&o->scored) <= u) return 0; ' ''; go gate 'if (get(&o->summed) <= h) return 0; ' ''; go sums 'if (get(&o->soft[j - L]) != 16u) return 0; ' ''; go count 'atomic_store_explicit(&o->soft[j - L].v, 0u, memory_order_relaxed);' ''; go ring 'have: the scores of step j are done */' '*/ const uint32_t L = 4u;'
+go softmax 'if (get(&o->scored) <= u) return 0; ' ''; go gate 'if (get(&o->summed) <= h) return 0; ' ''; go sums 'if (get(&o->soft[j - L]) != 16u) return o->help ? list_help(o, tid) : 0; ' ''; go count 'atomic_store_explicit(&o->soft[j - L].v, 0u, memory_order_relaxed);' ''; go ring 'have: the scores of step j are done */' '*/ const uint32_t L = 4u;'
 L='rows slots wait'; if [ -n "$INT" ]; then L='rows masks banks slots wait'; go rows 'if (k >= 24u + G + first)' 'if (k >= 23u + G + first)'; go masks 'if (k < 8u) ai_query(o, k); else ai_masks(o, k - 8u);' 'if (k < 8u) ai_query(o, k); else if (k < 23u) ai_masks(o, k - 8u);'; go banks 'first = !o->bt && !o->kv;' 'first = 0u;'
   go slots 'const uint32_t k = take(o), s = (*cur + *held) % SC3_PPL_LD;
         if (k >= 24u' 'const uint32_t k = take(o), s = *held % SC3_PPL_LD;
@@ -24,6 +24,11 @@ else go rows 'if (k >= 8u + 2u * G)' 'if (k >= 7u + 2u * G)'; go slots 'const ui
 go end 'o->th[tid].q = o->th[tid].end = 0u;' 'o->th[tid].q = 0u;'; go head 'if (o->bt >= o->M && !o->kv) {' 'if (0) {'; go stale 'const uint32_t k = o->kind; atomic_store_explicit(&o->scored.v, 0u, memory_order_relaxed);' 'const uint32_t k = o->kind;'; go barrier '== SC3_PPA_HVX) {
         if ((rc = list_next' '== 6u) {
         if ((rc = list_next'
+# HELP=1: the thread of the matrix unit takes tasks, too. Faults: before they can be done; without being the only one who takes a task; counted twice
+if [ -n "${HELP:-}" ]; then go help-soon 'if (u >= 8u + SC3_PPL_LAG || (k < 16u ? u < 8u && get(&o->scored) <= u : u >= SC3_PPL_LAG && get(&o->summed) <= u - SC3_PPL_LAG)) return 0;' 'if (u >= 8u + SC3_PPL_LAG) return 0;'
+  go help-race 'if (!atomic_compare_exchange_strong_explicit(&o->next.v, &v, v + 1u, memory_order_relaxed, memory_order_relaxed)) return 0;' 'nap(); atomic_store_explicit(&o->next.v, v + 1u, memory_order_relaxed);'; go help-lost 'if ((rc = SOFT(o, tid, u, k)) < 0) return rc; SYNC(); atomic_fetch_add_explicit(&o->soft[u].v, 1u, memory_order_release); } }
+    else if (u >= SC3_PPL_LAG)' 'if ((rc = SOFT(o, tid, u, k)) < 0) return rc; } }
+    else if (u >= SC3_PPL_LAG)'; H_='help-soon help-race help-lost'; fi
 for x in "${J[@]}"; do wait $x || fail=1; done
-for f in softmax gate sums count ring $L flush end head stale barrier; do cat $f.res; done
+for f in ${H_:-} softmax gate sums count ring $L flush end head stale barrier; do cat $f.res; done
 [ $fail = 0 ] && echo "LIST ORDER PASS" || { echo "LIST ORDER FAIL"; exit 1; }

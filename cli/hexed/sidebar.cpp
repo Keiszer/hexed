@@ -118,8 +118,22 @@ struct Power {
 };
 
 // One value in a box of its own: large, with a remark below it and a graph of how it went, or with some lines of text instead.
+// A value, one point a second. mean: its average over the past five seconds, whatever the size of the window: the large number of its box. past: the single seconds, for
+// the graph. low, high: the least and largest of them during the current request, or the last one; sum, count: every second since the monitor began.
+struct Series {
+    std::deque<std::pair<std::chrono::steady_clock::time_point, double>> recent; std::deque<double> past; double low = -1, high = -1, sum = 0, count = 0;
+    void add(std::chrono::steady_clock::time_point t, double v, bool on, bool busy) { // on: there is a value now. Without one the next begins anew
+        if (on) { sum += v; count++; }
+        if (on) recent.emplace_back(t, v); else recent.clear();
+        while (!recent.empty() && std::chrono::duration<double>(t - recent.front().first).count() > 4.95) recent.pop_front(); // each stands for the second before it
+        if (on && busy) { low = low < 0 ? v : std::min(low, v); high = std::max(high, v); }
+        past.push_back(on ? v : 0); while (past.size() > 200) past.pop_front();
+    }
+    double mean() const { double s = 0; for (const auto & x : recent) s += x.second; return recent.empty() ? 0 : s / (double) recent.size(); }
+    void request() { low = high = -1; } // a new one begins
+};
 struct Tile {
-    std::string title, value, detail; const std::deque<double> * over = nullptr; double top = 0; // top: what fills the graph; 0: the largest value to be seen
+    std::string title, value, detail; const Series * over = nullptr; int digits = 0; const char * unit = ""; double times = 1, session = -1, top = 0; // session: the average the server itself knows // top: what fills the graph; 0: the largest value to be seen
     bool warn = false, hint = false; std::vector<std::string> text;
 };
 struct Sheet { std::string model, state; double progress = -1; std::vector<Tile> tiles; };
@@ -128,10 +142,10 @@ static std::string hint_file() { const char * x = getenv("XDG_STATE_HOME"); retu
 static void hide_hint() { const std::string f = hint_file(); std::error_code none; std::filesystem::create_directories(f.substr(0, f.rfind('/')), none); const int fd = open(f.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600); if (fd >= 0) close(fd); }
 struct Figures {
     bool hidden = access(hint_file().c_str(), F_OK) == 0;
-    Power power; std::deque<double> writing, reading, npu, load, battery, context, memory; std::chrono::steady_clock::time_point last;
+    Power power; Series writing, reading, npu, load, battery, context, memory; std::chrono::steady_clock::time_point last, counted; double had = -1, rate = 0, asked = -1; // had: tokens of the answer at the last tick
     Sheet sheet(const json & r);
 };
-// A graph h lines high with eight steps in each line, one column for each second, the newest on the right. Seconds in which nothing went on leave a thin line.
+// A graph h lines high with eight steps in each line, one column for each second, the newest on the right: a wider window shows more of the past. Seconds in which nothing went on leave a thin line.
 static std::vector<std::string> graph(const std::deque<double> & v, size_t w, size_t h, double top, const char * color) {
     static const char * steps[] = { " ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" }; const size_t n = std::min(v.size(), w), from = v.size() - n;
     if (top <= 0) for (size_t i = from; i < v.size(); i++) top = std::max(top, v[i]);
@@ -160,18 +174,28 @@ static std::string edge(const std::string & title, const std::string & remark, s
 static std::string floor_of(size_t width) { std::string o = std::string(FRAME) + "╰"; for (size_t i = 0; i + 2 < width; i++) o += "─"; return o + "╯" + PLAIN; }
 static std::string side_by(const std::string & inside) { return std::string(FRAME) + "│ " + PLAIN + inside + FRAME + " │" + PLAIN; }
 
-// h: lines of the graph. The box is h + 4 lines high.
+// "min 38.1 max 51.0 avg 44.2": least and largest of the request, average of the session. If that is too long, without the decimals
+static std::string span(const Tile & t, size_t w) {
+    if (!t.over) return "";
+    const Series & s = *t.over; const double all = t.session > 0 ? t.session : s.count > 0 ? s.sum / s.count * t.times : -1; std::string o;
+    for (int digits = t.digits; digits >= 0; digits--) {
+        char b[160]; o.clear(); if (s.low >= 0) { snprintf(b, sizeof b, "min %.*f%s max %.*f%s", digits, s.low * t.times, t.unit, digits, s.high * t.times, t.unit); o = b; }
+        if (all >= 0) { snprintf(b, sizeof b, "%savg %.*f%s", o.empty() ? "" : " ", digits, all, t.unit); o += b; } if (letters(o) <= w) return o;
+    }
+    if (s.low >= 0 && all >= 0) { char b[160]; snprintf(b, sizeof b, "%.0f-%.0f avg %.0f", s.low * t.times, s.high * t.times, all); o = b; }
+    return o;
+}
+// h: lines of the graph. The box is h + 5 lines high.
 static std::vector<std::string> tile(const Tile & t, size_t width, size_t h) {
     const size_t w = width - 4; std::vector<std::string> in;
-    if (!t.text.empty()) for (const auto & x : t.text) in.push_back(padded(x, w)); else { in.push_back(padded(t.value, w, "\x1b[1m")); in.push_back(padded(t.detail, w, "\x1b[2m")); if (t.over) for (const auto & l : graph(*t.over, w, h, t.top, t.warn ? AMBER : GREEN)) in.push_back(l); }
-    in.resize(h + 2, std::string(w, ' ')); std::vector<std::string> o = { edge(t.title, "", width) }; for (const auto & l : in) o.push_back(side_by(l)); o.push_back(floor_of(width)); return o;
+    if (!t.text.empty()) for (const auto & x : t.text) in.push_back(padded(x, w)); else { in.push_back(padded(t.value, w, "\x1b[1m")); in.push_back(padded(t.detail, w, "\x1b[2m")); if (t.over) in.push_back(padded(span(t, w), w, "\x1b[2m")); if (t.over) for (const auto & l : graph(t.over->past, w, h, t.top, t.warn ? AMBER : GREEN)) in.push_back(l); }
+    in.resize(h + 3, std::string(w, ' ')); std::vector<std::string> o = { edge(t.title, "", width) }; for (const auto & l : in) o.push_back(side_by(l)); o.push_back(floor_of(width)); return o;
 }
 
 Sheet Figures::sheet(const json & r) {
     const auto t0 = std::chrono::steady_clock::now(); const bool tick = std::chrono::duration<double>(t0 - last).count() > 0.9; if (tick) { last = t0; power.look(); } // a redraw in between is no new point in time
-    const auto add = [&](std::deque<double> & h, double v) { if (!tick) return; h.push_back(v); while (h.size() > 200) h.pop_front(); };
+    bool work = false; const auto add = [&](Series & h, double v, bool on = true) { if (tick) h.add(t0, v, on, work); };
     const auto text = [](const char * f, auto... x) { char b[120]; snprintf(b, sizeof b, f, x...); return std::string(b); };
-    const auto peak = [](const std::deque<double> & h) { double m = 0; for (double v : h) m = std::max(m, v); return m; };
     Sheet o; if (!r.value("running", false)) { o.state = "no server is running"; return o; }
     const json s = r["status"]; if (!s.is_object()) { o.state = "the server does not answer"; return o; }
     const json & l = s["live"], & a = s["last"], & t = s["totals"]; const std::string state = s.value("state", "?"), phase = l.value("phase", "?"); const bool reads = phase == "reading", writes = phase == "answering", busy = phase != "idle" && state == "ready";
@@ -179,23 +203,25 @@ Sheet Figures::sheet(const json & r) {
     double held = 0, idle = 1e18; for (const auto & c : s["conversations"]) if (c.value("idle_seconds", 0.0) < idle) { idle = c.value("idle_seconds", 0.0); held = c.value("tokens", 0.0); }
     double all = 0, free = 0; std::ifstream m("/proc/meminfo"); std::string k; double v; std::string rest; while (m >> k >> v) { std::getline(m, rest); if (k == "MemTotal:") all = v / 1048576; if (k == "MemAvailable:") free = v / 1048576; }
     const double used = busy ? prompt + made : held, share = l.value("npu_load", busy ? -1.0 : 0.0), full = all > 0 ? (all - free) / all : 0;
-    add(writing, writes ? now : 0); add(reading, reads ? pace : 0); add(npu, std::max(0.0, power.npu_watts)); add(load, std::max(0.0, share)); add(battery, power.discharging ? power.watts : 0); add(context, room > 0 ? used / room : 0); add(memory, full);
+    work = busy; if (const double n = t.value("requests", 0.0); n != asked) { for (Series * h : { &writing, &reading, &npu, &load, &battery, &context, &memory }) h->request(); asked = n; }
+    // writing: the tokens since the last tick. reading: the last batch, as the server timed it; the progress comes only once a batch
+    if (tick) { const double past = std::chrono::duration<double>(t0 - counted).count(); rate = writes && had >= 0 && made >= had && past > 0 ? (made - had) / past : 0; const bool on = writes && had >= 0 && made >= had; had = writes ? made : -1; counted = t0; writing.add(t0, rate, on, true); }
+    const double batch = l.value("read_tokens_per_second_now", 0.0); add(reading, batch, reads && batch > 0); add(npu, std::max(0.0, power.npu_watts)); add(load, share, share >= 0); add(battery, power.discharging ? power.watts : 0, power.discharging); add(context, room > 0 ? used / room : 0); add(memory, full);
 
     o.model = s.value("model", "?"); o.state = state == "ready" ? phase : state;
     if (state == "loading" && l.value("load_total", 0.0) > 0) { o.progress = l.value("loaded", 0.0) / l.value("load_total", 1.0); o.state += text(" %.0f %%", o.progress * 100); }
     else if (reads && prompt > 0) { o.progress = read / prompt; o.state = "reading " + grouped(read) + " of " + grouped(prompt); }
     else if (writes && most > 0) { o.progress = made / most; o.state = "answering " + grouped(made) + " of " + grouped(most); }
 
-    const auto tile = [&](const char * title, const std::string & value, const std::string & detail, const std::deque<double> * h, double top = 0, bool warn = false) { Tile x; x.title = title; x.value = value; x.detail = detail; x.over = h; x.top = top; x.warn = warn; o.tiles.push_back(x); };
-    const double wrote = peak(writing);
-    tile("Writing", speed(writes ? now : a.value("answer_tokens_per_second", 0.0)), writes ? "now, peak " + text("%.1f", wrote) : wrote > 0 ? "last answer, peak " + text("%.1f", wrote) : "last answer", &writing);
-    tile("Reading", speed(busy ? pace : a.value("prompt_tokens_per_second", 0.0)), grouped(busy ? l.value("reused_tokens", 0.0) : a.value("reused_tokens", 0.0)) + " tokens reused", &reading);
-    tile("Context", grouped(used), "of " + grouped(room) + text(", %.0f %%", room > 0 ? used / room * 100 : 0.0), &context, 1, room > 0 && used / room > 0.9);
-    tile("NPU load", share < 0 ? "--" : text("%.0f %%", share * 100), "mode " + s.value("power_mode", std::string("?")), &load, 1); // the time it works for hexed; the system has no counter for all programs
-    if (power.npu_watts >= 0) tile("NPU power", text("%.1f W", power.npu_watts), "peak " + text("%.1f W", peak(npu)), &npu);
+    const auto tile = [&](const char * title, const std::string & value, const std::string & detail, const Series * h, int digits = 0, const char * unit = "", double times = 1, double top = 0, bool warn = false) { Tile x; x.digits = digits; x.unit = unit; x.times = times; x.title = title; x.value = value; x.detail = detail; x.over = h; x.top = top; x.warn = warn; o.tiles.push_back(x); };
+    tile("Writing", speed(writes ? (writing.recent.empty() ? now : writing.mean()) : a.value("answer_tokens_per_second", 0.0)), writes ? "now" : "last answer", &writing, 1); o.tiles.back().session = t.value("answer_tokens_per_second", 0.0);
+    tile("Reading", speed(reads && batch > 0 && !reading.recent.empty() ? reading.mean() : busy ? pace : a.value("prompt_tokens_per_second", 0.0)), grouped(busy ? l.value("reused_tokens", 0.0) : a.value("reused_tokens", 0.0)) + " tokens reused", &reading); o.tiles.back().session = t.value("prompt_tokens_per_second", 0.0);
+    tile("Context", grouped(used), "of " + grouped(room) + text(", %.0f %%", room > 0 ? used / room * 100 : 0.0), &context, 1, "%", 100, 1, room > 0 && used / room > 0.9);
+    tile("NPU load", share < 0 ? "--" : text("%.0f %%", (load.recent.empty() ? share : load.mean()) * 100), "mode " + s.value("power_mode", std::string("?")), &load, 0, "%", 100, 1); // the time it works for hexed; the system has no counter for all programs
+    if (power.npu_watts >= 0) tile("NPU power", text("%.1f W", npu.recent.empty() ? power.npu_watts : npu.mean()), "now", &npu, 1);
     else if (power.locked && !hidden) { Tile x; x.title = "NPU power"; x.hint = true; x.text = { "not allowed yet", "see docs/setup.md", "click or h hides" }; o.tiles.push_back(x); }
-    tile("Memory", text("%.1f GiB", all - free), text("of %.1f, %.1f free", all, free), &memory, 1, full > 0.93);
-    if (power.percent >= 0) { const std::string part = text("%d %%", power.percent); if (power.discharging) tile("Battery", text("%.1f W", power.watts), part + " left, peak " + text("%.0f W", peak(battery)), &battery, 0, power.percent <= 20); else tile("Battery", part, power.charging ? "charging " + text("%.1f W", power.watts) : "plugged in", nullptr); }
+    tile("Memory", text("%.1f GiB", memory.recent.empty() ? all - free : memory.mean() * all), text("of %.1f, %.1f free", all, free), &memory, 1, "", all, 1, full > 0.93);
+    if (power.percent >= 0) { const std::string part = text("%d %%", power.percent); if (power.discharging) tile("Battery", text("%.1f W", battery.recent.empty() ? power.watts : battery.mean()), part + " left", &battery, 1, "", 1, 0, power.percent <= 20); else tile("Battery", part, power.charging ? "charging " + text("%.1f W", power.watts) : "plugged in", nullptr); }
     const long long up = s.value("uptime_seconds", 0LL); Tile x; x.title = "Server"; x.text = { "running  " + text("%lld:%02lld:%02lld", up / 3600, up / 60 % 60, up % 60), "requests " + grouped(t.value("requests", 0.0)), "written  " + grouped(t.value("answer_tokens", 0.0)), "waiting  " + grouped(s.value("waiting", 0.0)) + " of " + grouped(s.value("queue", 0.0)) };
     if (t.value("failed", 0.0) + t.value("restarts", 0.0) > 0) x.text.insert(x.text.begin() + 1, "failed   " + grouped(t.value("failed", 0.0)) + ", restarts " + grouped(t.value("restarts", 0.0)));
     o.tiles.push_back(x); return o;
@@ -205,8 +231,22 @@ Sheet Figures::sheet(const json & r) {
 
 struct LogView {
     std::string path; std::vector<std::string> lines; off_t size = -1; bool open = false; size_t back = 0; int row = 0, hint = 0, hint_end = 0, hint_left = 0, hint_right = 0; bool hide = false; double trouble = -1; // row: where the line to click is
+    std::string live; double made = -1, pace = 0; std::chrono::steady_clock::time_point then; // the last line while hexed reads or writes: only on the screen, never in the file
+    void follow(const json & r) {
+        live.clear(); if (!r.contains("status") || !r["status"].is_object() || !r["status"].contains("live")) { made = -1; return; }
+        const json & l = r["status"]["live"]; const std::string phase = l.value("phase", "?"); const auto now = std::chrono::steady_clock::now(); char b[80];
+        if (phase == "reading") {
+            made = -1; live = "reading: " + grouped(l.value("read_tokens", 0.0)) + " of " + grouped(l.value("prompt_tokens", 0.0)) + " tokens"; const double v = l.value("read_tokens_per_second", 0.0);
+            if (v > 0) { snprintf(b, sizeof b, ", %.0f tokens/s", v); live += b; }
+        } else if (phase == "answering") {
+            const double n = l.value("answer_tokens", 0.0), past = std::chrono::duration<double>(now - then).count(), mean = l.value("tokens_per_second", 0.0);
+            if (made < 0 || n < made) { made = n; then = now; pace = 0; } else if (past >= 0.9) { pace = (n - made) / past; made = n; then = now; } // a key or a click redraws in between: the speed stays that of a whole second
+            live = "writing: " + grouped(n) + " tokens"; if (pace > 0) { snprintf(b, sizeof b, ", %.1f tokens/s", pace); live += b; } if (mean > 0) { snprintf(b, sizeof b, ", %.1f on average", mean); live += b; }
+        } else made = -1;
+    }
     void look(const json & r) {
         if (r.contains("log") && r["log"].is_string()) path = r["log"].get<std::string>();
+        follow(r);
         if (r.contains("status") && r["status"].is_object()) { const json & t = r["status"]["totals"]; const double n = t.value("failed", 0.0) + t.value("restarts", 0.0); if (trouble >= 0 && n > trouble) { open = true; back = 0; } trouble = n; }
         if (path.empty()) return;
         const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK); struct stat st; if (fd < 0) return;
@@ -216,16 +256,18 @@ struct LogView {
         }
         close(fd);
     }
-    // The last lines that fit, broken to the width, the date left out.
+    // The last lines that fit, broken to the width, the date and the own address left out.
     std::vector<std::string> shown(size_t w, size_t height) {
         std::vector<std::string> all;
         for (std::string l : lines) {
             if (l.size() > 20 && l[4] == '-' && l[7] == '-' && l[10] == ' ') l.erase(0, 11);
+            if (l.size() > 19 && l.compare(8, 11, " 127.0.0.1 ") == 0) l.erase(8, 10); // this computer itself needs no address
             static const char * bad[] = { "engine is gone", "engine stopped", "signal", "dsp: ", "engine: ", "failed", "too long" }; bool red = false; for (const char * b : bad) red |= l.find(b) != std::string::npos;
             for (bool first = true; !l.empty() || first; first = false) { std::string cutout = fitted(l, first ? w : w - 2); const size_t at = cutout.rfind(' '); if (cutout.size() < l.size() && l[cutout.size()] != ' ' && at != std::string::npos && at > cutout.size() / 2) cutout.resize(at + 1); // between words
                 if (!first) while (!l.empty() && l[0] == ' ') { l.erase(0, 1); cutout = fitted(l, w - 2); }
                 const std::string part = (first ? "" : "  ") + cutout; l.erase(0, part.size() - (first ? 0 : 2)); all.push_back(std::string(red ? "\x1b[31m" : "\x1b[2m") + part + PLAIN + std::string(w - letters(part), ' ')); if (part.empty()) break; }
         }
+        if (!live.empty()) { const std::string part = fitted(live, w); all.push_back(part + std::string(w - letters(part), ' ')); }
         if (all.empty()) all.push_back("\x1b[2m" + fitted("nothing yet", w) + PLAIN + std::string(w - letters(fitted("nothing yet", w)), ' '));
         back = std::min(back, all.size() > height ? all.size() - height : 0); const size_t end = all.size() - back;
         std::vector<std::string> o(all.begin() + (std::ptrdiff_t) (end > height ? end - height : 0), all.begin() + (std::ptrdiff_t) end); while (o.size() < height) o.push_back(std::string(w, ' ')); return o;
@@ -248,7 +290,7 @@ static std::vector<std::string> picture(const Sheet & sheet, LogView & log, size
     std::vector<std::string> o; log.row = log.hint = 0; width = std::min<size_t>(width, 180); if (width < 20 || height < 4) return o;
     const size_t count = sheet.tiles.size(), columns = std::clamp<size_t>((width + 1) / 27, 1, std::max<size_t>(1, std::min<size_t>(4, count))), all = (count + columns - 1) / columns, top = side ? 0 : 1;
     size_t rows = 0, tall = 0, least = 0; bool track = true, found = false;
-    const auto fits = [&](size_t r, size_t h, size_t lines, bool bar) { if (top + (bar ? 5 : 4) + r * (h + 4) + (lines ? lines + 2 : 0) + 1 > height) return false; rows = r; tall = h; least = lines; track = bar; return found = true; };
+    const auto fits = [&](size_t r, size_t h, size_t lines, bool bar) { if (top + (bar ? 5 : 4) + r * (h + 5) + (lines ? lines + 2 : 0) + 1 > height) return false; rows = r; tall = h; least = lines; track = bar; return found = true; };
     if (log.open) for (size_t r = all; r >= 1 && !found; r--) for (size_t h = 8; h >= 2 && !found; h--) fits(r, h, 14, true);
     for (size_t lines : { 5, 3 }) for (size_t h = 8; h >= 2 && !found; h--) if (!log.open || lines == 3) fits(all, h, lines, true);
     for (size_t r = all; r >= 1 && !found; r--) for (size_t h : { 2, 1 }) if (!found) fits(r, h, 3, false);
@@ -261,10 +303,10 @@ static std::vector<std::string> picture(const Sheet & sheet, LogView & log, size
         o.push_back(side_by((sheet.progress >= 0 ? GREEN + bar(sheet.progress, (int) w) : FRAME + bar(0, (int) w)) + PLAIN));
     o.push_back(floor_of(width));
     for (size_t r = 0; r < rows; r++) {
-        const size_t first = r * columns, n = std::min(columns, count - first), each = (width - (n - 1)) / n; std::vector<std::string> lines(tall + 4); size_t left = 1;
+        const size_t first = r * columns, n = std::min(columns, count - first), each = (width - (n - 1)) / n; std::vector<std::string> lines(tall + 5); size_t left = 1;
         for (size_t i = 0; i < n; i++) {
             const size_t wide = i + 1 == n ? width - left + 1 : each; const Tile & t = sheet.tiles[first + i]; const auto b = tile(t, wide, tall); for (size_t j = 0; j < lines.size(); j++) lines[j] += (i ? " " : "") + b[j];
-            if (t.hint) { log.hint = (int) o.size() + 1; log.hint_end = log.hint + (int) tall + 3; log.hint_left = (int) left; log.hint_right = (int) (left + wide - 1); } left += wide + 1;
+            if (t.hint) { log.hint = (int) o.size() + 1; log.hint_end = log.hint + (int) tall + 4; log.hint_left = (int) left; log.hint_right = (int) (left + wide - 1); } left += wide + 1;
         }
         o.insert(o.end(), lines.begin(), lines.end());
     }

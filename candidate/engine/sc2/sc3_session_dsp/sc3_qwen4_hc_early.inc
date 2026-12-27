@@ -1,3 +1,10 @@
+#ifndef SC3_LOOP_SHIFT /* with SC3_ALIGN128 every function begins on a 128-byte line; 32 bytes of nop then keep the ends of these functions' long loops off such lines (sim-test/loop-starts.py --128) */
+#ifdef SC3_ALIGN128
+#define SC3_LOOP_SHIFT __asm__ __volatile__(".rept 8\n{ nop }\n.endr");
+#else
+#define SC3_LOOP_SHIFT
+#endif
+#endif
 /* Part of sc3_qwen4_hc_opt.c (SC3_QWEN4_HC_EARLY): the parts of the mix in one hand-off. Same numbers as the ordinary workers, bit for bit,
  * with fewer instructions per weight: the integer sums and the float scaling run in loops of their own, so that neither waits for the other. */
 #define SDOT(acc, w, x) acc = Q6_Vw_vrmpyacc_VwVbVb(acc, w, x) /* signed weights: no +128 to take off again */
@@ -170,7 +177,7 @@ INL int up8_fast(const struct sc3_hc_job *j, dma_ring *r, uint8_t *vtcm, uint32_
     }
     return 0;
 }
-int sc3_hc_early_up(struct sc3_hc_job *j, dma_ring *r, uint8_t *up, uint32_t tid) {
+int sc3_hc_early_up(struct sc3_hc_job *j, dma_ring *r, uint8_t *up, uint32_t tid) { SC3_LOOP_SHIFT
 #ifdef SC3_QWEN4_AHEAD
     if (j->then && j->over) { const int e = j->then(j->then_arg, r, tid); if (e) return e; } /* nothing if it has been called */
 #endif
