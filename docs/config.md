@@ -24,21 +24,51 @@ Made by cli/hexed/test/config_page.py from the program; change the table in cli/
 The first one that sets a value wins: flag, variable of your shell, `env` in the config file, `models` entry, section of the command, `args`, what fits the model, built-in value.
 `hexed config show` tells where every value comes from.
 
-## Settings
+## Loading the model: what it takes in memory
+
+Read once, when the model is loaded. A change needs a new start.
 
 | Flag | In the config file | Default | Values | Meaning |
 |---|---|---|---|---|
 | `-m, --model` | `model` |  |  | GGUF file to load |
 | `--table` | `table` |  |  | engram table, only for models with engram layers and only if it is not found by itself |
+| `-c, --ctx-size` | `ctx-size` | `32768` | 16 to 1048576 | tokens of context, prompt and answer together, rounded up to a multiple of 16; about 15 KB of memory each, 11 KB with q5_0 for keys and values |
+| `-ctk, --cache-type-k` | `cache-type-k` | `"q8_0"` | q8_0, q5_0, q4_0 | format of the cached keys; q5_0 and q4_0 save memory in long contexts and are less exact |
+| `-ctv, --cache-type-v` | `cache-type-v` | `"q8_0"` | q8_0, q5_0, q4_0 | format of the cached values; as for the keys |
+| `--compact` | `compact` | `false` |  | smaller kernels: less memory, slower |
+| `--sessions` | `sessions` | `0` | 0 to 10 | DSP sessions, 0 or 2 to 10; 0: as few as fit. More sessions are slower |
+| `--shared-memory` | `shared-memory` | `"on"` | on, off | one work area for all DSP sessions, which never work at the same time: about 560 MB less with two sessions; off: one for each, as before; also the variable `HOST_ENGINE_SHARED_MEMORY` |
+| `--ram-headroom` | `ram-headroom` |  | 0 to 64 | GB of memory that stay free beside the model; idle memory of other programs goes to zram and swap for it. Given: at least that much, or no start; otherwise 1, or what the others can give up |
+| `-t, --threads` | `threads` | `0` | 0 to 64 | threads that pack the weights while loading; 0: all |
+
+## Speed, power and the SSD
+
+How the machine works while hexed runs.
+
+| Flag | In the config file | Default | Values | Meaning |
+|---|---|---|---|---|
+| `-b, -ub, --ubatch-size` | `ubatch-size` | `4096` | 0 to 8192 | prompt tokens read together, an even number from 4; 0 reads one at a time |
+| `--power-mode` | `power-mode` | `"burst"` | burst, high_performance, sustained_high_performance, balanced, low_balanced, high_power_saver, power_saver, low_power_saver | clock and voltage of the DSP; also the variable `HOST_ENGINE_POWER_MODE` |
+| `--load-power-mode` | `load-power-mode` |  | burst, high_performance, sustained_high_performance, balanced, low_balanced, high_power_saver, power_saver, low_power_saver | the same while the model loads, for example low_power_saver against heat; otherwise power-mode counts there, too |
+| `--ssd-awake` | `ssd-awake` | `10` | 0 to 86400 | seconds the SSD stays awake after an answer, or always, or off; needs the helper |
+
+## Drafting
+
+Faster writing by guessing ahead: [drafting.md](drafting.md).
+
+| Flag | In the config file | Default | Values | Meaning |
+|---|---|---|---|---|
 | `-md, --model-draft` | `model-draft` |  |  | drafter's file (.df2, with its .books beside it): a small second model guesses tokens, the model checks them; faster for most texts, the same probabilities |
 | `--draft-text` | `draft-text` | `false` |  | guess from the conversation itself: text that comes again is written faster; needs no second model, and is always on with one |
 | `--draft-max` | `draft-max` | `5` | 0 to 7 | most tokens guessed at a time; 0: no drafting |
-| `-a, --alias` | `alias` |  |  | model name in the API; otherwise the file name without .gguf |
-| `-c, --ctx-size` | `ctx-size` | `32768` | 16 to 1048576 | tokens of context, prompt and answer together, rounded up to a multiple of 16; about 15 KB of memory each, 11 KB with q5_0 for keys and values |
+
+## Answers
+
+What the model writes. A request to the server may give its own values.
+
+| Flag | In the config file | Default | Values | Meaning |
+|---|---|---|---|---|
 | `-n, --predict` | `predict` | `8192` | 1 to 1048576 | most tokens of one answer; a request may ask for fewer |
-| `-b, -ub, --ubatch-size` | `ubatch-size` | `4096` | 0 to 8192 | prompt tokens read together, an even number from 4; 0 reads one at a time |
-| `-ctk, --cache-type-k` | `cache-type-k` | `"q8_0"` | q8_0, q5_0, q4_0 | format of the cached keys; q5_0 and q4_0 save memory in long contexts and are less exact |
-| `-ctv, --cache-type-v` | `cache-type-v` | `"q8_0"` | q8_0, q5_0, q4_0 | format of the cached values; as for the keys |
 | `--temp` | `temp` |  | 0 to 100 | temperature; 0 always takes the most likely token; otherwise the model's own value |
 | `--top-p` | `top-p` |  | 0 to 1 | sample from the most likely tokens that together reach this share; otherwise the model's own value |
 | `--top-k` | `top-k` |  | 0 to 1000000 | sample from this many tokens at most, 0 for all; otherwise the model's own value |
@@ -50,26 +80,40 @@ The first one that sets a value wins: flag, variable of your shell, `env` in the
 | `--reasoning-effort` | `reasoning-effort` |  | xhigh, high, low, off | how much the model reasons before it answers; otherwise its template decides |
 | `--chat-template-file` | `chat-template-file` |  |  | Jinja chat template instead of the model's own |
 | `--chat-template-kwargs` | `chat-template-kwargs` |  |  | extra variables for the template, a JSON object |
+
+## Server and network
+
+How programs reach the model, and what is written down.
+
+| Flag | In the config file | Default | Values | Meaning |
+|---|---|---|---|---|
 | `--host` | `host` |  |  | address to listen on: 0.0.0.0 for everywhere; here takes only 127.0.0.1 |
 | `--port` | `port` |  | 0 to 65535 | port to listen on: 8642 for everywhere; 0 takes any free one, as here does |
-| `--network-access` | not allowed | `"listed"` | listed, open, off | websites for Pi in its sandbox: those listed in the config file, every public one, or none; wins over harness.network-access there (only here) |
-| `--sandbox-access` | not allowed |  |  | what of yours the sandbox may use, separated by commas: shell (shell settings), git (name and settings), ssh (your keys through the SSH agent), github (your login, as a token the model could read), or all; adds to harness.access in the config file (only here) |
-| `--fresh` | not allowed |  |  | leaves out what is remembered of the last start: only the config file and the options given now |
-| `--no-sidebar` | not allowed |  |  | Pi alone, without the tabs Monitor and Terminal beside it (only here) |
-| `--no-sandbox` | not allowed |  |  | Pi sees all your files and the whole network (only here) |
-| `--power-mode` | `power-mode` | `"burst"` | burst, high_performance, sustained_high_performance, balanced, low_balanced, high_power_saver, power_saver, low_power_saver | clock and voltage of the DSP; also the variable `HOST_ENGINE_POWER_MODE` |
-| `--load-power-mode` | `load-power-mode` |  | burst, high_performance, sustained_high_performance, balanced, low_balanced, high_power_saver, power_saver, low_power_saver | the same while the model loads, for example low_power_saver against heat; otherwise power-mode counts there, too |
-| `--ram-headroom` | `ram-headroom` |  | 0 to 64 | GB of memory that stay free beside the model; idle memory of other programs goes to zram and swap for it. Given: at least that much, or no start; otherwise 1, or what the others can give up |
-| `--shared-memory` | `shared-memory` | `"on"` | on, off | one work area for all DSP sessions, which never work at the same time: about 560 MB less with two sessions; off: one for each, as before; also the variable `HOST_ENGINE_SHARED_MEMORY` |
-| `--compact` | `compact` | `false` |  | smaller kernels: less memory, slower |
-| `--sessions` | `sessions` | `0` | 0 to 10 | DSP sessions, 0 or 2 to 10; 0: as few as fit. More sessions are slower |
-| `-t, --threads` | `threads` | `0` | 0 to 64 | threads that pack the weights while loading; 0: all |
-| `--ssd-awake` | `ssd-awake` | `10` | 0 to 86400 | seconds the SSD stays awake after an answer, or always, or off; needs the helper |
-| `--log-file` | `log-file` |  |  | log of the engine and the server; new lines are added at the end |
+| `-a, --alias` | `alias` |  |  | model name in the API; otherwise the file name without .gguf |
 | `--api-key` | not allowed |  |  | key that clients must send; others can see it in the process list, so prefer the key file (only everywhere); also the variable `HEXED_API_KEY` |
 | `--api-key-file` | `api-key-file` |  |  | file with the key; made on the first start (only everywhere) |
 | `--no-auth` | not allowed |  |  | no key: everyone who can reach this machine can use the model (only everywhere) |
 | `--no-monitor` | `no-monitor` |  |  | log lines instead of the monitor (only everywhere) |
+| `--log-file` | `log-file` |  |  | log of the engine and the server; new lines are added at the end |
+
+## Only `hexed here`: Pi, its window and its sandbox
+
+What the coding agent sees and can reach: [here.md](here.md).
+
+| Flag | In the config file | Default | Values | Meaning |
+|---|---|---|---|---|
+| `--network-access` | not allowed | `"listed"` | listed, open, off | websites for Pi in its sandbox: those listed in the config file, every public one, or none; wins over harness.network-access there (only here) |
+| `--sandbox-access` | not allowed |  |  | what of yours the sandbox may use, separated by commas: shell (shell settings), git (name and settings), ssh (your keys through the SSH agent), github (your login, as a token the model could read), or all; adds to harness.access in the config file (only here) |
+| `--no-sandbox` | not allowed |  |  | Pi sees all your files and the whole network (only here) |
+| `--no-sidebar` | not allowed |  |  | Pi alone, without the tabs Monitor and Terminal beside it (only here) |
+
+## This start only
+
+What is remembered of the last start: see Order above.
+
+| Flag | In the config file | Default | Values | Meaning |
+|---|---|---|---|---|
+| `--fresh` | not allowed |  |  | leaves out what is remembered of the last start: only the config file and the options given now |
 
 ## Limits of the server
 
