@@ -53,7 +53,7 @@ struct sc3_moef {
     uint32_t cnt[8]; atomic_uint ended, sums; /* pieces of each share, of gate and up as of down (sc3_moe_few_deal.h); shares whose down is done; the next part of the sums */
 #endif
     uint32_t ne, expert[SC3_MOEF_NE]; uint8_t users[SC3_MOEF_NE], user[SC3_MOEF_NE][SC3_MOEF_M]; /* the distinct experts in loading order; for each the results it gives: token * 8 + rank */
-    uint32_t tight, nx, at_x[7], slot_b, sh_b, shd_b, act_x_b, act_h_b, o_sh, o_x, o_xf, o_lg, o_r, o_h, o_gu, o_dn, o_shd, need; /* o_shd: the shared down that is multiplied directly */
+    uint32_t tight, nx, at_x[7], slot_b, sh_b, shd_b, act_x_b, act_h_b, x3, dn3, o_x3, o_sh, o_x, o_xf, o_lg, o_r, o_h, o_gu, o_dn, o_shd, need; /* o_shd: the shared down that is multiplied directly; x3: every token's input is there a second time, at o_x3, for sc3_iq3s_strips, dn3: down's inputs are there for it only */
     struct { _Alignas(128) uint32_t due; } cw[8]; /* the thread's part of carry has not been waited for */
 #ifdef SC3_MOEU
     uint32_t unit; /* 1: the shared expert goes through the matrix unit, whose lock thread 7 then holds. Places: the inputs, x and hidden values; results, banks and scales of its products; pairs of strips of gate and up; stored strips and pairs of down */

@@ -63,6 +63,9 @@ INL int act_s32(uint32_t m) { return m == 646u || m == 649u || m == 740u || m ==
 #else
 #define AV_740(m)
 #endif
+#ifdef SC3_IQ3_SCALAR
+uint32_t sc3_qk_iq3s;
+#endif
 #ifdef SC3_QK_SWITCH
 uint32_t sc3_qk_off;
 #endif
@@ -699,6 +702,9 @@ STRIPS(743, fk_two_bit(743u, s, act, nb)) STRIPS(746, strip_pk(746u, s, act, nb)
 #endif
 #if __HVX_ARCH__ >= 79
 #include "sc3_iq3_loops.inc"
+#ifdef SC3_IQ3_SCALAR
+#include "sc3_iq3_scalar.inc"
+#endif
 #ifdef SC3_ALL_FORMATS
 #include "sc3_iq2_loops.inc"
 #endif
@@ -902,6 +908,11 @@ uint32_t sc3_qk_code(uint32_t mode, uint32_t what, const void **at) {
 #define CODE(f, lines) do { *at = (const void *)(uintptr_t)(f); return lines; } while (0)
 #if defined SC3_ALL_FORMATS && defined SC3_TWO_TOK && defined SC3_QK_SCALAR && defined SC3_QK_ACT_FAST && __HVX_ARCH__ >= 79
     const int sca = mode == 740u && SC3_QK_ON(SC3_QK_P_SCALAR);
+#ifdef SC3_IQ3_SCALAR
+    if (what >= 3u && !SC3_QK_IQ3S) return 0u;
+    if (mode == 761u || mode == 762u) { const int x = mode == 761u; if (what == 3u) CODE(x ? sc3_iq3_761s3 : sc3_iq3_762s3, x ? 34u : 36u); if (what == 4u) CODE(sc3_iq3s_act, 20u); if (what == 5u) CODE(x ? sc3_iq3_761s1 : sc3_iq3_762s1, x ? 24u : 27u); if (what == 6u) CODE(x ? sc3_iq3_761s2 : sc3_iq3_762s2, x ? 29u : 31u); }
+#endif
+    if (what >= 3u) { if (sca && what == 3u && SC3_QK_IQ3S) CODE(sca_3, 32u); return 0u; }
     if (what == 0u) { if (sca) CODE(sca_act, 23u); if (act_fast_ok(mode) && SC3_QK_ON(SC3_QK_P_ACT)) CODE(act_fast, 48u); return 0u; }
     if (what == 2u && !sc3_qk_two_ok(mode)) return 0u;
     switch (mode) {

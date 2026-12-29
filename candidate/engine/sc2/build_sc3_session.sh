@@ -67,7 +67,7 @@ if [ -n "$sc3_model" ]; then
   sc3_fast=0; if [ "$sc3_model" = quasar ]; then sc3_fast=${SC3_QUASAR_FAST:-1}; fi
   # Drafting with fast checks, the lean and shared work area and the newer kernels, as they passed 30,000 generated tokens on an X2 (2026-12-26); both ways of the kernels stay in the library (QK_SWITCH), as tested. Below v81
   # there is no drafting and the work area is shared anyway.
-  if [ "$sc3_fast" = "1" ] && [ "$SC3_DSP" = v81 ]; then for sc3_x in PP_SMALL DFLASH2 S_LEAN DF2_OWN QK_SCALAR QK_ACT_FAST PP_BYTES_FAST CALM_WAITS QK_SWITCH; do eval ": \"\${SC3_$sc3_x:=1}\"; export SC3_$sc3_x"; done; fi
+  if [ "$sc3_fast" = "1" ] && [ "$SC3_DSP" = v81 ]; then for sc3_x in PP_SMALL DFLASH2 S_LEAN DF2_OWN QK_SCALAR QK_ACT_FAST IQ3_SCALAR PP_BYTES_FAST CALM_WAITS QK_SWITCH; do eval ": \"\${SC3_$sc3_x:=1}\"; export SC3_$sc3_x"; done; fi
   echo "build_sc3_session: default switches for $sc3_model$([ "$sc3_fast" != "1" ] || echo ", with the fastest tested options")"
 fi
 # --- end of default switches
@@ -922,7 +922,7 @@ if [ "${SC3_QWEN4_GDN_OPT:-0}" = "1" ]; then
   EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QWEN4_GDN_OPT=1"
   if [ "${SC3_QWEN4_GDN_OPT2:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QWEN4_GDN_OPT2=1"; fi
   if [ "${SC3_QWEN4_GDN_EARLY:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QWEN4_GDN_EARLY=1"; fi
-  for f in SC3_QWEN4_GDN_LATE_Z SC3_QWEN4_FA_EARLY SC3_QWEN4_FA_ROWS SC3_QWEN4_GDN_LAZY SC3_QWEN4_MOE_STREAM SC3_QWEN4_AHEAD SC3_QWEN4_FA_TILES SC3_PP_SMALL SC3_DFLASH2 SC3_TWO_STAGE SC3_S_LEAN SC3_DF2_OWN SC3_QK_SCALAR SC3_PP_BYTES_FAST SC3_CALM_WAITS SC3_QK_ACT_FAST SC3_QK_SWITCH SC3_PP_FIVE; do if [ "${!f:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -D$f=1"; fi; done
+  for f in SC3_QWEN4_GDN_LATE_Z SC3_QWEN4_FA_EARLY SC3_QWEN4_FA_ROWS SC3_QWEN4_GDN_LAZY SC3_QWEN4_MOE_STREAM SC3_QWEN4_AHEAD SC3_QWEN4_FA_TILES SC3_PP_SMALL SC3_DFLASH2 SC3_TWO_STAGE SC3_S_LEAN SC3_DF2_OWN SC3_QK_SCALAR SC3_IQ3_SCALAR SC3_PP_BYTES_FAST SC3_CALM_WAITS SC3_QK_ACT_FAST SC3_QK_SWITCH SC3_PP_FIVE; do if [ "${!f:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -D$f=1"; fi; done
 fi
 if [ "${SC3_QWEN4_MOE_POOL:-0}" = "1" ]; then
   EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_QWEN4_MOE_POOL=1"

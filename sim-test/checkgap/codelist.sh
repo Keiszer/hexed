@@ -3,7 +3,7 @@
 cd "$(dirname "$0")/../.."; O=${1:?}; mkdir -p "$O"; python3 -I - "$O" <<'P'
 import sys
 s=open('candidate/engine/sc2/sc3_session_dsp/sc3_moe_few.inc').read(); a=s.index('#define CODE_MOST'); c=s[a:s.index('void sc3_moef_reset(struct',a)]
-F={'good':('',''),'no-pairs':('1u + ((i - 3u) & 1u)','1u'),'twice':('at[j] != p','0'),'down-lost':('i < CODE_MOST; i++','i < 7u; i++')}
+F={'good':('',''),'no-pairs':('what = x ? 4u : w / 3u','what = x ? 4u : w / 3u ? 1u : 0u'),'twice':('at[j] != p','0'),'down-lost':('i < 13u; i++','i < 9u; i++')}
 for k,(x,y) in F.items(): assert k=='good' or c.count(x)==1,k; open(sys.argv[1]+'/'+k+'.c','w').write('#include "list_main.h"\n'+(c.replace(x,y) if x else c)+'#include "list_run.h"\n')
 P
 cat > "$O/list_main.h" <<'C'
@@ -11,9 +11,10 @@ cat > "$O/list_main.h" <<'C'
 #include <stdio.h>
 #include <string.h>
 #define SC3_QK_SWITCH 1
-enum { SC3_MOEQ_GATE = 1 }; struct sc3_moef { uint32_t mode[7]; };
+enum { SC3_MOEQ_GATE = 1 }; struct sc3_moef { uint32_t mode[7], x3, dn3; }; static uint32_t sc3_qk_iq3s;
+#define SC3_QK_IQ3S sc3_qk_iq3s
 static uint8_t mem[64][128 * 64] __attribute__((aligned(128))); static int act(uint32_t m) { return m == 740u ? 0 : 1; } /* two functions prepare inputs */
-static uint32_t sc3_qk_code(uint32_t m, uint32_t w, const void **at) { if (m == 999u || (m == 646u && w == 2u)) return 0; *at = w ? mem[2 + (m % 20u) * 2 + w - 1] + 32 : mem[act(m)] + 32; return 10u + w; }
+static uint32_t sc3_qk_code(uint32_t m, uint32_t w, const void **at) { if (w > 2u || m == 999u || (m == 646u && w == 2u)) return 0; *at = w ? mem[2 + (m % 20u) * 2 + w - 1] + 32 : mem[act(m)] + 32; return 10u + w; }
 static const void *seen[16]; static int ns; static void Q6_l2fetch_AP(void *p, uint64_t c) { if ((uintptr_t)p % 128 || c >> 32 != 128 || (c >> 16 & 0xFFFF) != 128 || !(c & 0xFF)) { printf("FAIL request\n"); } seen[ns++] = p; }
 C
 cat > "$O/list_run.h" <<'C'

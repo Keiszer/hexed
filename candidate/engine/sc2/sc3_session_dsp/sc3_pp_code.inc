@@ -50,13 +50,13 @@ static uint32_t sc3_one_piece(uint32_t step, uint32_t k, const void **at) {
                       { AT(sc3_gdn_lazy_take), 0, SC3_BY(35, 36) }, /* sc3_gdn_lazy_take sc3_gdn_lazy_ahead sc3_gdn_lazy_fold sc3_gdn_lazy_step sc3_gdn_lazy_head */
                       { AT(sc3_gdn_early_share), 0, SC3_BY(17, 19) }, /* sc3_gdn_early_share */
                       { AT(sc3_qk_fifo_to), 0, SC3_BY(11, 14) }, /* sc3_qk_fifo_to sc3_qk_run_slots sc3_qk_run_init sc3_qk_run_push sc3_qk_run_take */
-                      { AT(sc3_qk_strips), 0, 5 }, /* sc3_qk_strips */
+                      { AT(sc3_qk_strips), 0, SC3_BY(8, 5) }, /* sc3_qk_strips */
                       { AT(sc3_qk_strips), 323, SC3_BY(46, 47) }, /* strips_752 strips_753 strips_756 */
                       { AT(sc3_qk_act), SC3_BY(79, 78), 48 }, /* act_fast */
                       { AT(sc3_gdn_run_one_token), 0, 12 } }, /* sc3_gdn_run_one_token */
         one_exp[] = { { AT(sc3_moeo_pick), 0, SC3_BY(53, 59) }, /* sc3_moeo_pick sc3_moeo_step */
                       { AT(sc3_moeo_step), SC3_BY(53, 76), SC3_BY(18, 17) }, /* down_stream sc3_moeo_run meet */
-                      { AT(sc3_moeo_step), SC3_BY(271, 301), 16 } }, /* next_share own_rows wait_share */
+                      { AT(sc3_moeo_step), SC3_BY(275, 301), 16 } }, /* next_share own_rows wait_share */
         one_att[] = { { AT(sc3_fa_early_share), 0, 75 }, /* sc3_fa_early_share */
                       { AT(sc3_fat_load), 0, 50 }, /* sc3_fat_load sc3_fae_load sc3_fat_take sc3_fak_move sc3_fat_rows */
                       { AT(sc3_fat_plan), 0, 24 }, /* sc3_fat_plan sc3_fak_plan */

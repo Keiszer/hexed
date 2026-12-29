@@ -9364,6 +9364,9 @@ static void sc3_process(struct sc3_ctx *c) {
 #ifdef SC3_QK_SWITCH /* before anything of this request runs; the other threads are idle */
             sc3_qk_off = (req.op == SC3_OP_QWEN4_CHAIN_BATCH ? (req.mode >> 18 & 0xFFu) << 8 : req.op == SC3_OP_QWEN4_CHAIN ? req.R : 0u) & SC3_QK_P_ALL;
 #endif
+#ifdef SC3_IQ3_SCALAR
+            sc3_qk_iq3s = req.op == SC3_OP_QWEN4_CHAIN_BATCH && (req.mode >> 26 << 24 & SC3_FEW_IQ3S) != 0u;
+#endif
 #ifdef SC3_ONE
 #ifdef SC3_QWEN4_MOE_STREAM
             sc3_moeo_even = req.op == SC3_OP_QWEN4_CHAIN && req.mode == 0u && (req.R & SC3_ONE_EVEN) != 0u;

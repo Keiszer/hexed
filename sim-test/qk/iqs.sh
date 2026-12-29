@@ -1,0 +1,9 @@
+#!/bin/bash
+# iqs.sh OUT: kernels 761 and 762 with scalar inputs against the scheduled loops, bits and cycles (with stalls); then planted faults that must fail. DSP=v79. XDEFS: more switches; ONLY=0: no faults; CPUS: cores, two are enough
+. "$(dirname "$0")/../chip/env.sh"; V=${DSP:-v81}; H=$(cd "$(dirname "$0")" && pwd); W=$H/../../candidate/engine; O=${1:?folder}; mkdir -p "$O"; cd "$O" || exit 2; Q=$(ls -d $SDK/rtos/qurt/compute$V*/include/qurt | head -1)
+export O H V; export I="-I$W/sc2 -I$W/sc2/sc3_session_dsp -I$W/dsp -I$Q -I$Q/.. -I$SDK/incs -I$SDK/incs/stddef" D="-DSC3_ALL_FORMATS=1 -DSC3_TWO_TOK=1 -DSC3_QK_ACT_FAST=1 -DSC3_QK_SCALAR=1 -DSC3_QK_SWITCH=1 -DSC3_IQ3_SCALAR=1 $XDEFS" F="$(chip_flags $V) -fvectorize -fno-lto -G0 -fdata-sections -fpic $(xqf $V) -O2 -fPIC -w"
+do_() { taskset -c ${CPUS:-6-9} nice -n 5 "$@"; }; export -f do_
+for f in $W/dsp/gemv_kernels.c $W/dsp/elem_hvx.c; do do_ $X86 $B/hexagon-clang $F $D $I -c $f -o $(basename $f .c).o > cc.log 2>&1 < /dev/null || { grep error cc.log | head -5; exit 6; }; done
+one() { b=$1; do_ $X86 $B/hexagon-clang $F $D $I -DIQS_BUG=$b -c $H/iqs_main.c -o m$b.o > cc$b.log 2>&1 < /dev/null && do_ $X86 $B/hexagon-clang $(chip_flags $V) -G0 m$b.o gemv_kernels.o elem_hvx.o -lhexagon -lm -o m$b.elf >> cc$b.log 2>&1 < /dev/null || { grep -E 'rror' cc$b.log | head -5; echo "$b: NOT BUILT"; return; }
+  do_ timeout ${LIMIT:-100} $X86 $B/hexagon-sim $([ $b = 0 ] && echo --timing) --m$V --simulated_returnval m$b.elf > m$b.log 2>&1 < /dev/null; p=$(grep -E '^(PASS|FAIL)$' m$b.log | tail -1); if [ $b = 0 ]; then grep -E '^76|cases|^FAIL ' m$b.log | head -${LINES_:-14}; echo "$V: ${p:-NO RESULT $(tail -1 m$b.log | cut -c1-120)}"; else echo "fault $b: ${p:-NO RESULT}, $(grep -c '^FAIL ' m$b.log) places"; fi; }
+export -f one; export X86 B SDK QEMU_LD_PREFIX CPUS LIMIT; printf '%s\n' ${ONLY:-0 1 2 3 4} | xargs -P ${JOBS:-2} -I{} bash -c 'one {}'

@@ -45,6 +45,17 @@
 #define SC3_QK_P_BYTES  8192u  /* SC3_PP_BYTES_FAST */
 #define SC3_QK_P_CALM   16384u /* SC3_CALM_WAITS */
 #define SC3_QK_P_ALL    30720u
+/* SC3_IQ3_SCALAR: kernels for 761 and 762 with inputs in scalar registers, up to three at a time (sc3_iq3_scalar.inc), and 740 for three and more inputs in one go, where they are the faster ones.
+ * Only the experts' step of small batches uses them (sc3_moe_few.inc). 1 while a request runs that asked for it. */
+#ifdef SC3_IQ3_SCALAR
+extern uint32_t sc3_qk_iq3s;
+#define SC3_IQ3S_ACT(K) ((K) / 256u * 2304u) /* bytes of an input as sc3_iq3s_act prepares it, the same for both formats; K 512 to 2,048 */
+int sc3_iq3s_act(const float *x, uint8_t *act, uint32_t b0, uint32_t b1);
+void sc3_iq3s_strips(uint32_t mode, const uint8_t *strip, const uint8_t *const *act, uint32_t K, uint32_t n, HVX_Vector *const *out, uint32_t users);
+#define SC3_QK_IQ3S sc3_qk_iq3s
+#else
+#define SC3_QK_IQ3S 0u
+#endif
 #ifdef SC3_QK_SWITCH
 extern uint32_t sc3_qk_off;
 #define SC3_QK_ON(part) (!(sc3_qk_off & (part)))
