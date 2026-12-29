@@ -27,6 +27,7 @@ struct sc3_pxf {
     void (*take)(const struct sc3_pxf *o, uint32_t u, uint32_t tid); const void *arg; uint32_t ntake; /* takes the first ntake units from VTCM instead */
     void (*ahead)(const struct sc3_pxf *o, uint32_t k); uint32_t nahead;        /* asks for what take will read from memory, in nahead parts, one at each thread's start and after each of the first strips */
     void (*side)(const struct sc3_pxf *o, uint32_t k, uint32_t tid); uint32_t nside; uint64_t side_w; uint8_t *side_v; uint32_t side_b; /* other work in nside parts, which needs side_b bytes (a multiple of 1,024) from side_w at side_v in VTCM */
+    uint8_t *top; uint32_t top_have;                                            /* or NULL: 128 bytes a strip for its largest weights, format 752: have 0: this pass writes them, 1: it uses them (sc3_qk_bytes_kept) */
     int (*after)(const struct sc3_pxf *o, void *ring, uint32_t tid);            /* or NULL: once a thread, when every strip is on its way and the places of sc3_pxf_gap are free: asks for transfers of a later step, which this one neither counts nor waits for. Negative: an error */
 #ifdef SC3_PP_PROF
     uint64_t (*pf)[48]; uint32_t pw, pd;                                        /* times by thread: waiting for transfers goes from column pd to pw */

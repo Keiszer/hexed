@@ -30,6 +30,15 @@ guesses that it goes on in the same way. That needs no files and hardly any memo
 
 First measurement, one run each: a file of 75 lines printed again with a class renamed took 108.9 tokens per second with both, 93.4 with the drafter alone.
 
+Without a drafter, on the X2 Elite with the processor limited to 2.8 GHz (one pass each):
+
+| Text | With `--draft-text`, tokens/s | Without drafting, tokens/s |
+|---|---|---|
+| A file of 81 lines printed again, a class renamed | 89.4 | 40.7 |
+| Code, 700 tokens | 41.6 | 40.7 |
+| Story, 700 tokens | 40.8 | 40.8 |
+| Maths, 700 tokens | 43.9 | 40.6 |
+
 ## Setup
 
 hexed needs two files with the same name in one folder. Neither is a GGUF:
@@ -68,6 +77,19 @@ is best squeezed through 512 numbers. That matrix only finds candidates; the eng
 Some main models carry several streams from layer to layer (Qwen4 does). What a drafter reads from such a model can be their mean or the layer's own mix of them. If the drafter's
 `config.json` names it (`aux_hidden_state`: `hc_mean` or `hc_mix`), that counts. Otherwise `brew` tries both on the sample texts and takes the one with which the drafter better guesses what the main model would
 write. It prints both shares. It warns if the drafter hardly ever guesses right: then it probably belongs to another main model.
+
+**A smaller drafter:** `--quant Q4` stores most of the drafter with 4 bits a weight instead of 8 and writes `NAME-Q4.df2` and `NAME-Q4.books`. It works on the original weights as above, or on a finished
+8-bit file, which takes no main model and no other option:
+
+```bash
+hexed brew model.df2 --quant Q4
+```
+
+`model.books` has to lie beside it and is copied. Small matrices (keys, values, the convolutions' kernels, the selector) keep 8 bits, because they are few bytes and matter most. For Swift's drafter the file has 213 MB
+instead of 402. On the Snapdragon 8 Elite a draft takes 4.5 ms instead of 7.5, and about 1.7 % fewer of the drafted tokens are kept: about 3 % more tokens a second (calculated). With little memory there is a second gain:
+the 190 MB saved can go to a faster form of some of the main model's weights. hexed does that by itself, but only beyond the memory that stays free. On a device with 16 GB and a context of 32,768 tokens some or all of them fit with the usual reserve of 1 GB, depending on the prompt and on other programs, and all of them with
+`--ram-headroom 0.3`: then about 10 % more tokens a second than with 8 bits and the usual reserve of 1 GB, and 5 % with 8 bits and 0.3. On the Snapdragon X2 the gain is not measured yet; it is expected to be much smaller.
+An older hexed cannot read a file with 4 bits.
 
 **Other main models:** all sizes come from the drafter, so any DFlash2 drafter can be converted whose main model llama.cpp can run and give inner values for. The `.df2` file says everything about itself in its
 header (`cli/quasar/df2_head.h`), and the engine decides by it whether it can draft with the file. Its program for the NPU is still built for one size (width 2,048, 5 layers, main model Qwen4 35B); it says so

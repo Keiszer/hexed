@@ -15,6 +15,7 @@
 #include <cmath>
 #include <csignal>
 #include <fcntl.h>
+#include <functional>
 #include <linux/fs.h>
 #include <memory>
 #include <map>
@@ -366,34 +367,60 @@ std::vector<char> fitting(const Rows & W, const int32_t * next, size_t count, co
 
 // ---- writing ----
 uint16_t half(float f) { return ggml_fp32_to_fp16(f); }
+typedef std::function<bool(uint32_t, uint32_t, float *)> RowOf; // output r of matrix i as numbers, with zeros up to K; false: nothing but filling
+// The smallest exponent for which no sum of inputs (at most 2^17.5 as a vector) leaves 16 bits; above 16: the row has to be made smaller
+int exponent(int64_t sq) { const float v = (float) sq * (32.0f * 1.01f); uint32_t u; memcpy(&u, &v, 4); const int e = ((int) (u >> 23) - 125) >> 1; return e < 10 ? 10 : e; }
+struct Numbers { std::vector<int8_t> v; std::vector<float> d; double off = 0, all = 0; }; // a matrix as whole numbers, d: each output's step; off, all: squared error, and of the weights
+// 4 bits: for every output the step with the least squared error. It may be far below the largest weight: single large weights must not make all others coarse. With few inputs it may also be above a seventh of the largest
+Numbers plain_four(const df2::Mat2 & m, uint32_t i, const RowOf & row) {
+    Numbers n; n.v.resize((size_t) m.R * m.K); n.d.assign(m.R, 1.f); double off = 0, all = 0; std::string error;
+    #pragma omp parallel for schedule(dynamic, 16) reduction(+ : off, all)
+    for (uint32_t r = 0; r < m.R; r++) { Floats x(m.K); float top = 0, bs = 1, be = INFINITY;
+        try { row(i, r, x.data()); for (float q : x) { if (!std::isfinite(q)) refuse("a weight of the drafter is not a number"); top = std::max(top, std::fabs(q)); } } catch (const std::exception & e) { // none may leave a parallel part
+            #pragma omp critical
+            error = e.what();
+            continue; }
+        if (top == 0) continue; const auto whole = [](float q) { return std::max(-7.f, std::min(7.f, std::nearbyint(q))); };
+        float d = top / 4.3f; for (int c = 0; c < 126; c++, d *= .97f) { float e = 0; for (float q : x) { const float u = q - whole(q / d) * d; e += u * u; } if (e < be) { be = e; bs = d; } }
+        n.d[r] = bs; off += be; for (uint32_t k = 0; k < m.K; k++) { n.v[(size_t) r * m.K + k] = (int8_t) whole(x[k] / bs); all += (double) x[k] * x[k]; } }
+    if (!error.empty()) refuse(error); n.off = off; n.all = all; return n; }
 struct Writer {
-    const Drafter & f; const Short & sh; const df2::Plan & p; uint8_t * o;
-    bool row(uint32_t i, uint32_t r, float * x) const { // output r of matrix i; false: nothing but filling
-        const df2::Mat2 & m = p.m[i]; std::fill(x, x + m.K, 0.f); if (r >= m.rows) return false; const df2::Shape & s = f.s;
-        if (i == s.p()) { for (uint32_t k = 0; k < m.cols; k++) x[k] = sh.P[(size_t) k * sh.rank + r]; return true; } if (i == s.a()) { memcpy(x, &sh.A[(size_t) r * sh.rank], 4u * m.cols); return true; }
-        const Tensor * t = i == df2::FC ? f.fc : i == s.sel() ? f.select : f.layers[(i - 1) / df2::PER].m[(i - 1) % df2::PER]; t->read((uint64_t) r * m.cols, m.cols, x); return true; }
-    // sh: the smallest exponent for which no sum of inputs (at most 2^17.5 as a vector) leaves 16 bits; above 16: the row has to be made smaller
-    static int exponent(int64_t sq) { const float v = (float) sq * (32.0f * 1.01f); uint32_t u; memcpy(&u, &v, 4); const int e = ((int) (u >> 23) - 125) >> 1; return e < 10 ? 10 : e; }
-    void strip(uint32_t i, uint32_t s) const {
-        const df2::Mat2 & m = p.m[i]; const bool a = i == f.s.a(); const uint64_t pair = (uint64_t) m.K / 32 * 2048, in = s / 2 * pair; uint64_t blk = in / SC3_DF2_BLK; uint8_t * bank, * scale;
-        if (a) { const uint32_t g = (uint32_t) (blk / (SC3_DF2_GROUP - 1)), n = s - g * (SC3_DF2_GROUP - 1) * (uint32_t) (SC3_DF2_BLK / pair) * 2; uint8_t * b = o + p.stream + (uint64_t) (m.blk + g * SC3_DF2_GROUP) * SC3_DF2_BLK; bank = b + n * 256; scale = b + SC3_DF2_BLK / 2 + n * 128; blk += g + 1; }
-        else { uint8_t * b = o + p.sec[f.s.section_of(i)].at; bank = b + m.bank + s * 256; scale = b + m.scale + s * 128; }
-        uint8_t * t = o + p.stream + (m.blk + blk) * SC3_DF2_BLK + in % SC3_DF2_BLK + s % 2 * 1024; Floats x(m.K); std::vector<int> v(m.K);
+    const df2::Shape & s; const df2::Plan & p; uint8_t * o; const RowOf & row;
+    void strip(uint32_t i, uint32_t t0, const Numbers * four) const {
+        const df2::Mat2 & m = p.m[i]; const bool a = i == s.a(); const uint32_t tile = four ? 1024 : 2048, gr = s.group(); const uint64_t pair = (uint64_t) m.K / 32 * tile, in = t0 / 2 * pair; uint64_t blk = in / SC3_DF2_BLK; uint8_t * bank, * scale;
+        if (a) { const uint32_t g = (uint32_t) (blk / (gr - 1)), n = t0 - g * (gr - 1) * (uint32_t) (SC3_DF2_BLK / pair) * 2; uint8_t * b = o + p.stream + (uint64_t) (m.blk + g * gr) * SC3_DF2_BLK; bank = b + n * 256; scale = b + SC3_DF2_BLK / 2 + n * 128; blk += g + 1; }
+        else { uint8_t * b = o + p.sec[s.section_of(i)].at; bank = b + m.bank + t0 * 256; scale = b + m.scale + t0 * 128; }
+        uint8_t * t = o + p.stream + (m.blk + blk) * SC3_DF2_BLK + in % SC3_DF2_BLK + t0 % 2 * (tile / 2); Floats x(m.K); std::vector<int> v(m.K);
         for (uint32_t j = 0; j < 32; j++) {
-            row(i, s * 32 + j, x.data()); float top = 0; for (float q : x) { if (!std::isfinite(q)) refuse("a weight of the drafter is not a number"); top = std::max(top, std::fabs(q)); }
-            int64_t sum = 0, sq = 0; float d = 1; int e = 10;
-            if (top > 0) for (float most = 127;; most *= 0.9f) { d = std::max(top, 1e-30f) / most; sum = sq = 0; for (uint32_t k = 0; k < m.K; k++) { v[k] = (int) std::lrintf(x[k] / d); sum += v[k]; sq += v[k] * v[k]; } if ((e = exponent(sq)) <= 16) break; } else std::fill(v.begin(), v.end(), 0);
-            for (uint32_t k = 0; k < m.K; k++) ((int8_t *) t)[(size_t) (k / 32) * 2048 + k % 32 / 4 * 128 + 4 * j + k % 4] = (int8_t) v[k];
-            const int32_t b0 = (24 - e) << 10, b1 = (int32_t) ((1ll << (e + 7)) + (1ll << (e - 9)) - sum * 128); const float g = d * std::ldexp(1.0f, e - 6); if (g > 60000.0f || g < 1e-4f) refuse("the scale of a drafter's weight does not fit the format", UNSUPPORTED);
+            int64_t sum = 0, sq = 0; float d = 1; int e = 10; const uint32_t r = t0 * 32 + j;
+            if (four) { d = four->d[r]; for (uint32_t k = 0; k < m.K; k++) { v[k] = four->v[(size_t) r * m.K + k]; sum += v[k]; sq += v[k] * v[k]; } e = exponent(sq);
+                for (uint32_t k = 0; k < m.K; k++) t[(size_t) (k / 32) * 1024 + k % 32 / 8 * 128 + 4 * j + k % 4] |= (uint8_t) ((v[k] & 15) << (k & 4)); }
+            else { row(i, r, x.data()); float top = 0; for (float q : x) { if (!std::isfinite(q)) refuse("a weight of the drafter is not a number"); top = std::max(top, std::fabs(q)); }
+                if (top > 0) for (float most = 127;; most *= 0.9f) { d = std::max(top, 1e-30f) / most; sum = sq = 0; for (uint32_t k = 0; k < m.K; k++) { v[k] = (int) std::lrintf(x[k] / d); sum += v[k]; sq += v[k] * v[k]; } if ((e = exponent(sq)) <= 16) break; } else std::fill(v.begin(), v.end(), 0);
+                for (uint32_t k = 0; k < m.K; k++) ((int8_t *) t)[(size_t) (k / 32) * 2048 + k % 32 / 4 * 128 + 4 * j + k % 4] = (int8_t) v[k]; }
+            const int32_t b0 = (24 - e) << 10, b1 = (int32_t) ((1ll << (e + 7)) + (1ll << (e - 9)) - sum * 128); const float g = d * std::ldexp(1.0f, e - 6); if (e > 16 || g > 60000.0f || g < 1e-4f) refuse("the scale of a drafter's weight does not fit the format", UNSUPPORTED);
             memcpy(bank + 4 * j, &b0, 4); memcpy(bank + 128 + 4 * j, &b1, 4); const uint16_t h[2] = { half(g), half(g) }; memcpy(scale + 4 * j, h, 4); }
     }
     // The way back, from the description in the header and not with strip()'s places: how far a weight is off, in steps of its output's scale; a large number if something is wrong.
-    double check(uint32_t i, uint32_t r) const {
-        const df2::Mat2 & m = p.m[i]; Floats x(m.K); row(i, r, x.data()); const bool a = i == f.s.a(); const uint32_t kt = m.K / 32, st = r / 32, j = r % 32, per = a ? 31u * SC3_DF2_BLK / (kt * 2048) * 2 : 1; const uint8_t * w0 = o + p.stream + (uint64_t) SC3_DF2_BLK * m.blk, * sec = o + p.sec[f.s.section_of(i)].at, * gr = w0 + 32ull * SC3_DF2_BLK * (a ? st / per : 0);
-        const uint8_t * bk = a ? gr + st % per * 256 : sec + m.bank + st * 256, * sl = a ? gr + 32768 + st % per * 128 : sec + m.scale + st * 128, * w = (a ? gr + SC3_DF2_BLK + (uint64_t) (st % per / 2) * kt * 2048 : w0 + (uint64_t) (st / 2) * kt * 2048) + st % 2 * 1024;
-        uint32_t e, zp; memcpy(&e, bk + 4 * j, 4); memcpy(&zp, bk + 128 + 4 * j, 4); uint16_t g[2]; memcpy(g, sl + 4 * j, 4); const int s = 24 - (int) (e >> 10); if (g[0] != g[1] || (e & 1023) || s < 10 || s > 16) return 1e9;
-        const double d = (double) ggml_fp16_to_fp32(g[0]) / std::ldexp(1.0, s - 6); int64_t sum = 0, sq = 0; double worst = 0; for (uint32_t k = 0; k < m.K; k++) { const int v = (int8_t) w[(uint64_t) (k >> 5) * 2048 + (k >> 2 & 7) * 128 + j * 4 + (k & 3)]; sum += v; sq += v * v; worst = std::max(worst, std::fabs(v * d - x[k]) / d); }
-        if ((int64_t) (int32_t) zp + 128 * sum != (1ll << (s + 7)) + (1ll << (s - 9)) || std::sqrt(32.0 * (double) sq) > std::ldexp(1.0, s)) return 1e9; return worst; }
+    // With 4 bits the numbers have to be exactly those chosen, and the step the one chosen, as well as half precision can say it
+    double check(uint32_t i, uint32_t r, const Numbers * four) const {
+        const df2::Mat2 & m = p.m[i]; const bool a = i == s.a(); const uint32_t kt = m.K / 32, st = r / 32, j = r % 32, tile = four ? 1024 : 2048, blocks = four ? 16 : 32, per = a ? (blocks - 1) * SC3_DF2_BLK / (kt * tile) * 2 : 1; const uint8_t * w0 = o + p.stream + (uint64_t) SC3_DF2_BLK * m.blk, * sec = o + p.sec[s.section_of(i)].at, * gr = w0 + (uint64_t) blocks * SC3_DF2_BLK * (a ? st / per : 0);
+        const uint8_t * bk = a ? gr + st % per * 256 : sec + m.bank + st * 256, * sl = a ? gr + 32768 + st % per * 128 : sec + m.scale + st * 128, * w = (a ? gr + SC3_DF2_BLK + (uint64_t) (st % per / 2) * kt * tile : w0 + (uint64_t) (st / 2) * kt * tile) + st % 2 * (tile / 2);
+        uint32_t e, zp; memcpy(&e, bk + 4 * j, 4); memcpy(&zp, bk + 128 + 4 * j, 4); uint16_t g[2]; memcpy(g, sl + 4 * j, 4); const int sh = 24 - (int) (e >> 10); if (g[0] != g[1] || (e & 1023) || sh < 10 || sh > 16) return 1e9;
+        const double d = (double) ggml_fp16_to_fp32(g[0]) / std::ldexp(1.0, sh - 6); int64_t sum = 0, sq = 0; double worst = 0; Floats x; if (!four) { x.resize(m.K); row(i, r, x.data()); } else if (std::fabs(d / four->d[r] - 1) > 1e-3) return 1e9;
+        for (uint32_t k = 0; k < m.K; k++) { int v; if (four) { const int b = w[(uint64_t) (k >> 5) * 1024 + (k >> 3 & 3) * 128 + j * 4 + (k & 3)] >> (k & 4) & 15; v = b > 7 ? b - 16 : b; if (v != four->v[(size_t) r * m.K + k]) return 1e9; }
+            else { v = (int8_t) w[(uint64_t) (k >> 5) * 2048 + (k >> 2 & 7) * 128 + j * 4 + (k & 3)]; worst = std::max(worst, std::fabs(v * d - x[k]) / d); } sum += v; sq += v * v; }
+        if ((int64_t) (int32_t) zp + 128 * sum != (1ll << (sh + 7)) + (1ll << (sh - 9)) || std::sqrt(32.0 * (double) sq) > std::ldexp(1.0, sh)) return 1e9; return worst; }
+    void all() const { // every matrix, written and read back
+        double worst = 0, off = 0, sum = 0; std::string error; int code = UNSUPPORTED; const Clock c;
+        for (uint32_t i = 0; i < s.matrices(); i++) { Numbers n; const Numbers * four = nullptr; if (s.four_of(i)) { n = plain_four(p.m[i], i, row); four = &n; off += n.off; sum += n.all; }
+            #pragma omp parallel for schedule(dynamic, 8) reduction(max : worst)
+            for (uint32_t t = 0; t < p.m[i].R / 32; t++) try { strip(i, t, four); for (uint32_t j = 0; j < 32; j++) worst = std::max(worst, check(i, t * 32 + j, four)); } catch (const std::exception & e) {
+                const auto * why = dynamic_cast<const Refusal *>(&e);
+                #pragma omp critical
+                { error = e.what(); code = why ? why->code : ENGINE_FAILED; } }
+            if (!error.empty()) refuse(error, code); if (worst > 0.57) refuse("matrix " + num(i) + " does not read back as it was written", ENGINE_FAILED); }
+        printf("every weight read back"); if (worst > 0) printf(": at most %.2f steps off (0.5 is rounding)", worst); if (sum > 0) printf("%s with 4 bits the weights are off by %.1f %% of their size", worst > 0 ? ";" : ":", 100 * std::sqrt(off / sum)); puts(""); }
 };
 void floats(const Tensor & t, std::vector<float> & to) { uint64_t n = 1; for (uint64_t v : t.shape) n *= v; const size_t at = to.size(); to.resize(at + n); t.read(0, n, &to[at]); for (size_t i = at; i < to.size(); i++) if (!std::isfinite(to[i])) refuse("a weight of the drafter is not a number"); }
 
@@ -414,16 +441,52 @@ void write_books(const Drafter & f, const std::string & to) { // the selector's 
     o.keep();
 }
 
+void how_to_use(const std::string & df, const std::string & model) {
+    char full[PATH_MAX]; const std::string at = realpath(df.c_str(), full) ? full : df;
+    printf("hexed drafts with it once its config file (hexed config path) names it, under \"models\":\n  %s: { \"args\": { \"model-draft\": %s } }\n", printable(json(model).dump()).c_str(), printable(json(at).dump()).c_str()); puts("Whether its engine can draft with a drafter of this size, hexed says when it starts."); }
+bool ends(const std::string & s, const char * e) { const size_t n = strlen(e); return s.size() > n && !strcasecmp(s.c_str() + s.size() - n, e); }
+
+// NAME.df2 with 8 bits a weight as one with 4. Nothing else is needed: all that a drafter is stands in its file. Rounding a second time adds little: a step of 8 bits is an eighteenth of one of 4.
+struct Eight { // a file with 8 bits, by the description in df2_file.h
+    Mapped file; df2::Shape s; df2::Plan p;
+    explicit Eight(const std::string & path) : file(path) {
+        df2::Head2 h; const std::string who = printable(path); if (file.n < 4096) refuse(who + " is no drafter's file"); memcpy(&h, file.p, sizeof h); if (h.magic != SC3_DF2_MAGIC) refuse(who + " is no drafter's file");
+        if (h.version == SC3_DF2_VERSION) { sc3_df2_file g; memcpy(&g, file.p, sizeof g); if (g.four[0] | g.four[1]) refuse(who + " has no valid header"); // the first files, made for one drafter only: df2_head.h
+            s.layers = SC3_DF2_NL; s.width = SC3_DF2_D; s.heads = SC3_DF2_QH; s.kv_heads = SC3_DF2_KH; s.head = SC3_DF2_H; s.ff = SC3_DF2_FF; s.window = SC3_DF2_WIN; s.block = 8; s.conv_group = 16; s.sel_rank = SC3_DF2_RANK; s.top_k = SC3_DF2_TOPK; s.causal = 1; s.mask = 248077; s.vocab = g.vocab; s.rank = g.rank; s.theta = 1e7f; s.eps = 1e-6f; s.mixed = true; s.taps = { 19, 23, 27, 31, 35 }; }
+        else if (h.version == DF2_VERSION_FOUR) refuse(who + " has 4 bits a weight already"); else if (h.version != DF2_VERSION) refuse(who + " has version " + num(h.version) + " of the format, which this hexed does not know", UNSUPPORTED);
+        else { if (!h.n_taps || h.n_taps > DF2_MAX_TAPS || !h.layers || h.layers > 1000 || !h.width || h.width > (1u << 20) || !h.conv_group || h.width % h.conv_group || (uint64_t) h.heads * h.head > (1u << 20) || (uint64_t) h.kv_heads * h.head > (1u << 20) || h.ff > (1u << 22) || h.vocab > (1u << 24) || h.sel_rank > (1u << 16)) refuse(who + " has no valid header");
+            s.layers = h.layers; s.width = h.width; s.heads = h.heads; s.kv_heads = h.kv_heads; s.head = h.head; s.ff = h.ff; s.window = h.window; s.block = h.block; s.conv_group = h.conv_group; s.sel_rank = h.sel_rank; s.top_k = h.top_k; s.causal = h.causal; s.mask = h.mask; s.vocab = h.vocab; s.rank = h.rank; s.theta = h.theta; s.eps = h.eps; s.embd_scale = h.embd_scale; s.logit_scale = h.logit_scale; s.mixed = h.mixed != 0; s.taps.assign(h.taps, h.taps + h.n_taps); }
+        std::string why; p = df2::plan(s, why); if (!why.empty()) refuse(who + ": " + why); if (p.bytes != file.n) refuse(who + " is not complete, or something else than its header says"); if (h.version == DF2_VERSION && memcmp(p.header.data(), file.p, p.header.size())) refuse(who + " has its parts elsewhere than this hexed looks for them", UNSUPPORTED); }
+    bool row(uint32_t i, uint32_t r, float * x) const {
+        const df2::Mat2 & m = p.m[i]; const bool a = i == s.a(); const uint32_t kt = m.K / 32, st = r / 32, j = r % 32, per = a ? 31u * SC3_DF2_BLK / (kt * 2048) * 2 : 1; const uint8_t * w0 = file.p + p.stream + (uint64_t) SC3_DF2_BLK * m.blk, * sec = file.p + p.sec[s.section_of(i)].at, * gr = w0 + 32ull * SC3_DF2_BLK * (a ? st / per : 0);
+        const uint8_t * bk = a ? gr + st % per * 256 : sec + m.bank + st * 256, * sl = a ? gr + 32768 + st % per * 128 : sec + m.scale + st * 128, * w = (a ? gr + SC3_DF2_BLK + (uint64_t) (st % per / 2) * kt * 2048 : w0 + (uint64_t) (st / 2) * kt * 2048) + st % 2 * 1024;
+        uint32_t e; int32_t zp; uint16_t g; memcpy(&e, bk + 4 * j, 4); memcpy(&zp, bk + 128 + 4 * j, 4); memcpy(&g, sl + 4 * j, 2); const int sh = 24 - (int) (e >> 10); if (sh < 10 || sh > 16) refuse("the drafter's file is damaged"); const float d = std::ldexp(ggml_fp16_to_fp32(g), 6 - sh); int64_t sum = 0;
+        for (uint32_t k = 0; k < m.K; k++) { const int v = (int8_t) w[(uint64_t) (k >> 5) * 2048 + (k >> 2 & 7) * 128 + j * 4 + (k & 3)]; sum += v; x[k] = (float) v * d; } if (zp + 128 * sum != (1ll << (sh + 7)) + (1ll << (sh - 9))) refuse("the drafter's file is damaged"); return r < m.rows; }
+};
+int from_eight(const DrafterJob & job) {
+    const std::string in = job.drafter, books = in.substr(0, in.size() - 4) + ".books", df = job.out + ".df2", bo = job.out + ".books"; if (!job.four) refuse("a .df2 file has 8 bits a weight already; --quant Q4 makes one with 4 of it");
+    const Eight e(in); struct stat sb; if (stat(books.c_str(), &sb) || !S_ISREG(sb.st_mode)) refuse("the drafter's second file is missing: " + printable(books)); df2::Shape s = e.s; s.four = true; std::string why; const df2::Plan p = df2::plan(s, why); if (!why.empty()) refuse(why, UNSUPPORTED);
+    printf("DFlash2 drafter: %u layers, width %u, from 8 to 4 bits a weight\n  %s: %s instead of %s\n  %s: %s, as before\n", s.layers, s.width, printable(df).c_str(), gigabytes(p.bytes).c_str(), gigabytes(e.p.bytes).c_str(), printable(bo).c_str(), gigabytes((uint64_t) sb.st_size).c_str()); fflush(stdout); if (job.dry) return OK;
+    struct stat st; for (const auto & x : { df, bo }) if (lstat(x.c_str(), &st) == 0) refuse(printable(x) + " is there already; it was not changed. Name another with --out");
+    const std::string dir = df.find('/') == std::string::npos ? "." : df.substr(0, df.rfind('/') + 1); struct statvfs vf; if (statvfs(dir.c_str(), &vf)) refuse("cannot use the folder " + printable(dir) + ": " + strerror(errno)); const uint64_t room = (uint64_t) vf.f_bavail * vf.f_frsize, need = p.bytes + (uint64_t) sb.st_size + 5000000000ull; if (room < need) refuse("not enough room: " + gigabytes(need) + " needed, 5 GB of it to stay free; " + gigabytes(room) + " are free");
+    struct sigaction sa = {}; sa.sa_handler = on_stop; sigaction(SIGINT, &sa, nullptr); sigaction(SIGTERM, &sa, nullptr); omp_set_num_threads(job.threads); const Clock all;
+    { Output o; o.open_new(df, p.bytes); memcpy(o.p, p.header.data(), p.header.size()); for (uint32_t i = 0; i < s.sections(); i++) memcpy(o.p + p.sec[i].at, e.file.p + e.p.sec[i].at, 4ull * (i && i <= s.layers ? s.floats_of_layer() : s.width));
+      const RowOf row = [&](uint32_t i, uint32_t r, float * x) { return e.row(i, r, x); }; const Writer w = { s, p, o.p, row }; w.all(); o.keep(); }
+    try { const Mapped from(books); Output o; o.open_new(bo, from.n); memcpy(o.p, from.p, from.n); o.keep(); } catch (...) { unlink(df.c_str()); throw; }
+    printf("wrote %s and %s in %.0f s\n", printable(df).c_str(), printable(bo).c_str(), all.s()); how_to_use(df, "MODEL.gguf"); return OK;
+}
+
 } // namespace
 
-bool looks_like_drafter(const std::string & path) { struct stat st; if (stat(path.c_str(), &st)) return false; if (S_ISDIR(st.st_mode)) return true; const size_t n = path.size(); return n > 12 && !strcasecmp(path.c_str() + n - 12, ".safetensors"); }
+bool looks_like_drafter(const std::string & path) { struct stat st; if (stat(path.c_str(), &st)) return false; if (S_ISDIR(st.st_mode)) return true; return ends(path, ".safetensors") || ends(path, ".df2"); }
 
 int brew_drafter(const DrafterJob & job) {
+    if (ends(job.drafter, ".df2")) return from_eight(job);
     Source src; open_source(src, job.drafter, job.config); if (job.main_model.empty()) { (void) shape_of(src); refuse("which main model does the drafter work for? hexed brew DRAFTER.safetensors --for MODEL.gguf"); }
     const Drafter f(src); df2::Shape s = f.s; Target target(job.main_model); const int64_t N = s.width;
     if (target.out.width != N || target.embd.width != N) refuse("this drafter belongs to another main model: it works with a width of " + num(s.width) + ", " + printable(target.name.empty() ? job.main_model[0] : target.name) + " has " + num((uint64_t) target.out.width));
     if (target.out.rows != s.vocab || target.embd.rows != s.vocab) refuse("this drafter belongs to another main model: it knows " + num(s.vocab) + " tokens, " + printable(target.name.empty() ? job.main_model[0] : target.name) + " has " + num((uint64_t) target.out.rows));
-    s.rank = job.rank ? (uint32_t) job.rank : 512; if (s.rank >= s.width) refuse("the drafter's width of " + num(s.width) + " is too small for a short output matrix of " + num(s.rank)); std::string why; df2::Plan p = df2::plan(s, why); if (!why.empty()) refuse(why, UNSUPPORTED);
+    s.rank = job.rank ? (uint32_t) job.rank : 512; s.four = job.four; if (s.rank >= s.width) refuse("the drafter's width of " + num(s.width) + " is too small for a short output matrix of " + num(s.rank)); std::string why; df2::Plan p = df2::plan(s, why); if (!why.empty()) refuse(why, UNSUPPORTED);
     uint64_t weights = 0; for (uint32_t i = 0; i < s.sel(); i++) weights += (uint64_t) p.m[i].rows * p.m[i].cols; std::string taps; for (uint32_t t : s.taps) taps += (taps.empty() ? "" : ", ") + num(t);
     printf("DFlash2 drafter: %u layers, width %u, %u and %u heads of %u, %u inner values, %.2f billion weights\n  reads layers %s of the main model, drafts %u tokens at a time, window %s, block %s\n  for %s: %s, %u tokens\n", s.layers, s.width, s.heads, s.kv_heads, s.head, s.ff, (double) weights / 1e9, taps.c_str(), s.block - 1, s.window ? num(s.window).c_str() : "open", s.causal ? "looks back only" : "sees all of itself", printable(target.arch).c_str(), printable(target.name.empty() ? job.main_model[0] : target.name).c_str(), s.vocab);
     const std::string df = job.out + ".df2", bo = job.out + ".books"; printf("  %s: %s\n  %s: %s\n", printable(df).c_str(), gigabytes(p.bytes).c_str(), printable(bo).c_str(), gigabytes((uint64_t) s.vocab * s.sel_rank * 4).c_str());
@@ -468,18 +531,14 @@ int brew_drafter(const DrafterJob & job) {
 
     // the files
     std::vector<Floats> sec(s.sections()); floats(*f.hidden_norm, sec[0]); for (uint32_t l = 0; l < s.layers; l++) { const Layer & y = f.layers[l]; for (const Tensor * t : { y.in, y.post, y.ab, y.mb, y.qn, y.kn }) floats(*t, sec[1 + l]); } floats(*f.norm, sec[s.layers + 1]);
-    { Output o; o.open_new(df, p.bytes); memcpy(o.p, p.header.data(), p.header.size()); for (uint32_t i = 0; i < s.sections(); i++) memcpy(o.p + p.sec[i].at, sec[i].data(), sec[i].size() * 4); const Writer w = { f, sh, p, o.p }; double worst = 0; std::string error;
-      for (uint32_t i = 0; i < s.matrices(); i++) {
-        #pragma omp parallel for schedule(dynamic, 8) reduction(max : worst)
-        for (uint32_t t = 0; t < p.m[i].R / 32; t++) try { w.strip(i, t); for (uint32_t j = 0; j < 32; j++) worst = std::max(worst, w.check(i, t * 32 + j)); } catch (const std::exception & e) {
-            #pragma omp critical
-            error = e.what(); }
-        if (!error.empty()) refuse(error, UNSUPPORTED); if (worst > 0.57) refuse("matrix " + num(i) + " does not read back as it was written", ENGINE_FAILED); }
+    { Output o; o.open_new(df, p.bytes); memcpy(o.p, p.header.data(), p.header.size()); for (uint32_t i = 0; i < s.sections(); i++) memcpy(o.p + p.sec[i].at, sec[i].data(), sec[i].size() * 4); const RowOf row = [&](uint32_t i, uint32_t r, float * x) { const df2::Mat2 & m = p.m[i]; std::fill(x, x + m.K, 0.f); if (r >= m.rows) return false;
+          if (i == s.p()) { for (uint32_t k = 0; k < m.cols; k++) x[k] = sh.P[(size_t) k * sh.rank + r]; return true; } if (i == s.a()) { memcpy(x, &sh.A[(size_t) r * sh.rank], 4u * m.cols); return true; }
+          const Tensor * t = i == df2::FC ? f.fc : i == s.sel() ? f.select : f.layers[(i - 1) / df2::PER].m[(i - 1) % df2::PER]; t->read((uint64_t) r * m.cols, m.cols, x); return true; };
+      const Writer w = { s, p, o.p, row }; w.all();
       for (uint32_t i = 0; i < s.sections(); i++) if (memcmp(o.p + p.sec[i].at, sec[i].data(), sec[i].size() * 4)) refuse("a section does not read back as it was written", ENGINE_FAILED);
-      printf("every weight read back: at most %.2f steps off (0.5 is rounding)\n", worst); o.keep(); }
+      o.keep(); }
     try { write_books(f, bo); } catch (...) { unlink(df.c_str()); throw; } // one is no use without the other
-    printf("wrote %s and %s in %.0f s\n", printable(df).c_str(), printable(bo).c_str(), all.s()); { char full[PATH_MAX]; const std::string at = realpath(df.c_str(), full) ? full : df, m = job.main_model[0].substr(job.main_model[0].rfind('/') + 1);
-        printf("hexed drafts with it once its config file (hexed config path) names it, under \"models\":\n  %s: { \"args\": { \"model-draft\": %s } }\n", printable(json(m).dump()).c_str(), printable(json(at).dump()).c_str()); puts("Whether its engine can draft with a drafter of this size, hexed says when it starts."); } return OK;
+    printf("wrote %s and %s in %.0f s\n", printable(df).c_str(), printable(bo).c_str(), all.s()); how_to_use(df, job.main_model[0].substr(job.main_model[0].rfind('/') + 1)); return OK;
 }
 void drop_unfinished_drafter() { drop_part(); }
 

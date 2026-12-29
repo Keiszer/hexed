@@ -232,7 +232,7 @@ static void thin(struct sc3_df2 *o, uint32_t t, uint32_t *to) { /* row t's list 
 /* thread t - 1 looks through row t: one block of the short matrix, 128 tokens at rank 512. 2: all done */
 static int select_step(struct sc3_df2 *o, uint32_t tid) {
     const uint32_t b = get(&o->anext[tid]), t = tid + 1u; if (b >= o->nb) return 2; if (get(&o->adone) <= b) return 0;
-    const uint32_t per = SC3_DF2_GROUP - 1u, first = o->nseq - o->f->m[SC3_DF2_A].nblk, nt = o->f->m[SC3_DF2_A].R / 64u; const HVX_Vector *s = (const HVX_Vector *)(o->vtcm + O_RING + (first + b / per * SC3_DF2_GROUP) % SLOTS * SC3_DF2_BLK + SC3_DF2_BLK / 2u) + b % per * o->sb; const uint8_t *out = o->vtcm + O_AOUT + b % SLOTS * 8192u;
+    const uint32_t gr = sc3_df2_group(o->f), per = (gr - 1u) << sc3_df2_four(o->f, SC3_DF2_A), first = o->nseq - o->f->m[SC3_DF2_A].nblk, nt = o->f->m[SC3_DF2_A].R / 64u; const HVX_Vector *s = (const HVX_Vector *)(o->vtcm + O_RING + (first + b / per * gr) % SLOTS * SC3_DF2_BLK + SC3_DF2_BLK / 2u) + b % per * o->sb; const uint8_t *out = o->vtcm + O_AOUT + b % SLOTS * 8192u;
     HVX_Vector v[2], m[2] = { Q6_V_vzero(), Q6_V_vzero() }; const HVX_Vector lim = Q6_Vh_vsplat_R(half_of(o->thr[t])); /* one or two times 64 tokens */
     for (uint32_t p = 0; p < o->pb && b * o->pb + p < nt; p++) { v[p] = real(two(out, t, p), two_strips(s + 2u * p)); m[p] = Q6_V_vand_QR(Q6_Q_vcmp_gt_VhfVhf(v[p], lim), -1); }
     HVX_Vector any = Q6_V_vor_VV(m[0], m[1]); for (int r = 64; r >= 4; r >>= 1) any = Q6_V_vor_VV(any, Q6_V_vror_VR(any, r));
@@ -289,31 +289,32 @@ static int pump(struct sc3_df2 *o, dma_ring *r, uint32_t tid) {
 /* ---- the matrix unit ---- */
 INL int here(struct sc3_df2 *o, uint32_t s) { return get(&o->landed[s % SLOTS]) == s + 1u; }
 #ifndef SC3_PPM_SOFT_HMX
-/* two tiles of results from one row of input tiles; the weights in pieces of 64 KB (32 tiles), or one shorter piece */
-static void df2_pair(uint8_t *out, const uint8_t *act, uint8_t *const *w, uint32_t loops, uint32_t range, const uint8_t *bank) {
+/* two tiles of results from one row of input tiles; the weights in pieces of 64 KB (32 tiles), or one shorter piece; four: 4 bits a weight, pieces half as large */
+static void df2_pair(uint8_t *out, const uint8_t *act, uint8_t *const *w, uint32_t loops, uint32_t range, const uint8_t *bank, uint32_t four) {
     asm volatile("mxclracc" ::: "memory");
     asm volatile("bias = mxmem2(%0)" :: "r"(bank) : "memory"); asm volatile("bias = mxmem2(%0)" :: "r"((uint32_t)(uintptr_t)(bank + 256u) | 2u) : "memory");
-    for (uint32_t l = 0; l < loops; l++, act += 65536u) asm volatile("{ activation.ub = mxmem(%0, %1):deep:cm\n weight.b = mxmem(%2, %1):deep }" :: "r"(act), "r"(range - 1u), "r"(w[l]) : "memory");
+    if (four) for (uint32_t l = 0; l < loops; l++, act += 65536u) asm volatile("{ activation.ub = mxmem(%0, %1):deep:cm\n weight.n = mxmem(%2, %3):deep }" :: "r"(act), "r"(range - 1u), "r"(w[l]), "r"(range / 2u - 1u) : "memory");
+    else for (uint32_t l = 0; l < loops; l++, act += 65536u) asm volatile("{ activation.ub = mxmem(%0, %1):deep:cm\n weight.b = mxmem(%2, %1):deep }" :: "r"(act), "r"(range - 1u), "r"(w[l]) : "memory");
     asm volatile("cvt.uh = acc(%0):2x1" :: "r"(1u << 15) : "memory"); asm volatile("mxmem(%0, %1) = cvt" :: "r"(out), "r"(0u) : "memory");
     asm volatile("cvt.uh = acc(%0):2x1" :: "r"(1u << 15 | 2u << 12) : "memory"); asm volatile("mxmem(%0, %1) = cvt" :: "r"(out + TILE), "r"(0u) : "memory");
 }
 #else
-void df2_pair(uint8_t *out, const uint8_t *act, uint8_t *const *w, uint32_t loops, uint32_t range, const uint8_t *bank);
+void df2_pair(uint8_t *out, const uint8_t *act, uint8_t *const *w, uint32_t loops, uint32_t range, const uint8_t *bank, uint32_t four);
 #endif
 /* matrix m, pair by pair as its weights arrive: 1 when done. th[7].mat counts the pairs */
 static int mul(struct sc3_df2 *o, uint32_t m, uint32_t act, uint32_t out) {
-    const struct sc3_df2_mat *q = &o->f->m[m]; const uint32_t loops = q->K / 1024u, np = q->R / 64u, s0 = seq_of(o, q->blk); uint32_t *p = &o->th[7].mat; const uint8_t *bank = sec(o, sc3_df2_sec(m)) + q->bank; uint32_t done = 0;
-    for (; *p < np; ++*p, done++) { uint8_t *w[10]; const uint32_t s = s0 + *p * loops * 1u; for (uint32_t l = 0; l < loops; l++) { if (!here(o, s + l)) { if (done) put(&o->freed, s); return 0; } w[l] = o->vtcm + O_RING + (s + l) % SLOTS * SC3_DF2_BLK; }
-        df2_pair(o->vtcm + out + *p * 2u * TILE, o->vtcm + act, w, loops, SC3_DF2_BLK, bank + *p * 512u);
-        if (done == 7u) { put(&o->freed, s + loops); done = 0; } }
-    put(&o->freed, s0 + np * loops); *p = 0u; return 1;
+    const struct sc3_df2_mat *q = &o->f->m[m]; const uint32_t loops = q->K / 1024u, four = sc3_df2_four(o->f, m), bl = loops >> four /* blocks a pair */, np = q->R / 64u, s0 = seq_of(o, q->blk); uint32_t *p = &o->th[7].mat; const uint8_t *bank = sec(o, sc3_df2_sec(m)) + q->bank; uint32_t done = 0;
+    for (; *p < np; ++*p, done++) { uint8_t *w[10]; const uint32_t s = s0 + *p * bl; for (uint32_t l = 0; l < loops; l++) { const uint32_t x = s + (l >> four); if (!here(o, x)) { if (done) put(&o->freed, s); return 0; } w[l] = o->vtcm + O_RING + x % SLOTS * SC3_DF2_BLK + (l & four) * (SC3_DF2_BLK / 2u); }
+        df2_pair(o->vtcm + out + *p * 2u * TILE, o->vtcm + act, w, loops, SC3_DF2_BLK, bank + *p * 512u, four);
+        if (done == 7u) { put(&o->freed, s + bl); done = 0; } }
+    put(&o->freed, s0 + np * bl); *p = 0u; return 1;
 }
-static int mul_short(struct sc3_df2 *o) { /* A, block by block; the threads take the results while it runs */
-    const uint32_t first = o->nseq - o->f->m[SC3_DF2_A].nblk, per = SC3_DF2_GROUP - 1u, kt = o->f->rank / 32u, nt = o->f->m[SC3_DF2_A].R / 64u; uint32_t *b = &o->th[7].mat, low = ~0u, k = 0;
+static int mul_short(struct sc3_df2 *o) { /* A, block by block (with 4 bits half a block at a time, so that a step has as many results); the threads take the results while it runs */
+    const uint32_t first = o->nseq - o->f->m[SC3_DF2_A].nblk, four = sc3_df2_four(o->f, SC3_DF2_A), gr = sc3_df2_group(o->f), per = (gr - 1u) << four, kt = o->f->rank / 32u, nt = o->f->m[SC3_DF2_A].R / 64u; uint32_t *b = &o->th[7].mat, low = ~0u, k = 0;
     for (uint32_t t = 0; t < SC3_DF2_HVX; t++) low = le(low, get(&o->anext[t])); /* all blocks before low are looked through; a group's place is free when its last one is */
-    const uint32_t fr = first + low / per * SC3_DF2_GROUP; if (fr > get(&o->freed) && fr <= o->nseq) put(&o->freed, fr);
-    for (; *b < o->nb && k < 4u; ++*b, k++) { const uint32_t g = first + *b / per * SC3_DF2_GROUP, s = g + 1u + *b % per; if (!here(o, g) || !here(o, s) || *b >= low + SLOTS) break;
-        for (uint32_t p = 0; p < o->pb && *b * o->pb + p < nt; p++) { uint8_t *w = o->vtcm + O_RING + s % SLOTS * SC3_DF2_BLK + p * kt * TILE; df2_pair(o->vtcm + O_AOUT + *b % SLOTS * 8192u + p * 2u * TILE, o->vtcm + O_Z16, &w, 1u, kt * TILE, o->vtcm + O_RING + g % SLOTS * SC3_DF2_BLK + (*b % per * o->pb + p) * 512u); } }
+    const uint32_t fr = first + low / per * gr; if (fr > get(&o->freed) && fr <= o->nseq) put(&o->freed, fr);
+    for (; *b < o->nb && k < 4u; ++*b, k++) { const uint32_t g = first + *b / per * gr, s = g + 1u + (*b % per >> four); if (!here(o, g) || !here(o, s) || *b >= low + SLOTS) break;
+        for (uint32_t p = 0; p < o->pb && *b * o->pb + p < nt; p++) { uint8_t *w = o->vtcm + O_RING + s % SLOTS * SC3_DF2_BLK + (*b % per & four) * (SC3_DF2_BLK / 2u) + p * (kt * TILE >> four); df2_pair(o->vtcm + O_AOUT + *b % SLOTS * 8192u + p * 2u * TILE, o->vtcm + O_Z16, &w, 1u, kt * TILE, o->vtcm + O_RING + g % SLOTS * SC3_DF2_BLK + (*b % per * o->pb + p) * 512u, four); } }
     if (k) put(&o->adone, *b);
     if (*b == o->nb && low >= o->nb) { *b = 0u; put(&o->freed, o->nseq); return 1; }
     return k ? 2 : 0;
@@ -333,7 +334,7 @@ static int hmx_phase(struct sc3_df2 *o, uint32_t k, uint32_t l) { /* 1 done, 0 w
 }
 /* ---- the list of phases ---- */
 int sc3_df2_file_ok(const struct sc3_df2_file *f, uint64_t bytes) {
-    struct sc3_df2_file g; memset(&g, 0, sizeof g); g.magic = SC3_DF2_MAGIC; g.version = SC3_DF2_VERSION;
+    struct sc3_df2_file g; memset(&g, 0, sizeof g); g.magic = SC3_DF2_MAGIC; g.version = SC3_DF2_VERSION; g.four[0] = f->four[0]; g.four[1] = f->four[1]; if (f->four[1] >> (SC3_DF2_NM - 32u)) return 0;
     return f->magic == SC3_DF2_MAGIC && f->version == SC3_DF2_VERSION && f->bytes == bytes && sc3_df2_layout(&g, f->vocab, f->rank) && !memcmp(f, &g, sizeof g);
 }
 int sc3_df2_reset(struct sc3_df2 *o) {

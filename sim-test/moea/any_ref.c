@@ -7,6 +7,11 @@
 static uint32_t S; static uint32_t rnd(void) { S ^= S << 13; S ^= S >> 17; S ^= S << 5; return S; }
 static float gauss(void) { double a = 0; for (int i = 0; i < 12; i++) a += rnd() / 4294967296.0; return (float)(a - 6); }
 static double sig(double x) { return 1 / (1 + exp(-x)); }
+#ifdef GELU
+#define ACT(x) (.5 * (1 + tanh(sqrt(2 / M_PI) * ((x) + .044715 * (x) * (x) * (x)))))
+#else
+#define ACT(x) sig(x)
+#endif
 struct mat { sc3_tensor_t t; uint8_t *q; place p; };
 static uint64_t row_bytes(uint32_t ty, uint64_t K) { switch (ty) { case 2: case 20: return K/32*18; case 3: return K/32*20; case 6: return K/32*22; case 10: return K/256*84; case 18: return K/256*98; case 22: return K/256*82; case 0: return K*4; case 1: case 30: return K*2; case 8: return K/32*34; case 11: return K/256*110; case 12: return K/256*144; case 13: return K/256*176; case 14: return K/256*210; case 21: return K/256*110; case 23: return K/256*136; default: printf("type %u\n", ty); exit(1); } }
 static struct mat make(const char *name, uint32_t ty, uint64_t R, uint64_t K, float scale) {
@@ -20,18 +25,18 @@ static struct mat make(const char *name, uint32_t ty, uint64_t R, uint64_t K, fl
             case 2: quantize_q4_0(s, d, 1, K, NULL); break; case 3: quantize_q4_1(s, d, 1, K, NULL); break; case 6: quantize_q5_0(s, d, 1, K, NULL); break; case 10: quantize_q2_K(s, d, 1, K, NULL); break; case 18: quantize_iq3_xxs(s, d, 1, K, NULL); break; case 20: quantize_iq4_nl(s, d, 1, K, NULL); break; case 22: quantize_iq2_s(s, d, 1, K, NULL); break;
             case 21: quantize_iq3_s(s, d, 1, K, NULL); break; case 23: quantize_iq4_xs(s, d, 1, K, NULL); break; } }
     free(w); m.p = place_of(&m.t); if (m.p.layout < 500) { printf("%s: layout %d\n", name, m.p.layout); exit(1); } return m; }
-static void mul(const struct mat *m, int round_in, const double *x, double *y) { const uint64_t K = m->p.K, g = 32; double xq[4096];
+static void mul(const struct mat *m, int round_in, const double *x, double *y) { const uint64_t K = m->p.K, g = 32; double xq[8192];
     const uint64_t G = g; const int fl = m->p.layout == 701 || m->p.layout == 702 || m->p.layout == 700 || !round_in; /* the finer rounding of SC3_ALL_FORMATS */
     for (uint64_t i = 0; i < K; i += G) { double a = 0; for (uint64_t j = 0; j < G; j++) a = fmax(a, fabs(x[i+j])); for (uint64_t j = 0; j < G; j++) xq[i+j] = fl ? x[i+j] : a < 1e-30 ? 0 : round(x[i+j] / a * 127) * a / 127; }
     #pragma omp parallel for
-    for (uint64_t r = 0; r < m->p.R; r++) { float w[4096]; ggml_row(m->t.type_id, m->q + r * (m->p.native / m->p.R), w, (int64_t)K); double s = 0; for (uint64_t i = 0; i < K; i++) s += w[i] * xq[i]; y[r] = s; } }
-static void ffn(const struct mat *t, uint64_t W, int ri, const double *x, double *dn) { double g[4096], u[4096], h[4096]; mul(t, ri, x, g); mul(t + 1, ri, x, u); for (uint64_t i = 0; i < W; i++) h[i] = (float)(g[i] * sig(g[i]) * u[i]); mul(t + 2, ri, h, dn); }
+    for (uint64_t r = 0; r < m->p.R; r++) { float w[8192]; ggml_row(m->t.type_id, m->q + r * (m->p.native / m->p.R), w, (int64_t)K); double s = 0; for (uint64_t i = 0; i < K; i++) s += w[i] * xq[i]; y[r] = s; } }
+static void ffn(const struct mat *t, uint64_t W, int ri, const double *x, double *dn) { double g[8192], u[8192], h[8192]; mul(t, ri, x, g); mul(t + 1, ri, x, u); for (uint64_t i = 0; i < W; i++) h[i] = (float)(g[i] * ACT(g[i]) * u[i]); mul(t + 2, ri, h, dn); }
 static void put(FILE *f, const struct mat *m) { uint8_t *b = malloc(m->p.bytes); if (pack_slice(&m->p, m->q, b)) { printf("pack\n"); exit(1); } while (ftell(f) % 128) fputc(0, f); fwrite(b, 1, m->p.bytes, f); free(b); }
 int main(int ac, char **av) {
     if (ac < 14) return 2; const uint32_t v[12] = { atoi(av[2]), atoi(av[3]), atoi(av[4]), atoi(av[5]), atoi(av[6]), atoi(av[7]), atoi(av[8]), atoi(av[9]), atoi(av[10]), atoi(av[11]), atoi(av[12]), atoi(av[13]) };
     const uint32_t N = v[1], T = v[2], D = v[3], FF = v[4], SH = v[5], VEC = v[6]; S = v[0] * 2654435761u | 1u; g_compact = ac > 14 && !strcmp(av[14], "compact"); g_with = 753; g_wtype = 8; iq3xs_init_impl(512); iq3xs_init_impl(256); iq2xs_init_impl(GGML_TYPE_IQ2_S);
     static struct mat e[33][3]; struct mat ro = make("ffn_gate_inp", v[7], N, D, 0.05f); const float sc = 0.03f;
-    float *x = calloc(D, 4), *gv = calloc(D, 4); double xd[4096], lg[512], pr[512], mx = -1e300, sum = 0, sel = 0, w[32]; uint32_t id[32]; for (uint32_t i = 0; i < D; i++) { xd[i] = x[i] = gauss() * 0.4f; gv[i] = gauss() * 0.05f; }
+    float *x = calloc(D, 4), *gv = calloc(D, 4); double xd[8192], lg[512], pr[512], mx = -1e300, sum = 0, sel = 0, w[32]; uint32_t id[32]; for (uint32_t i = 0; i < D; i++) { xd[i] = x[i] = gauss() * 0.4f; gv[i] = gauss() * 0.05f; }
     mul(&ro, 0, xd, lg); for (uint32_t i = 0; i < N; i++) mx = fmax(mx, lg[i]); for (uint32_t i = 0; i < N; i++) sum += pr[i] = exp(lg[i] - mx);
     for (uint32_t k = 0; k < T; k++) { int b = -1; for (uint32_t i = 0; i < N; i++) { int u = 0; for (uint32_t q = 0; q < k; q++) u |= id[q] == i; if (!u && (b < 0 || pr[i] > pr[b])) b = (int)i; } id[k] = (uint32_t)b; w[k] = pr[b] / sum; sel += w[k]; }
     for (uint32_t k = 0; k < T; k++) { e[k][0] = make("ffn_gate_exps", v[8], FF, D, sc); e[k][1] = make("ffn_up_exps", v[9], FF, D, sc); e[k][2] = make("ffn_down_exps", v[10], D, FF, sc); }

@@ -1,6 +1,6 @@
 /* again_replay.c PROMPT.pids TEXT.log [DRAFTER.log]: what drafts from the text itself (dc_* of he_draft.h) would have brought on a recorded answer. A guess stays exactly when it is the token that was
  * written: over many tokens that is how often it stays in a new answer, too. Where the drafter is asked, it brings what it brought in DRAFTER.log (QUASAR_DFLASH_LOG), step by step in turn.
- * Costs are those of dc_check, not measured here. Prints: tokens, ms a token with the drafter alone, with both, with the text alone, single; steps from the text, guesses in them and share kept */
+ * ms: always the times of 2026-12-27 (DC_MS), so that the rules of QUASAR_DRAFT_RULE (0 or 1, one at a time) can be compared; how long the drafter's own drafts are comes from DRAFTER.log and does not change. Prints: tokens, ms a token with the drafter alone, with both, with the text alone, single; steps from the text, guesses in them and share kept */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +17,7 @@ int main(int c, char **v) {
     double ms[4] = {0}; uint32_t tok[4] = {0}, again = 0, ahead = 0, stay = 0;
     for (int mode = 0; mode < 4; mode++) { dr.most = mode < 2 ? 5 : 0; unsetenv("QUASAR_DRAFT_AGAIN"); dc_reset(); int s = 0;
         for (uint32_t pos = first; pos + 9 < last;) { uint32_t d[DR_M], like = 0, g = mode == 1 || mode == 2 ? dc_take(t, pos, t[pos], 7, d, &like) : 0, got;
-            if (g) { uint32_t i = 0; while (i < g && d[i] == t[pos + 1 + i]) i++; got = i + 1; ms[mode] += dc_check(g + 1) + 1 + .3 * g; dc_learn(like, g, i); if (mode == 1) { again++; ahead += g; stay += i; } }
-            else { const int *q = st[s++ % ns]; const uint32_t kk = mode < 2 ? (uint32_t)q[0] : 0; got = mode < 2 ? (uint32_t)q[1] : 1; const double w = dc_check(kk + 1) + (mode < 2 ? 5. : 1.) + .4 * kk; ms[mode] += w; dc.got = .9 * dc.got + got; dc.cost = .9 * dc.cost + w; }
+            if (g) { uint32_t i = 0; while (i < g && d[i] == t[pos + 1 + i]) i++; got = i + 1; ms[mode] += DC_MS[g + 1] + .1 + DC_PICK * g; dc_learn(like, g, i); if (mode == 1) { again++; ahead += g; stay += i; } }
+            else { const int *q = st[s++ % ns]; const uint32_t kk = mode < 2 ? (uint32_t)q[0] : 0; got = mode < 2 ? (uint32_t)q[1] : 1; const double w = dc_check(kk + 1) + (dc_rule ? (mode < 2 ? DC_DRAFTER : .1) + DC_PICK * kk : (mode < 2 ? 5. : 1.) + .4 * kk); ms[mode] += DC_MS[kk + 1] + (mode < 2 ? DC_DRAFTER : .1) + DC_PICK * kk; dc.got = .9 * dc.got + got; dc.cost = .9 * dc.cost + w; }
             pos += got; tok[mode] += got; } }
     printf("%5u tokens | drafter %5.1f | both %5.1f | text alone %5.1f | single %5.1f tok/s | from the text %4u steps x %.2f, %3.0f %% kept\n", tok[3], 1e3 * tok[0] / ms[0], 1e3 * tok[1] / ms[1], 1e3 * tok[2] / ms[2], 1e3 * tok[3] / ms[3], again, (double)ahead / (again + !again), 100. * stay / (ahead + !ahead)); return 0; }

@@ -153,18 +153,26 @@ static std::vector<std::string> own_addresses() {
 
 // ---- the server ----
 
+// Whether the user named a batch size: with an option, in the config file or at the last start.
+static bool batch_asked(const Config & c) { return c.integer("ubatch-size") && c.values.at("ubatch-size").origin.compare(0, 8, "built-in") != 0; }
+
 static std::vector<std::string> engine_command(const Config & c) {
     // HEXED_ENGINE names another engine program, for development and tests.
     std::string program; const char * own = getenv("HEXED_ENGINE"); char self[PATH_MAX]; const ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
     if (own && *own) program = own; else if (n > 0) { self[n] = 0; program = std::string(self, (size_t) (strrchr(self, '/') + 1 - self)) + "hexed-engine"; }
     if (access(program.c_str(), X_OK)) throw Refusal("this build has no engine program (" + printable(program) + ")", UNSUPPORTED);
     std::vector<std::string> a = { program, "--model", c.text("model"), "--ctx-size", std::to_string(c.integer("ctx-size")), "--conversations", std::to_string(c.server["conversations"].get<int>()), "--ubatch-size", std::to_string(c.integer("ubatch-size")) };
+    if (batch_asked(c)) a.push_back("--ubatch-exact"); // that size or no start
     if (c.has("table")) { a.push_back("--table"); a.push_back(c.text("table")); }
     if (!c.text("model-draft").empty() && c.integer("draft-max")) {
         const std::string f = c.text("model-draft"); const bool fits = f.size() > 4 && f.compare(f.size() - 4, 4, ".df2") == 0;
         if (!fits) throw Refusal("model-draft takes the drafter's .df2 file, not " + printable(f) + "; docs/drafting.md says how it is made");
         for (const std::string & x : { f, f.substr(0, f.size() - 4) + ".books" }) if (access(x.c_str(), R_OK)) throw Refusal("cannot read the drafter's file " + printable(x) + ". Without drafting: --draft-max 0");
         a.push_back("--model-draft"); a.push_back(c.text("model-draft")); a.push_back("--draft-max"); a.push_back(std::to_string(c.integer("draft-max"))); 
+    }
+    if (!c.text("two-stage").empty()) { // whether it belongs to this model file is for the engine to find out; it starts without it then
+        if (access(c.text("two-stage").c_str(), R_OK)) throw Refusal("cannot read the output layer's small matrix " + printable(c.text("two-stage")) + ". Without it: --two-stage \"\"");
+        a.push_back("--two-stage"); a.push_back(c.text("two-stage"));
     }
     if (c.flag("draft-text") && c.integer("draft-max")) a.push_back("--draft-text");
     if (c.integer("sessions")) { a.push_back("--sessions"); a.push_back(std::to_string(c.integer("sessions"))); }
@@ -201,7 +209,7 @@ int run_server(Command mode, const std::vector<std::string> & args) {
     if (link_to_path(say, c)) return OK;
     if (c.file.empty()) { const std::string p = default_config_path(); if (write_default_config(p, seed_of(c))) { fprintf(say, "wrote default settings to %s\n", printable(p).c_str()); c = read_config(mode, args); } }
     if (!c.has("model")) throw Refusal("no model to load.\n  Give one with -m FILE,\n  or set \"model\" in " + printable(c.file.empty() ? default_config_path() : c.file));
-    PiBolt pi; if (mode == HERE) { pi = find_pi_bolt(); check_pi_arguments(c.rest); if (c.harness.contains("args")) { std::vector<std::string> a; for (const auto & x : c.harness["args"]) a.push_back(x.get<std::string>()); check_pi_arguments(a); } }
+    Pi pi; if (mode == HERE) { pi = find_pi(c.text("tui")); check_pi_arguments(c.rest); if (c.harness.contains("args")) { std::vector<std::string> a; for (const auto & x : c.harness["args"]) a.push_back(x.get<std::string>()); check_pi_arguments(a); } }
     else if (!c.rest.empty()) throw Refusal("only \"hexed here\" takes options after --");
     c.values["model"].value = first_part(c.text("model"));
     const std::string model = c.text("model"), name = mode == HERE ? "here" : "everywhere"; const ModelFile m = read_model_file(model);
@@ -252,14 +260,14 @@ int run_server(Command mode, const std::vector<std::string> & args) {
     if (pwrite(lock, info.data(), info.size(), 0) != (ssize_t) info.size()) throw Refusal("cannot write the lock file");
     std::unique_ptr<Harness> harness;
     if (mode == HERE) {
-        PiSetup p; const char * x = getenv("XDG_DATA_HOME"); const std::string data = (x && *x == '/' ? std::string(x) : expand_home("~/.local/share")) + "/hexed"; p.chats = data + "/pi/sessions";
-        p.folder = c.flag("no-sandbox") ? data + "/pi-no-sandbox" : deployed_folder().empty() ? data + "/pi" : deployed_folder() + "/configs/pi"; /* what commands in the sandbox could write is never loaded outside of it */ p.url = "http://127.0.0.1:" + std::to_string(port) + "/v1"; p.model = ao.model_id; p.context = c.integer("ctx-size"); p.predict = c.integer("predict"); p.levels = mi.run == MI_QWEN4; p.effort = c.text("reasoning-effort"); p.port = port; p.run_folder = folder;
+        PiSetup p; p.plain = pi.kind == std::string(PI_PLAIN); const std::string own = p.plain ? "/pi-plain" : "/pi"; /* settings and chats of its own for each */ const char * x = getenv("XDG_DATA_HOME"); const std::string data = (x && *x == '/' ? std::string(x) : expand_home("~/.local/share")) + "/hexed"; p.chats = data + own + "/sessions";
+        p.folder = c.flag("no-sandbox") ? data + own + "-no-sandbox" : deployed_folder().empty() ? data + own : deployed_folder() + "/configs" + own; /* what commands in the sandbox could write is never loaded outside of it */ p.url = "http://127.0.0.1:" + std::to_string(port) + "/v1"; p.model = ao.model_id; p.context = c.integer("ctx-size"); p.predict = c.integer("predict"); p.levels = mi.run == MI_QWEN4; p.effort = c.text("reasoning-effort"); p.port = port; p.run_folder = folder;
         harness = std::make_unique<Harness>(pi, p, key, c, [&log](const std::string & t) { log.line(t); });
     }
     http.listen_local(folder + "/control", [&](const std::string & q) -> std::string { if (q == "status") return api.status().dump(-1, ' ', false, json::error_handler_t::replace) + "\n"; if (q == "stop") { kill(getpid(), SIGTERM); return "ok\n"; } return "?\n"; });
 
     for (const auto & n : c.notes) fprintf(say, "note: %s\n", n.c_str());
-    fprintf(say, "model %s, context %lld, prompt batches of %lld\n", printable(ao.model_id).c_str(), c.integer("ctx-size"), c.integer("ubatch-size"));
+    fprintf(say, "model %s, context %lld, prompt batches of %s%lld\n", printable(ao.model_id).c_str(), c.integer("ctx-size"), batch_asked(c) || !c.integer("ubatch-size") ? "" : "up to ", c.integer("ubatch-size"));
     if (!loopback) {
         fprintf(say, "WARNING: everyone who can reach this machine can reach this server, and the connection is not encrypted.\n");
         if (key.empty()) fprintf(say, "WARNING: no key is needed (--no-auth), so all of them can use the model.\n");
@@ -272,7 +280,8 @@ int run_server(Command mode, const std::vector<std::string> & args) {
     const auto t0 = Clock::now(); std::atomic<int> code{ OK }; std::atomic<bool> told{ false }; std::string reason; // written once by the engine's thread, read after it has ended
     service.on_state = [&] {
         const auto st = service.state();
-        if (st == Service::READY) { char b[80]; const bool again = told.exchange(true); if (!again) remember_start(mode, c); snprintf(b, sizeof b, again ? "ready again" : "ready in %.1f s", std::chrono::duration<double>(Clock::now() - t0).count()); log.line(b, true); }
+        if (st == Service::READY) { char b[120]; const bool again = told.exchange(true); if (!again) remember_start(mode, c); snprintf(b, sizeof b, again ? "ready again" : "ready in %.1f s", std::chrono::duration<double>(Clock::now() - t0).count());
+            const uint32_t n = service.batch(); const long long most = c.integer("ubatch-size"); std::string t = b; if (n && !again && n < most) t += ", prompt batches of " + std::to_string(n) + ": the largest that fit"; log.line(t, true); const std::string note = again ? "" : service.aside_note(); if (!note.empty()) log.line(note, true); }
         if (st == Service::BROKEN) { reason = printable(service.trouble(), 1000); code = ENGINE_FAILED; kill(getpid(), SIGTERM); }
     };
     std::atomic<bool> ending{ false }; std::atomic<int> pi_code{ OK };
@@ -291,7 +300,7 @@ int run_server(Command mode, const std::vector<std::string> & args) {
         }
         if (drawn) { fprintf(say, "\r\x1b[K"); fflush(say); }
         if (!harness || ending || service.state() != Service::READY) return;
-        fprintf(say, "starting %s. %s\n", pi.version.c_str(), harness->limits().c_str()); fflush(say);
+        fprintf(say, "starting %s. %s\n", pi.version.c_str(), harness->limits().c_str()); fflush(say); mark_use(pi);
         log.quiet = true; try { pi_code = harness->run(); } catch (const Refusal & e) { pi_code = e.code; log.line(e.what()); }
         log.quiet = false; log.line("Pi ended with " + std::to_string(pi_code)); if (!ending) kill(getpid(), SIGTERM);
     });

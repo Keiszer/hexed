@@ -254,13 +254,28 @@ static void hidden_share(struct sc3_ppm *o, uint32_t p, uint32_t tid) { /* silu(
                 h[k + j] = times(Q6_V_vmux_QVV(Q6_Q_vcmp_gt_VhVh(Q6_V_vand_VV(a[j], sg), end), Q6_Vh_vmax_VhVh(a[j], z), times(a[j], y[j])), u[k + j]); }
     }
 }
+/* the result at a place. From 8 M on they are the shared expert's, one a token in order. Its passes are the last, so with lean they go to x: every pass has loaded its inputs before it stores, and the passes behind have other tokens */
+INL __fp16 *row_at(const struct sc3_ppm *o, uint32_t place) { return o->lean && place >= 8u * o->M ? (__fp16 *)(uintptr_t)o->x + (size_t)(place - 8u * o->M) * SC3_PPM_K : o->rows + (size_t)place * SC3_PPM_K; }
+#ifdef SC3_PP_INT
+/* the gaps: 8 of G and U (the end of each 64 KB), then 4 each in HID and the parts of OUT (the last 32 KB of each 256) */
+INL uint8_t *gap(const struct sc3_ppm *o, uint32_t i) { return o->vtcm + (i < 8u ? SC3_PPM_G + i * 0x10000u + 0xE000u : SC3_PPM_HID + (i - 8u) / 4u * 0x40000u + 0x38000u + (i - 8u) % 4u * 0x2000u); }
+#endif
 static int out_share(struct sc3_ppm *o, dma_ring *r, uint32_t p, uint32_t j, uint32_t tid) { /* columns [512 j, 512 j + 512) of a pass's results, on their way to memory */
+#ifdef SC3_PP_INT
+    SC3_LOOP_SHIFT SC3_LOOP_SHIFT /* 64 bytes: with 32 its long loop still ends on a line */
+#endif
     const uint32_t n = o->pass[p].n, pr = (n + 1u) / 2u, u = (tid + 4u * p + j) % SC3_PPM_HVX, e = le(n, 2u * (pr * (u + 1u) / SC3_PPM_HVX)); const uint8_t *src = o->vtcm + SC3_PPM_OUT + j * SC3_PPM_OUT_B; int rc;
 #ifdef SC3_PP_INT
     HVX_Vector sd[8]; if (INTS(o)) out_scales(o, p, j, sd);
+    const uint32_t deep = o->deep && INTS(o), rows = deep ? SC3_PPM_DEEP_R : SC3_PPM_SLOT_R, slots = deep ? SC3_PPM_DEEP : SC3_PPM_SLOTS;
+#else
+    const uint32_t rows = SC3_PPM_SLOT_R, slots = SC3_PPM_SLOTS;
 #endif
-    for (uint32_t f = 2u * (pr * u / SC3_PPM_HVX); f < e; f += SC3_PPM_SLOT_R) {
-        const uint32_t k = le(SC3_PPM_SLOT_R, e - f), sl = o->th[tid].slot; HVX_Vector *a = (HVX_Vector *)(o->vtcm + SC3_PPM_SLOT + (tid * SC3_PPM_SLOTS + sl) * SC3_PPM_SLOT_B);
+    for (uint32_t f = 2u * (pr * u / SC3_PPM_HVX); f < e; f += rows) {
+        const uint32_t k = le(rows, e - f), sl = o->th[tid].slot; HVX_Vector *a = (HVX_Vector *)(o->vtcm + SC3_PPM_SLOT + (tid * SC3_PPM_SLOTS + sl) * SC3_PPM_SLOT_B);
+#ifdef SC3_PP_INT
+        if (deep) a = (HVX_Vector *)(sl < 3u ? o->vtcm + SC3_PPM_SLOT + tid * SC3_PPM_SLOTS * SC3_PPM_SLOT_B + sl * SC3_PPM_DEEP_R * 1024u : gap(o, tid * 4u + sl - 3u));
+#endif
         if ((rc = pop_to(o, r, tid, o->th[tid].out[sl]))) return rc;
         for (uint32_t i = 0; i < k; i += 2u) { /* a last row without a partner takes a row of zeros with it into the slot only */
             const uint32_t q = f + i; const HVX_Vector *t = (const HVX_Vector *)(src + q / 32u * 16u * TILE) + (q % 32u >> 1);
@@ -268,15 +283,15 @@ static int out_share(struct sc3_ppm *o, dma_ring *r, uint32_t p, uint32_t j, uin
             if (INTS(o)) { out_int(sd, o->hs[p % SC3_PPM_KEEP] + q, t, a + 8u * i); continue; }
 #endif
             for (uint32_t c = 0; c < 8u; c++, t += 32) { const HVX_VectorPair w = Q6_W_vdeal_VVR(t[16], t[0], -2); a[8u * i + c] = Q6_V_lo_W(w); a[8u * i + 8u + c] = Q6_V_hi_W(w); } }
-        if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(o->rows + (size_t)(o->pass[p].first + f) * SC3_PPM_K + j * 512u), (dma_addr_t)(uintptr_t)a, 1024u, 1024u, 4096u, k)) return -41;
-        o->th[tid].out[sl] = ++o->th[tid].pushed; o->th[tid].slot = (sl + 1u) % SC3_PPM_SLOTS;
+        if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(row_at(o, o->pass[p].first + f) + j * 512u), (dma_addr_t)(uintptr_t)a, 1024u, 1024u, 4096u, k)) return -41;
+        o->th[tid].out[sl] = ++o->th[tid].pushed; o->th[tid].slot = (sl + 1u) % slots;
     }
     return 0;
 }
 /* The m tokens from t0 on, a thread's: the places of their experts' results in rising order, group by group, as place << 6 | token of the group * 8 + rank.
  * A place rises with the expert, then with the token. Works in the thread's parts of list, for good, and of where, which holds the result. */
-#define ORD 14u /* bits for a thread's token * 8 + rank */
-_Static_assert((SC3_PPM_MAX_M / SC3_PPM_HVX + 1u) * 8u <= 1u << ORD && SC3_PPM_MAX_M * SC3_PPM_ENT <= 1u << (32u - ORD), "batched MoE order");
+#define ORD 15u /* bits for a thread's token * 8 + rank; the others hold the place of an expert's result, below 8 M (the shared expert's are not sorted) */
+_Static_assert((SC3_PPM_MAX_M / SC3_PPM_HVX + 1u) * 8u <= 1u << ORD && SC3_PPM_MAX_M * SC3_PPM_TOPK <= 1u << (32u - ORD), "batched MoE order");
 static uint32_t *order_rows(struct sc3_ppm *o, uint32_t t0, uint32_t m) {
     const uint32_t *ids = o->ids + (size_t)t0 * 8u; uint32_t *tmp = o->list + (size_t)t0 * SC3_PPM_ENT, *w = o->where + (size_t)t0 * SC3_PPM_ENT, at[SC3_PPM_MAX_E + 1u]; uint8_t fill[SC3_PPM_MAX_M / SC3_PPM_HVX / SC3_PPM_SUMS + 2u];
     memset(at, 0, sizeof at); memset(fill, 0, sizeof fill);
@@ -295,7 +310,7 @@ static int load_group(struct sc3_ppm *o, dma_ring *r, uint32_t tid, const uint32
         if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(buf + i * 4096u), (dma_addr_t)(uintptr_t)(o->rows + (size_t)a * SC3_PPM_K), 4096u, d * 4096u, 4096u, c)) return -41;
         o->th[tid].pushed++; for (; c; c--, i++) pos[ord[i] & 63u] = (uint8_t)i;
     }
-    if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(buf + n * 4096u), (dma_addr_t)(uintptr_t)(o->rows + (size_t)shared * SC3_PPM_K), 4096u, 4096u, 4096u, g)) return -41;
+    if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(buf + n * 4096u), (dma_addr_t)(uintptr_t)row_at(o, shared), 4096u, 4096u, 4096u, g)) return -41;
     o->th[tid].pushed++; return 0;
 }
 static int sum_share(struct sc3_ppm *o, dma_ring *r, uint32_t tid) {

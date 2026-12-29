@@ -58,6 +58,8 @@ class Service {
     Taken add(std::unique_ptr<Job> job);
     State state() const;
     std::string trouble() const;                   // why it is BROKEN
+    std::string aside_note();                      // for the start: there is too little memory to keep a second conversation; "" if there is enough, or only one is wanted
+    uint32_t batch() { const std::lock_guard<std::mutex> hold(lock); return info.batch; } // the prompt batches the engine really takes
     hx_ready ready() const;
     json status() const;                           // numbers for the monitor; no texts of requests
     std::function<void()> on_state;                // called from the engine's thread after a change of state

@@ -6,9 +6,19 @@
 #include <stdint.h>
 struct sc3_ql_ent { char name[80]; int mode; uint64_t K, R, n, off, bytes; }; /* one manifest line: n slices of `bytes` packed bytes, the first at `off` */
 void sc3_ql_dsp(int version); /* before opening: 81 (as built in), 79 or 73; older DSPs lack some kernels */
+void sc3_ql_tied(int on); /* 1: token_embd.weight is packed with the output layer, for models without an output matrix of their own */
 int  sc3_ql_open(const char *gguf, int compact, char *err, size_t cap);                          /* 0, or -1 with the reason */
 int  sc3_ql_list(int lo, int hi, struct sc3_ql_ent *out, int max, char *err, size_t cap);        /* blocks lo..hi, or -1,-1 for the output layer: number of entries, or -1 */
+int  sc3_ql_half(uint8_t *dst, const uint16_t *h, uint32_t R, uint32_t K); /* packs a matrix of half-precision numbers made by the caller, as one of the file with that format: its bytes, a multiple of 128; dst NULL: only their number; -1: not possible */
+void sc3_ql_halves(int (*of)(const char *name)); /* 1: slices of this tensor are two matrices each, one above the other, and are listed as twice as many; before sc3_ql_open */
+void sc3_ql_scales(int on); /* 1: the caller applies the .scale tensors itself, else a file with some is refused */
+void sc3_ql_pad(int (*of)(const char *name, uint32_t *R, uint32_t *K)); /* a matrix, or every slice of it, made larger with zeros: 1 and the sizes to give it, both at least the file's; before sc3_ql_list. A zero block of a format has scale 0 */
+int  sc3_ql_two(uint8_t *dst, const char *a, const char *b, uint32_t *mode); /* the rows of a, then those of b, as one matrix in the format of the file, if both have the same one: its bytes; dst NULL: only their number, and the mode; -1: not possible */
+void sc3_ql_parts(uint32_t (*of)(const char *name)); /* into how many parts a matrix is cut by its inputs: it then counts as so many slices of K / parts inputs, whose products add up to the whole. 0 or 1, or NULL for all: not cut */
+void sc3_ql_pairs(int (*of)(const char *name, uint32_t *head, uint32_t *rot)); /* which matrices have heads whose values 2i and 2i + 1 are turned together: their rows are packed as i and i + rot / 2. rot 0: the second half of each head comes behind the first halves of all heads (queries and their gates). NULL: none */
 int  sc3_ql_fill(int n, const char *const *name, uint8_t *const *dst, int threads, char *err, size_t cap); /* packs n tensors, then drops their file pages from memory */
+uint32_t sc3_ql_small_s(int layer, uint64_t *more); /* v79, opened with compact: the layer's tensors of experts for which a faster and larger kernel is there (bits: gate 1, up 2, down 4); more: what one of them would add, bytes */
+void sc3_ql_fast_s(int layer, uint32_t bits); /* these take it; stays set when another file is opened. Layer below 0: none anywhere */
 void sc3_ql_rate(double bytes); /* at most so many bytes of the file a second from now on; 0: as fast as it goes */
 void sc3_ql_times(double *pack_s, double *in_bytes);
 void sc3_ql_close(void);

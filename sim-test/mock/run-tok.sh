@@ -14,7 +14,7 @@ O=$1; B5=$(cd "$2" && pwd); PACK=$3; REF=$4; mkdir -p $O; D=candidate/engine/sc2
 gcc -O2 -march=native -w -I $GG/include -I $GG/src -I $D -c sim-test/mock/unpack.c -o $O/unpack.o || exit 1
 gcc -O2 -w -I $GG/include -I $GG/src -c $L/m2/ggml_stubs.c -o $O/stubs.o; gcc -O2 -march=native -w -I $GG/include -I $GG/src -c $GG/src/ggml-quants.c -o $O/quants.o || exit 1
 ld -r -o $O/up.o $O/unpack.o $O/stubs.o $O/quants.o && objcopy --keep-global-symbol=q_unpack_init --keep-global-symbol=q_unpack_row $O/up.o || exit 1
-gcc -std=gnu11 -O3 -march=native -ffast-math -fno-finite-math-only -fopenmp -w $FL -DMOCK_QUASAR=1 -I$O -I$B5/dsp -Isim-test/mock -I$D -I$SDK/incs -I$SDK/incs/stddef -I$G/include $D/${MAIN:-sc3_gdn_tok_main}.c sim-test/mock/mock.c $O/up.o $B5/sc3_repack.o $B5/sc2_loader.o -L$G/lib -Wl,-rpath,$G/lib -lggml-cpu -lggml-base -lm -o $O/q || exit 1
+gcc -std=gnu11 -O3 -march=native -ffast-math -ftrapping-math -fno-finite-math-only -fopenmp -w $FL -DMOCK_QUASAR=1 -I$O -I$B5/dsp -Isim-test/mock -I$D -I$SDK/incs -I$SDK/incs/stddef -I$G/include $D/${MAIN:-sc3_gdn_tok_main}.c sim-test/mock/mock.c $O/up.o $B5/sc3_repack.o $B5/sc2_loader.o -L$G/lib -Wl,-rpath,$G/lib -lggml-cpu -lggml-base -lm -o $O/q || exit 1
 run() { mkdir -p $O/$1; env MOCK_BUG=$2 OMP_NUM_THREADS=2 timeout 250 nice -n 5 $O/q x $PACK $REF $HEAD ${N:-1} $TAIL > $O/$1.log 2>&1; echo "== $1 (planted fault $2) rc=$?"; grep -E 'ENGINE|MOCK|SESSION|SAME|BATCH|^ONE|REFUSALS|TIMING|PAIRS|FAIL|OVERALL|missing|other' $O/$1.log | head -${LINES_MAX:-22} | cut -c1-200; }
 export -f run; export O PACK REF HEAD LINES_MAX N TAIL
 printf '%s\n' ${CASES:-clean:0 copy:30 second:31 refusal:32} | tr : ' ' | xargs -P ${JOBS:-3} -L 1 bash -c 'x=$(run $0 $1); echo "$x"'

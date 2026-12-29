@@ -1,6 +1,7 @@
 #!/bin/bash
 # all.sh BUILD MODEL...: every test of hexed that needs no DSP, side by side; about a minute. BUILD as made by build.sh. Models give vocabularies and templates.
-# With HERE=1 also hexed here with the installed Pi-Bolt (a minute more; needs bwrap and tmux).
+# With HERE=1 also hexed here with the installed Pi-Bolt (a minute more; needs bwrap and tmux), and with
+# PLAIN_PI=FOLDER/node_modules plain Pi, too: npm install --ignore-scripts --prefix FOLDER @earendil-works/pi-coding-agent
 # With LLAMA and LLAMA_BUILD also the sampler against llama.cpp; with PYTHON (one that has jinja2) also the prompts against Python's Jinja.
 set -uo pipefail; cd "$(dirname "$0")/../../.."; B=$(realpath "$1"); shift; T=$(mktemp -d); trap 'rm -rf -- "${T:?}"' EXIT; n=0
 run() { n=$((n + 1)); { "${@:2}"; echo "end $?"; } > "$T/$n-$1" 2>&1 & }

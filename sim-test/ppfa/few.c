@@ -17,7 +17,7 @@ unsigned long long qurt_timer_timetick_to_us(unsigned long long t) { return 0; }
 #ifndef KIND /* SC3_KV_TYPES: the cache in 5 or 4 bits */
 #define KIND 0u
 #endif
-static uint8_t vt[0x800000 + 128] A, work[SC3_PPA_WORK(MAXM) + 128] A, near_[7 * SC3_PPA_NEAR_B] A, kc[2 * SEQ * 288] A, vc[2 * SEQ * 288] A, kc0[sizeof kc], vc0[sizeof vc], kc1[sizeof kc], vc1[sizeof vc]; static __fp16 x[MAXM * 2048] A, y[MAXM * 2048 + 64] A, y1[MAXM * 2048] A; static float qn[256] A, kn[256] A, rope[MAXM * 64] A; static struct sc3_ppa o; static unsigned long long soft; static uint32_t now;
+static uint8_t vt[0x800000 + 128] A, work[SC3_PPA_WORK(MAXM, 0) + 128] A, near_[7 * SC3_PPA_NEAR_B] A, kc[2 * SEQ * 288] A, vc[2 * SEQ * 288] A, kc0[sizeof kc], vc0[sizeof vc], kc1[sizeof kc], vc1[sizeof vc]; static __fp16 x[MAXM * 2048] A, y[MAXM * 2048 + 64] A, y1[MAXM * 2048] A; static float qn[256] A, kn[256] A, rope[MAXM * 64] A; static struct sc3_ppa o; static unsigned long long soft; static uint32_t now;
 /* transfers; dirty: what this step wrote through the cache and nobody wrote back */
 static struct { uint8_t *d; const uint8_t *s; size_t n, ss, ds, c; } fq[8][256]; static dma_ring rg[8]; static int looks[8], early; static int64_t xback, gback; static unsigned tail_[8], head_[8];
 bool sim_push2(dma_ring *r, dma_addr_t d, dma_addr_t s, size_t n, size_t ss, size_t ds, size_t c) { const int i = (int)(r - rg); const unsigned k = head_[i]++ % 256; if (head_[i] - tail_[i] > 255) { printf("FAIL ring full\n"); exit(9); } const uint8_t *p = (const uint8_t *)(uintptr_t)s;

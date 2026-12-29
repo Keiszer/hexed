@@ -102,7 +102,7 @@ static void update(struct sc3_ppg *o, uint8_t *w, uint32_t h) { /* S = D S0 + U 
 static void ask_state(const struct sc3_ppg *o, uint32_t h) { if (h < o->heads) l2f(o->state + (size_t)h * 16384u, 512u, 512u, 128u); }
 #define BEGIN 3u /* the stage before the first chunk */
 int sc3_ppg_check(const struct sc3_ppg *o, uint32_t vtcm_size) {
-    if (!o->M || o->M > 8192u || !o->heads || o->heads > 32u || vtcm_size < SC3_PPG_VTCM || (o->qs | o->os) % 64u) return -77;
+    if (!o->M || o->M > 16384u || !o->heads || o->heads > 32u || vtcm_size < SC3_PPG_VTCM || (o->qs | o->os) % 64u) return -77;
     if (((uintptr_t)o->vtcm | (uintptr_t)o->state | (uintptr_t)o->q | (uintptr_t)o->k | (uintptr_t)o->v | (uintptr_t)o->z | (uintptr_t)o->norm | (uintptr_t)o->out) & 127u) return -77;
     return 0;
 }

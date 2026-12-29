@@ -6,6 +6,9 @@
 #include <time.h>
 #include <stdatomic.h>
 typedef struct { int in, out; } dma_ring;
+#ifndef SC3_PPG_SMALL
+#define SC3_PPG_SMALL(M) 0
+#endif
 #include SRC
 #include "ctl_conv.h"
 #include "sc3_session_layout.h"
@@ -54,7 +57,7 @@ static void good(uint32_t m, const char *when) { before_ = after_ = 0; ask(1, m,
     if (in_ != 1 || out_ != 1) DIE("the cache is not emptied before and after the layer"); if (atomic_load(&ctx.pool_active)) DIE("the workers were not sent to sleep"); if (atomic_load(&locks)) DIE("the matrix unit stays locked"); }
 static void fails_(const char *what, uint32_t code) { ask(1, 300, 0, 2048); if (r_.status != SC3_ST_GEMV_BAD || r_.aux != code) DIE("%s: status %d code %u", what, (int)r_.status, r_.aux); for (int t = 0; t < 8; t++) if (R[t].in != R[t].out) DIE("transfers left after: %s", what); if (atomic_load(&locks)) DIE("the matrix unit stays locked after: %s", what); }
 int main(void) { struct sc3_ctx *c = &ctx; static struct sc3_header h; static uint8_t w[65536] __attribute__((aligned(4096))); static uint8_t st[4 << 20] __attribute__((aligned(4096))); rs = 1; dry = 0;
-    h.raw_resid_off = 40960; h.gdn_tab_off = 1024; h.gdn_n_layers = 2; h.ma_flags = SC3_MA_FLAG_GDN; c->hdr = &h; c->w_base = c->arena_base[0] = w; c->arena_base[2] = st; c->s_size = SC3_PP_X_OFF(&h) + SC3_PP_BYTES(2048ull); c->s_base = aligned_alloc(4096, (c->s_size + 4095) & ~4095ull); c->vtcm_base = w; c->vtcm_size = 8u << 20; c->nth = 8; c->pool_created = 7; c->ring = &R[7];
+    h.raw_resid_off = 40960; h.gdn_tab_off = 1024; h.gdn_n_layers = 2; h.ma_flags = SC3_MA_FLAG_GDN; c->hdr = &h; c->w_base = c->arena_base[0] = w; c->arena_base[2] = st; c->s_size = SC3_PP_X_OFF(&h) + SC3_PP_BYTES(2048ull, h.ma_flags); c->s_base = aligned_alloc(4096, (c->s_size + 4095) & ~4095ull); c->vtcm_base = w; c->vtcm_size = 8u << 20; c->nth = 8; c->pool_created = 7; c->ring = &R[7];
     struct sc3_gdn_layer *g = (struct sc3_gdn_layer *)(w + 1024) + 1; g->qkvz_desc = 0; g->ba_desc = 1; g->ssm_out_desc = 2; g->state_arena = 2; g->ring_off = 0; g->state_off = 98304; g->conv1d_off = 4096; g->ssm_norm_off = 8192; g->dt_bias_off = 12288; g->ssm_a_off = 12416;
     h.desc[0].R = 12288; h.desc[1].R = 64; h.desc[2].R = 2048; h.desc[0].K = h.desc[1].K = 2048; h.desc[2].K = 4096; h.desc[1].mode = 701;
     TW_WORKERS(c); pthread_t p[7]; for (uint32_t i = 0; i < 7; i++) { sem_init(&c->pool_go[i], 0, 0); c->pool_workers[i] = (struct sc3_p3_worker){ c, i, &R[i] }; pthread_create(&p[i], NULL, (void *(*)(void *))sc3_p3_worker_fn, &c->pool_workers[i]); }

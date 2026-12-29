@@ -25,6 +25,11 @@ class Sampler {
     int64_t pick(float * row, uint32_t n, const float * highest = nullptr); // highest: of every 64 scores, NaN if one of them is unusable (he_row.h); saves looking at all of them
     // For drafting: x was drawn from nq tokens with the probabilities q. Returns x if it may stay, else another token, or -1 as pick; over all draws the result is distributed as pick's.
     int64_t judge(float * row, uint32_t n, const uint32_t * ids, const float * q, uint32_t nq, uint32_t x, const float * highest = nullptr);
+    // A whole draft of k tokens at once (block.h): rows[i] are the scores behind the first i of them, d[i] was drawn from offers[i]. kept: how many stay. Returns the token after them, or -1 as pick; with all kept it comes from rows[k].
+    // -2: not possible with these settings (greedy, or too many tokens to choose from), nothing has changed; then judge them one by one. As judge, it does not accept any token.
+    struct Offer { uint32_t id; float p; };
+    int64_t judge_all(float * const * rows, uint32_t n, const float * const * highest, const Offer * const * offers, const uint32_t * sizes, const uint32_t * d, uint32_t k, uint32_t & kept);
+    double expected[2] = { 0, 0 }; // of all drafts judged at once: tokens kept that way, and if judged one by one; by calculation, so without the luck of the draw
     // The tokens the last pick chose from, most likely first, with the probabilities used.
     const std::vector<Candidate> & candidates() const { return list; }
 
@@ -34,6 +39,7 @@ class Sampler {
     std::deque<uint32_t> last;
     std::unordered_map<uint32_t, int> times;
     std::vector<Candidate> list;
+    std::vector<float> tops; // the highest of every 64 scores, if they are not given or change by the penalties
     double chance();
 };
 

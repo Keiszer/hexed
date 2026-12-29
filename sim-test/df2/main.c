@@ -51,7 +51,7 @@ static uint32_t clipped, used; static int32_t peak;
 static inline int64_t int_out(int64_t acc, int32_t word) { return acc >> (24 - (word >> 10 & 31)); } /* df2_pack writes no mantissa */
 static int16_t ramp[64] __attribute__((aligned(128)));
 /* sim-test/hmx_int_soft.h for one row of input tiles whose weights lie in pieces; only rows 2 t of tokens are computed, the others come out as junk */
-void df2_pair(uint8_t *out, const uint8_t *act, uint8_t *const *w, uint32_t loops, uint32_t range, const uint8_t *bank) { const unsigned long long t0 = hexagon_sim_read_pcycles(); const uint32_t kt = range / 2048; if (range % 2048 || range > 65536 || ((uintptr_t)w[0] & (range - 1)) || ((uintptr_t)act & 2047)) BAD("matrix unit: range %u", range);
+void df2_pair(uint8_t *out, const uint8_t *act, uint8_t *const *w, uint32_t loops, uint32_t range, const uint8_t *bank, uint32_t four) { const unsigned long long t0 = hexagon_sim_read_pcycles(); const uint32_t kt = range / 2048; if (range % 2048 || range > 65536 || ((uintptr_t)w[0] & (range - 1)) || ((uintptr_t)act & 2047)) BAD("matrix unit: range %u", range);
 #ifdef FAST /* results of some size instead of products */
     static uint32_t z = 1; for (int j = 0; j < 32; j++) { z = z * 1664525u + 1013904223u; ((HVX_Vector *)out)[j] = Q6_Vh_vadd_VhVh(Q6_Vh_vsplat_R(0x8000), Q6_Vh_vasr_VhR(Q6_Vh_vmpyi_VhRb(Q6_Vh_vadd_VhVh(*(const HVX_Vector *)ramp, Q6_Vh_vsplat_R(z >> 16)), 0x35353535), 7)); } soft += hexagon_sim_read_pcycles() - t0; return;
 #endif

@@ -318,10 +318,19 @@ void sc3_gdn_lazy_take(struct sc3_gdn_lazy *z, uint32_t n) {
     z->n = n;
 }
 #endif
+#ifdef SC3_TWINS
+void sc3_gdn_lazy_ahead_of(const struct sc3_gdn_lazy *z, uint32_t h, uint32_t n) {
+    if (!z->n) return;
+    l2f(z->del[0] + h * 128u, 16384u, n * 512u, z->n);
+    const uint32_t a = h & 15u, m = a + n > 16u ? 16u - a : n; l2f(z->k[0] + a * 128u, 8192u, m * 512u, z->n); if (m < n) l2f(z->k[0], 8192u, (n - m) * 512u, z->n); /* k of heads 16 to 31 is that of 0 to 15 */
+}
+void sc3_gdn_lazy_ahead(const struct sc3_gdn_lazy *z, uint32_t tid, uint32_t nth) { sc3_gdn_lazy_ahead_of(z, tid * (32u / nth), 32u / nth); }
+#else
 void sc3_gdn_lazy_ahead(const struct sc3_gdn_lazy *z, uint32_t tid, uint32_t nth) {
     const uint32_t n = 32u / nth, h = tid * n; if (!z->n) return;
     l2f(z->del[0] + h * 128u, 16384u, n * 512u, z->n); l2f(z->k[0] + (h & 15u) * 128u, 8192u, n * 512u, z->n);
 }
+#endif
 __attribute__((noinline)) void sc3_gdn_lazy_fold(HVX_Vector *M, struct sc3_gdn_lazy *z, uint32_t h, uint32_t n, const float *del, const float *k) {
     float f[SC3_GDN_LAZY_T][128] __attribute__((aligned(128))); const HVX_Vector *kv[SC3_GDN_LAZY_T]; const HVX_Vector d = splat_sf(z->d[h]); uint32_t N = n;
     for (uint32_t j = 0; j < n; j++) { const HVX_Vector c = splat_sf(z->c[h][j]); const HVX_Vector *x = (const HVX_Vector *)(z->del[j] + h * 128u); for (uint32_t i = 0; i < 4u; i++) ((HVX_Vector *)f[j])[i] = SF(MUL(x[i], c)); kv[j] = (const HVX_Vector *)(z->k[j] + (h & 15u) * 128u); }

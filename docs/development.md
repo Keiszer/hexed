@@ -69,7 +69,12 @@ The v79 library ran on a Snapdragon 8 Elite (2026-12-26 and 27) and on the NPU o
   change over wherever one waits for a thread or a transfer (`dsp/sc3_twin.h`, `sc3_twin.inc`). A new loop that waits for another thread needs `SC3_YIELD()`, or it hangs for ever when both shares sit on one thread. Same tokens as
   with eight threads; on an X2 (IQ3_S, 60 tokens, 2 sessions) 27.9 tokens/s with six and 38.8 with eight. `QUASAR_THREADS=6` tries it with a v81 library built with `SC3_TWINS=1`.
 - **Memory.** Weights cannot go to swap, other programs can. If less is available than the model needs and 1 GB beside it (`--ram-headroom`), `he_room.h` has idle memory of other programs moved to zram and swap, first through the user's
-  control groups (`memory.reclaim`), else with a helper that takes DMA memory piece by piece and gives it back. The need of `he_plan.h` was compared on an X2 (IQ3_S, 7 sessions): 17.3 GB calculated without what is kept to spare, 16.8 to 17.5 used.
+  control groups (`memory.reclaim`), else with a helper that takes DMA memory piece by piece and gives it back. The helper uses up nearly all free memory for a moment, so below v81
+  it runs only if the least that a start needs is missing, not for the usual reserve of 1 GB; that may then be smaller. The need of `he_plan.h` was compared on an X2 (IQ3_S, 7 sessions): 17.3 GB calculated without what is kept to spare, 16.8 to 17.5 used.
+- **Starts below v81** (`QUASAR_PACK_CORES`, 2026-12-27; measured on 2026-12-27. Full clocks: the hottest sensor 94 and 96 C instead of 103, no longer than a moment above 95 instead of 5.5 s, loading about 1.5 s longer; 0.7 GB of room in 2.0 s with four threads, 0.6 GB in 3.0 s with one (`QUASAR_ROOM_ASKERS`, 1 to 8). Held to 2.2 GHz: 55 instead of 64 to 66 C, 0.6 GB in about 12 s with one thread, four not measured. Available memory never below 980 MB). Every start on an AYN Odin 3 Portal took the hottest sensor to 102 to 103 C while the weights were packed, and available memory to between 0 and 459 MB
+  before that. Two causes. Inside a container the user's control groups lie under `/run/host/sys/fs/cgroup`, which `he_room.h` did not look at, so it was always the helper that pressed memory out; now they are asked first there, too, and the
+  line `[... GB more, asked for, gently: ...]` says which way it was. And the fastest cores packed, too: with the processor in power saver the same loading stayed at 45 C. So the threads that pack leave out the cores with 90 % or more of the
+  highest `cpu_capacity`, if at least two others are left (`QUASAR_PACK_CORES=all`: as before; `slow`: on v81 too, where nothing changes by default). Tests: `cli/quasar/test/room_test.c`, `cores_test.c`.
 - **Tests with the package's build** need its `lib` folder: without it the program takes the system's `libcdsprpc`, and with Fedora's 1.0.9 the first request of a model below 4 GB hangs (2026-12-26).
 - `dsp/sc3_chip_old.h` holds replacements for missing instructions; the build puts it in front of every source for v73 and v79. A function that the NPU does not have shows only when the library is loaded there: run `sim-test/chip/loads.sh LIBRARY V81-LIBRARY` after every build for another version.
 - `cli/dsp_chip.h` asks the driver for the NPU's version, vector units and fast memory before anything is loaded and takes the library of that version beside the program. `hexed-engine --npu` prints the answer. `HEXED_TEST_DSP="79:8:8"` stands in for it in tests. If the driver does not answer, v81 is taken.
@@ -209,7 +214,7 @@ These are both the fast and the `--compact` kernel for IQ3_XXS (761, 102 bytes p
 
 ## Script-scheduled IQ2 kernels (765 to 768)
 
-Small kernels with little arithmetic: 765 (IQ2_XXS, 70 bytes per 256 weights), 768 (IQ2_XXS, 66, the file's size), 766 (IQ2_XS, 74) and 767 (IQ2_S, 82). Their results have the same bits as those of 747, 763 and 764. On v81 all are `new` in the pairs table: no NPU time there yet, so the loader never picks them. On v79 (8 Elite) they have been timed, and the loader picks 768, 766 and, with `--compact`, 767 (`pick79` in `sc3_fmt_pack.h`, times in `docs/kernel-pairs.tsv`). `kbench/IQ2.md` says how to time them beside the others in one session.
+Small kernels with little arithmetic: 765 (IQ2_XXS, 70 bytes per 256 weights), 768 (IQ2_XXS, 66, the file's size), 766 (IQ2_XS, 74) and 767 (IQ2_S, 82). Their results have the same bits as those of 747, 763 and 764. All are `new` in the pairs table: no NPU time yet, so the loader never picks them on v81. 769 (IQ2_S, 90 bytes) keeps the results of 767 with 17 instead of 40 table look-ups a tile; on v79 the experts that find room beside the smallest kernels take it (`QUASAR_FAST_S`); `QUASAR_S_90=0` gives them 745 as before. On the 8 Elite (2026-12-27) all 40 of these tensors fit instead of 28 or 29, for 0.34 instead of 0.70 GB: 38.2 -> 37.4 ms a token (four pairs, the same texts); after 9,371 tokens 40.7 -> 40.0 ms and reading 1,294 -> 1,340 tokens/s (two pairs, 32 tensors instead of 14). Prompt batches, four texts of 6,400 tokens: KL divergence 0.0108 from the scores with 745, which differ by 0.0113 from one start to the next; mean loss 1.0330 and 1.0346. `kbench/IQ2.md` says how to time them beside the others in one session.
 
 - `sc3_iq2_loops.inc`, `sc3_iq2_loops2.inc` (two inputs), `sc3_iq2_bytes.inc` (signed bytes for prompt batches) and `sc3_iq2_pack.h` are generated by `sim-test/iq2/gen.py`; do not edit them. How it works, the steps and the layouts compared: `sim-test/iq2/README.txt`.
 - The gain comes from the labels: stored signs are XORed with a mask that follows from the label, so seven logic steps on whole vectors give the table indices of all 8 weights of a group, where 747 masks and shifts each weight by itself.
@@ -284,7 +289,9 @@ Found on 2026-12-25 on a Snapdragon X2 Elite. A long, dense hardware loop (`loop
 - The simulator cannot show this, and short runs hardly do. Before a merge that adds, changes or moves DSP code: generate at least 30,000 tokens in several sessions, for example `quasar_gen --load-state S ... --gen-tokens 9000 --ignore-eos`, with a long and a short context. Two passes must give the same text.
 - When a DSP session dies, `quasar_gen` ends at once with an error (`lost()`). It must not call `exit()` then: the fastrpc library waits there for the dead session for ever.
 
-## Saved conversations (`--save-state`, `--load-state`)
+## State files for tests (`--save-state`, `--load-state`)
+
+Only `quasar_gen` has them, for stability and accuracy tests. hexed does not save conversations to the SSD.
 
 `quasar_gen --save-state F` writes the state after the prompt, all but its last token, to F; `--load-state F` goes on from there in another process instead of reading that part again (`cli/quasar/he_state.h`). The scores that follow are byte-equal to those after reading.
 
@@ -336,19 +343,52 @@ Needs `SC3_TWO_TOK` and the lean cache. The MoE block of Quasar's size, GDN laye
 - GDN tests: `sim-test/ppmat/{ctl,run}.sh`, `sim-test/ppgdn/{ctl,engine,heads,in,run}.sh`, all with planted faults (`in`: iTOKENS cases must give the bytes of the separate convolution; `heads`: which thread may take which head, with real threads); `sim-test/ppgdn/silu.sh` compares the SiLU of the convolution with exact values for every finite half; `sim-test/ppgdn/time.sh` counts the cycles of the state step's parts in the simulator, `time_in.sh` those of the input matrix's results (with output to files: through a pipe, FEX can look slower than qemu, as its server keeps the pipe open); `sc3_pp_gdn_main` and `sc3_pp_chain_main` on the DSP. After a change to a few files, `cmake --build BUILD_DIR/dsp` in an existing engine build recompiles only those (16 to 23 s instead of about 80, same bytes); use a clean build for DSP comparisons and commits.
 - Evidence: 2026-12-23-a1-ppmoe-r3-dev; the first two attempts, `-dev` and `-r2-dev`, failed and are explained there, 2026-12-23-a1-ppgdn-r2-dev; `-ppgdn-dev` crashed on the stack; whole layers 2026-12-23-a1-ppchain-r2-dev, whole model 2026-12-23-a1-ppwhole-dev, 2026-12-23-a1-pphc-dev, 2026-12-23-a1-ppfa-dev, whole model 2026-12-23-a1-ppwhole-r2-dev, 2026-12-23-a1-ppie-dev, whole model 2026-12-23-a1-ppwhole-r3-dev, faster mixes: 2026-12-23-a1-pphc2-dev, whole model 2026-12-23-a1-ppwhole-r4-dev; leaner arithmetic in 2026-12-24-a1-pphclean-dev, expert inputs and results by DMA: 2026-12-23-a1-ppmoe2-dev, whole model 2026-12-23-a1-ppwhole-r5-dev, timers 2026-12-24-a1-ppparts-dev, even shares 2026-12-24-a1-ppeven-dev, loading further ahead 2026-12-24-a1-ppfar-dev.
 
-### Parts of reading prompts faster (`QUASAR_PREFILL`; 1 + 2 + 8 + 32 + 64 = `107` by default)
+### Parts of reading prompts faster (`QUASAR_PREFILL`; by default 1 + 2 + 4 + 8 + 32 + 64 + 256 + 512 + 2048 + 4096 + 8192 = `15215` on v81, `12399` = the first six + 4096 + 8192 on v79, `111` = the first six elsewhere)
 
-An environment variable read by the host at the start: the sum of the parts to use, 0 for none. Without it the host takes 107. The v79 library, on an X2 with six threads, sessions below 4 GB, batches of 1,536 and a 4-bit cache (2026-12-27), read 16,507 tokens in 17.0 s with 0, 14.4 s with 107 and 14.3 s with 123. On an Odin 3 Portal (8 Elite, IQ2_XXS, one pass each, 107 last): 3,877 and 3,882 tokens at 855 and 921 tokens/s with 0, 1,050 and 1,047 with 107. 4 does nothing there: it needs exactly two sessions. A library that refuses a batch of odd size (an older one, or one with little VTCM) is asked again with an even one, and only even ones from then on. A list such as `0,63` moves on by one entry with every prompt, so one start can compare settings in turns. The engine gets each part as a flag of the request, nothing is fixed when the model is loaded.
+An environment variable read by the host at the start: the sum of the parts to use, 0 for none. Without it the host takes 15215 on v81 (since 2026-12-28; 879 before) 12399 on v79 (since 2026-12-28; 111 before) and 111 on other chips. 256, 512 and 2048 have not been checked on v79, and none of the five on the others. The last three ran on the NPU with the 4-bit cache only so far, at most two long passes of each setting. The v79 library, on an X2 with six threads, sessions below 4 GB, batches of 1,536 and a 4-bit cache (2026-12-27), read 16,507 tokens in 17.0 s with 0, 14.4 s with 107 and 14.3 s with 123. On an Odin 3 Portal (8 Elite, IQ2_XXS, one pass each, 107 last): 3,877 and 3,882 tokens at 855 and 921 tokens/s with 0, 1,050 and 1,047 with 107. 4 does nothing there: it needs exactly two sessions, extended memory and batches of at least 128. A library that refuses it (built without `SC3_PP_SMALL`) gets the end of a prompt in the usual way, then and from then on; only a refusal by the first session is caught. A library that refuses a batch of odd size (an older one, or one with little VTCM) is asked again with an even one, and only even ones from then on. A list such as `0,63` moves on by one entry with every prompt, so one start can compare settings in turns; `QUASAR_BATCH_TURNS=4096,4768` does the same with the largest batch (never above `--ubatch-size`, for which the memory is laid out). The engine gets each part as a flag of the request, nothing is fixed when the model is loaded.
 
 | Value | Part | Results compared with 0 |
 |---|---|---|
 | 1 | the last layer makes only what later tokens need (keys, values, states), unless scores are asked for | same bytes |
 | 2 | the host's waits for a batch end when the batch ends (futex), not at the next look | same bytes |
-| 4 | the last 3 to 8 tokens of a prompt go as one request of the small-batch path; needs a library with `SC3_PP_SMALL` | rounded differently |
+| 4 | the last 3 to 8 tokens of a prompt go as one request of the small-batch path; needs a library with `SC3_PP_SMALL` | rounded differently. 308 places of 14 conversations (v81, 2026-12-27, 879 against 875): short turns 262 -> 238 ms; mean KL divergence 0.068, and 0.072 for 875 itself when only the text is cut elsewhere (paired difference -0.004 +- 0.007); loss on the real next token -0.075 +- 0.036. Measured without a drafter |
 | 8 | batches of odd size, where the attention does not work in pairs | rounded differently where the split changes |
 | 16 | the matrix unit's thread takes ready softmax, gate and norm tasks while it would wait | same bytes |
 | 32 | rows of a 5- or 4-bit cache are unpacked where they are used, not into a list first | 4 bits: same bytes; 5 bits: within the limits of the attention test |
 | 64 | the helper that reads the table ahead asks the SSD for the rows of 32 tokens at a time | same bytes |
+| 256 | together with 512, for prompts between 24,576 and 262,144 tokens (up to 122,880 until 2026-12-27; its notes grow with the text; read to token 261,811 on the NPU; its scores at nine places from 261,458 on are close to those of the older way: a KL divergence of 0.010 on average, 0.036 at most, the same first token everywhere; 623 instead of 879 uses the older way): every score becomes one of 15 levels around the token's 512th best, and the best 512 are counted out instead of collected and sorted | as 512; in the simulator 6 to 11 of the 512 groups differ, by at most 0.07 of a score. Until 2026-12-27 the highest level could hold more than 512 groups far into a text; the first of them were taken then, not the best (`sim-test/ppshare`). The limits have been wider since, and come from twice as many scores: attention behind this choice was 5 % slower than behind the older one beyond 122,880 tokens before, and is within 1 % now |
+| 512 | rows are chosen by the matrix unit's scores alone; without it those near a token's 512th best are scored again exactly, from memory | 512 rows as before, but where scores near the limit are practically equal another may be taken |
+| 2048 | with 256 and 512, for the same prompts: the scores behind the choice are products of whole numbers. The pooled keys come as the 8-bit blocks of the one-token step, which already lie as the matrix unit wants its weights; the queries are made ready once a batch. On the NPU (2026-12-28, 4-bit cache) with 4096 and 8192: 95,000 tokens 1.8 % less NPU time (two passes each), 260,000 tokens 1.9 % (one pass each); its own part is about 1.4 µs a token and session at 95,000 tokens | not the same rows where scores are nearly equal; how much 8-bit keys cost on real inputs was not counted (`KEY8=1 sim-test/ppshare/run.sh`). All three switches against 879: KLD 0.036 at 25 places behind 95,000 tokens, 0.020 behind 260,000; loss on the real text not measurably different |
+| 4096 | the sums that no mix makes (at the end of each session, and before the engram step) load and store the residuals by DMA instead of through the cache. They took 1.5 µs a token each, three times a token. On the NPU (2026-12-28): 0.6 µs instead of 1.4 a sum, the first mix 0.9 µs less, 95,000 tokens 1.0 % less NPU time (one pass against two). On an Odin 3 Portal (8 Elite, IQ2_XXS, four sessions, 9,347 tokens, three passes each in turns): 1.16 µs instead of 1.76 a sum, the first mix 0.64 µs less, together 2.4 of 775 µs a token | none: the same arithmetic, so the same bytes: 28 of 28 places on the NPU |
+| 8192 | the vector loops of the engram step stay in the DSP's own number format between loads and stores, and the totals of a token are taken together. On the NPU (2026-12-28): 1.8 to 2.0 µs a token less in the session that has the step; 0.4 % of the NPU time | the same formulas with other last digits; the limit of the test is 1e-4 of what the step adds (`FAST=1 sim-test/ppie/run.sh`, not run). With 4096 against 879: KLD 0.034 at 25 places, loss +0.03 with an error of 0.09. On an Odin 3 Portal (8 Elite, IQ2_XXS, 9,347 tokens, three passes each in turns): 3.75 µs a token less, 7,234 instead of 7,270 ms; at 300 places behind 9,048 tokens as far from 4096 alone as two equal starts are from each other (KLD 0.0122 and 0.0123, paired difference -0.0002 +- 0.0004), loss 1.989 and 1.993 |
+
+512 on the NPU (2026-12-27, v81, IQ3_S, 4-bit cache, medians of 2 to 6 passes, 107 against 619 = 107 + 512):
+
+| Prompt | Batches | 107 | 619 | Tokens/s |
+|---|---|---|---|---|
+| 87,118 tokens | 4,096 | 45.25 s | 44.40 s | 1,925 -> 1,962 |
+| 87,118 tokens | 8,192 | 42.29 s | 41.37 s | 2,060 -> 2,106 |
+| 16,507 tokens | 4,096 | 7.98 s | 7.86 s | 2,068 -> 2,101 |
+| 16,507 tokens | 8,192 | 7.41 s | 7.32 s | 2,227 -> 2,255 |
+
+Every pass of a setting gave the same scores. Scores at 72 places of 12 prompts of 4,000 to 16,000 tokens against 107: mean KL divergence at the ends of the prompts 0.066, and 0.059 for 107 itself when only the text is cut elsewhere (paired difference +0.007 +- 0.010); in the short turns after them 0.034 and 0.044 (-0.010 +- 0.007).
+
+256 on the NPU (2026-12-27, v81, IQ3_S, 4-bit cache, batches of 4,096, medians in turns within one run; 875 = 107 + 512 + 256):
+
+| Prompt | 619 | 875 | Tokens/s | Passes |
+|---|---|---|---|---|
+| 87,118 tokens | 42.72 s | 42.37 s | 2,039 -> 2,056 | 3 |
+| 58,132 tokens | 27.93 s | 27.76 s | 2,081 -> 2,094 | 2 |
+
+In another run, one pass each, against 107: 27,110 tokens 13.01 -> 12.68 s, 57,352 tokens 28.17 -> 27.57 s, and 2.0 to 2.6 % less time at the six lengths between. Scores there, against 107: mean KL divergence at the ends of the 8 prompts 0.035, and 0.055 for 107 itself when only the text is cut elsewhere (paired difference -0.020 +- 0.016); in 64 short turns behind them 0.068 and 0.090 (-0.022 +- 0.014). Test: `QUICK=1 LEVELS=1 sim-test/ppie/hpick.sh`; cycles: `LEVELS=1 sim-test/ppie/pick_time.sh` (72,907 -> 37,967 for a pair of tokens near token 87,000).
+
+Tried on the NPU and taken out again:
+
+- attention's rows in slots at multiples of 16 KB: 43.775 s and 43.784 s for 87,118 tokens; only about 1 of attention's 71 us per token waits for them;
+- the softmax's masks from one word a tile instead of a vector in VTCM: 26.5 -> 19.7 cycles a tile in the simulator, 18.9 -> 20.0 us per token on the NPU;
+- new keys collected in VTCM instead of cached memory: no difference;
+- windows of 608 instead of 320 tokens for ordering attention's tokens: 0.1 s of 44.4 s;
+- the experts' results in 8 bits until their sum: the sum takes half the cycles, but converting while storing takes about as many, 44.22 s instead of 44.05 s.
 
 The helper itself (`pre_main`) worked only for the first prompt after a start until 2026-12-27: its stop sign was never taken away, and from the second prompt on the main thread read every row while the NPU waited.
 Replayed without the NPU, 6,000 tokens whose rows are not in memory, a pause of 1 s after each batch: 1,286 ms of waiting before, 230 ms repaired, 93 ms with 64. Test builds (`HS_FAULTS`) take 128 for the old way.
@@ -376,6 +416,8 @@ The context is chosen at start-up, 16,384 tokens by default (the longest tested 
 - Which part of it moves the output: profiled builds (`SC3_PP_PROF`) take `QUASAR_INT_OFF=mask` (1 experts, 2 mixes, 4 GDN input matrix, 8 output matrices, 16 attention's queries). Measured on four texts: only the GDN input matrix is above the noise (0.027 against 0.015 to 0.020). The cause was the small second matrix for beta and alpha (3.4 % off as bytes, the input matrix 1.85 %), which steers how the state decays. It now has two digits, and the KLD on eight texts is 0.0006 +- 0.0006 above half precision. `SC3_PP_INT_GDN=0` goes back to half precision, 28 us per token slower. `sim-test/ppmat/wscan.sh` calculates the rounding error of a matrix in all blocks.
 - Loops that wait for themselves: a vector instruction's result is there only some cycles later, and the hardware multiplies once a packet. A loop over single items in which every step needs the last one's result leaves its thread idle most of the time, and the compiler does not interleave items by itself. Four tiles, lines or rounds side by side (`_Pragma("unroll")` over small arrays, step by step) took the softmax from 60 to 37 cycles a tile and the mix's input step from 14,600 to 7,600 cycles a pair, same bytes. `MUL`, `ADD` and `SUB` of `sc3_pp_hvx.h` also convert to IEEE and back every time: `QMUL`, `QADD` in inner loops (GDN's state update: 49 to 21 packets).
 - Attention over lists plans its blocks with sets of bits (`sc3_pp_fa_plan.inc`: scatter and gather in VTCM) up to 65,280 pools, else entry by entry; the plans are the same (`sim-test/ppfa/sets.sh`).
+- Batches of up to 16,384 tokens (`-ub 16384`; `SC3_PP_MAX_M`): the experts' order takes 15 bits for a thread's token and rank and 17 for the place of a result, which is just enough (`sim-test/ppmoe/order.sh`). Hardly worth it: with a context of 98,304 tokens
+  they take three sessions instead of two, and 87,118 tokens take 39.97 s against 40.74 s at 8,192 (2 %). Their accuracy was not compared with llama.cpp.
 - Batches of up to 8,192 tokens: 211 KB of memory a token for both sessions. Everything that is sized for a batch must grow with it: the area of the tokens' factors did not at first and overwrote the shared expert's gate beyond 4,096 tokens (status -1016 aux 55).
 - Tests on the CPU stand-in: `TEST_DEFS="ST_MAX=7000000ull"` or `"PRE_WIN=4u"` with `cli/quasar/build-quasar.sh`; the scores must equal the ordinary build's byte for byte.
 
@@ -399,16 +441,16 @@ A small second model proposes a few tokens, the target checks them in one reques
 - **Taking back.** There is no request for it: the position of the next request tells how many tokens of the last draft stay.
 - **Which tokens stay.** `cli/quasar/he_draft.h`: a token x drawn from the drafter's probabilities q stays with min(1, p(x) / q(x)); otherwise one is drawn from what p has more than q. The text keeps the target's probabilities. Whether to go on drafting is decided before a token is drawn, never from the token itself: anything else would change them.
 - **Weights.** `df2_short` and `df2_pack` make the drafter's file from its `.safetensors`.
-- **Use:** `--model-draft FILE.df2` (hexed: also in its config file) with the selector's two tables beside it as `FILE.books`, and `--draft-max N` (5; 0: off). In `quasar_gen` also `QUASAR_DFLASH=FILE.df2 QUASAR_DFLASH_BOOKS=FILE.safetensors`; `QUASAR_DFLASH_MOST` (5; 0 = single tokens chosen the same way), `_FIRST` (0.4), `_LIMIT` (0.25) and `_TEMP` (0.8, the drafter's temperature against the model's): how likely the first and the further tokens have to be, `_TOPK` (20), `_LOG`.
+- **Use:** `--model-draft FILE.df2` (hexed: also in its config file) with the selector's two tables beside it as `FILE.books`, and `--draft-max N` (5; 0: off). In `quasar_gen` also `QUASAR_DFLASH=FILE.df2 QUASAR_DFLASH_BOOKS=FILE.safetensors`; `QUASAR_DFLASH_MOST` (5; 0 = single tokens chosen the same way), `_FIRST` (0.4), `_LIMIT` (0.25) and `_TEMP` (0.8, the drafter's temperature against the model's): how likely the first and the further tokens have to be, `_TOPK` (20), `_LOG`. `QUASAR_DRAFT_RULE` (0) decides how long a draft gets: 0 those two limits; 1 a guess has to bring more tokens than its time brings otherwise, by the measured times of checks of 1 to 8 tokens (X2 Elite), the speed of the answer so far and how many guesses stayed in it lately. `0,1` takes them in turns, an answer each. At temperature 0 drafts of the drafter keep the limits.
 - **Fast cores** (`cli/quasar/he_cores.h`, off by default): `QUASAR_FAST_CORES=1` keeps the threads that pass a token between the NPU sessions on the fast cores that the user and the power profile allow; `=N` switches it on and off every N requests and prints the time outside the NPU for both. For power-saving profiles, in which Linux may prefer the slow cores. Not measured yet.
 - **In hexed:** `Sampler::judge` keeps or replaces a drafted token, so every setting of a request counts. The drafter's own context belongs to the conversation in the engine: going back or changing over makes it anew from what this session has read (about 60 ms at most). `STATE_SYNC` with `SC3_SYNC_AT` tells how many tokens a state holds before it is saved. Tokens go out one by one, spread over a step (`hx_pace`). Without two DSP sessions, batches of 128 or enough memory it writes without drafting.
 - **Not yet:** one session or more than two, other targets than Quasar, NPUs before v81 (the waiting loops of the small batches have no `SC3_YIELD`), making the `.df2` and `.books` files from a download.
-- **Tests.** `sim-test/df2` (drafter; `judge.py`: the rule for keeping tokens), `sim-test/ppgdn/undo.sh`, `sim-test/ppfew`, `sim-test/moefew`; on the DSP `cli/quasar/test/serve_draft.py` (hexed's engine with a drafter: going back, two conversations, twelve turns, limits, cancelling, seeds). Speed, accuracy and stability were measured with scripts that are not published.
+- **Tests.** `sim-test/df2` (drafter; `judge.py`: the rule for keeping tokens), `sim-test/ppgdn/undo.sh`, `sim-test/ppfew`, `sim-test/moefew`.
 - **Early wake-ups.** At most one until a request follows (`g_woken`): a second one reaches the DSP session as a request of 4 bytes and is refused with -1001.
 
 ## Less memory (`SC3_S_LEAN` and the shared work area: on by default; `QUASAR_ROWS_PACKED`: off)
 
-On an X2 all three together wrote 30,000 tokens with drafts, every answer twice the same (2026-12-26, prompt batches of 4,096). They change no byte of the results, only where data lies.
+Where the memory goes and what else could be saved. On an X2 all three together wrote 30,000 tokens with drafts, every answer twice the same (2026-12-26, prompt batches of 4,096). They change no byte of the results, only where data lies.
 
 - **`SC3_S_LEAN=1`** (a build switch, for library and program; `build-quasar.sh` sees it in the library's build): the work area of a Quasar session leaves out the cache of Qwen3-1.7B, 64,118,784 bytes. The first 6 MiB of its keys stay,
   as Quasar's workspaces from `kv_k_off` on lie there. The header says it with bit 14 (`SC3_MA_FLAG_S_LEAN`), and `sc3_probe_s_fill_regs` then expects the smaller layout; an engine without the switch refuses such a session, and an engine
@@ -417,20 +459,26 @@ On an X2 all three together wrote 30,000 tokens with drafts, every answer twice 
 - **The shared work area** (on by default; `HOST_ENGINE_SHARED_MEMORY=off`, or `shared-memory` of `hexed`, turns it off; `QUASAR_SHARE=0` or `1` in tests wins): one work area for all sessions on v81 too, as below v81. Saves a batch, its residual and a work area: 563 MB with batches of 4,096. With a drafter it needs a library
   and a program built with **`SC3_DF2_OWN=1`**: what the drafter keeps between requests (`SC3_DF2_AREA`) then lies in the session's last weight area, which is ordinary memory, and the header says so with bit 15
   (`SC3_MA_FLAG_DF2_OWN`). Without the switch a drafter turns the sharing off. Tests: `sim-test/df2/own.sh OUT`, `DF2=1 OWN=1 sim-test/chain-two/run.sh`.
+- **`QUASAR_BATCH_LEAN`** (environment, a sum; by default 7 = all on v81 with `SC3_S_LEAN`, 0 otherwise): a smaller area for prompt batches, the same bytes. 1 (`SC3_MA_FLAG_PP_LEAN`): what is never needed at the same time shares its place: a step's
+  outputs replace its inputs (batches of up to 8 tokens keep a place of their own), normalized queries the queries, a GDN layer's outputs the gates, the shared expert's results the inputs. 2 (`SC3_MA_FLAG_PP_BF16`): engram rows of a BF16 table
+  stay BF16 in the area and while they wait. 4: one batch is read ahead instead of two (at least 4,096 tokens). Together 12,288 bytes a token less in the area (86,352 before) and a quarter of the ring. The flags are in the header, so library and
+  program must both know them. Measured on the NPU (2026-12-27, X2 Elite, IQ3_S, two sessions): scores equal in 48 of 48 requests (4-bit cache at 4,096 and 8,192, 8-bit cache at 8,192), no slower; ordinary memory 1.730 to 1.680 GB at 4,096,
+  2.083 to 1.983 GB at 8,192, without the ring. Tests: `LEAN=1` with `sim-test/ppfa/run.sh`, `ppgdn/run.sh`, `ppmoe/run.sh`: the outputs must be the same files as without. Not tried on v79.
 - **`QUASAR_ROWS_PACKED=1`** (environment): engram rows that are read ahead wait as they are in the table and become floats when they are used.
 - Tests: `sim-test/slean/run.sh OUT` (regions, three planted faults); `cli/quasar/test/split-check.sh`; `cli/quasar/test/lean-check.sh` (scores byte for byte, on a small model from `noise_model.sh`) and `lean-mutants.sh` (planted faults that
   it has to notice); `serve_check.py` with `QUASAR_SHARE=1 QUASAR_ROWS_PACKED=1`, and `MODEL`, `PACKS`, `CACHE` for the small model.
-- The v81 library without `SC3_S_LEAN` and `SC3_DF2_OWN` has the same code as before these parts existed (compared by disassembly). The v79 library has not been built with them.
-- Tested in one build with everything on, on the CPU stand-in with three layers of random weights: prompt batches and single tokens byte-equal for each and for all three together; conversations (`serve_check.py`, parts
+- The v81 library without `SC3_S_LEAN` and `SC3_DF2_OWN` is the code from before them: against the build of 19:00 on 2026-12-26 only the source folder's name differs, and 55 addresses of log texts behind it. With both, the
+  placement and loop checks of a small-drafter check pass. The v79 library has not been built with them.
+- State of 2026-12-26, one build with everything on, CPU stand-in with three layers of random weights: prompt batches and single tokens byte-equal for each and for all three together; conversations (`serve_check.py`, parts
   main and faults) with sharing, lean area and packed rows; all planted faults noticed. **Not tested:** the part
   `ends` of `serve_check.py`; engram rows packed as the default.
-- How to measure them on an NPU: all three are fixed when a model is loaded, so none can be compared within one load. Two loads do for everything: one with `QUASAR_S_LEAN=0` and nothing else, one with `QUASAR_SHARE=1
+- To measure on the NPU: all three are fixed when a model is loaded, so none can be compared within one load. Two loads do for everything: one with `QUASAR_S_LEAN=0` and nothing else, one with `QUASAR_SHARE=1
   QUASAR_ROWS_PACKED=1`, from the same library built with `SC3_S_LEAN=1 SC3_DF2_OWN=1`. The scores must be the same bytes. Only if they are not, a load for each. Then the time of a token, of a batch (`QUASAR_SHARE` saves two copies of
   134 MB a batch between the sessions) and of its rows (`BATCH ... ms for the rows`, where the packed rows could cost something), and `MemAvailable` while the model is loaded.
 
 ## A start that can be followed and slowed down (`cli/quasar/he_start.h`; everything off by default)
 
-A precaution. The laptop used for development has restarted without warning, sometimes a few seconds after the start of a model. In those seconds the SSD reads 2 GB/s, all threads pack, 8 GB of memory are taken within a second, the program on the NPU is
+A precaution. On 2026-12-26 the X2 laptop stopped three times, twice 3 to 4 s after the start of a model. In those seconds the SSD reads 2 GB/s, all threads pack, 8 GB of memory are taken within a second, the program on the NPU is
 created and its memory is mapped. **Which of these it was, if any, is not proven.** So every brake has a switch of its own; using several at once may hide the cause without naming it. Start with the trace alone.
 
 | option (variable) | what it does | cost with IQ3_S in two sessions, calculated |
@@ -448,3 +496,18 @@ created and its memory is mapped. **Which of these it was, if any, is not proven
   session (VTCM, clocks and threads), more areas, rest, started, first request.
 - `hexed` passes its environment on to the engine, so the variables work there, too. The clocks of the NPU while loading: `--load-power-mode`.
 - Tests: `sim-test/load/rate.sh OUT MODEL` (four planted faults), `lean-check.sh` with `VARIANTS=start`, whose trace `start_trace.py` checks, and the faults `start-*` of `lean-mutants.sh`. Not run with an NPU.
+
+## Early requests to the second session (`QUASAR_EARLY`, on)
+
+The model lies in two NPU sessions that take turns. Session 1 used to get its request only after session 0 had answered; now the program sends it while session 0 is still at work, and the engine starts it the moment the fast memory is free.
+
+- **How:** session 0 leaves its residual in the work area both share and marks it with a tag of token count and position (`SC3_EARLY_PASS`). The early request (`SC3_EARLY_WAITS`) waits for the fast memory, then compares the tag. If it does not fit, the request came too early: `SC3_ST_NOT_READY`, nothing has changed, and the program asks again in the usual way. The bits lie in `K` of the request (`sc3_session_layout.h`).
+- **When:** the program expects a step to take as long as the last ones of its size (`he_wait.h`). Single tokens are asked for 0.5 ms ahead, checks of drafts 2 ms. A check size that is not known yet is estimated from the others; a sleep that was too long lowers the estimate, it does not forget it.
+- **Not used:** with more or fewer than two sessions, when the sessions do not share their work area, for prompt batches, and for the end of a prompt in one request.
+
+| Variable | |
+|---|---|
+| `QUASAR_EARLY=0` | off; `0,1`: every second step, for comparisons |
+| `QUASAR_EARLY_LOG=FILE` | medians by step size, how many went early, and why the others did not; else in the log |
+
+Measured on the X2 Elite (2026-12-27, IQ3_S): 24.63 to 24.42 ms a token without a drafter, 1,800 tokens byte-equal. Tests without the NPU: `cli/quasar/test/early-check.sh` (scores, requests that come too early, planted faults), `early-waits.sh` (how many go early), `sizes_test.c`.

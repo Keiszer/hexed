@@ -3,6 +3,13 @@
 From the laptop to the first answer. hexed is experimental and has only run on the development laptop, so expect rough edges and
 please report them.
 
+## Making room at launch
+
+`~/hexed/hexed-room here ...` works like `hexed`, but first makes room. It stops the services named in `configs/room-services`
+(one per line; without that file, `vela-npu.service`, and `sudo` asks for your password). Then it asks about each of your apps
+that holds 300 MB or more, and closes the ones you answer `y` for. Unsaved work in a closed app is lost. Once no server runs, it
+starts the services and apps again. If the script itself is killed, or the machine restarts, closed apps are not reopened.
+
 ## 1. What you need
 
 | | Needed |
@@ -12,7 +19,7 @@ please report them.
 | DSP firmware | the compute DSP's firmware and the FastRPC "shell" files for it |
 | Memory | about 20 GB **free** for Quasar IQ3_S at the default context of 32,768; more for longer ones ([tuning.md](tuning.md#memory)). The development laptop has 32 GB |
 | Disk | about 28 GB for Quasar IQ3_S with its engram table, on an SSD |
-| For `hexed here` | Pi-Bolt for linux-arm64, unpacked to `~/.pi-bolt/pi-bolt-linux-arm64` (tried with 1.4.0); `bubblewrap` for its sandbox, `tmux` for the sidebar |
+| For `hexed here` | plain Pi (needs Node.js) or Pi-Bolt ([which one is started](here.md#which-pi-is-started)); `bubblewrap` for its sandbox, `tmux` for the sidebar |
 | hexed itself | a [pre-release](https://github.com/Keiszer/hexed/releases/) for ARM64 Linux with glibc 2.38 or newer, or [built by yourself](building.md) |
 
 You do **not** need the Hexagon SDK to run hexed, only to build it.
@@ -55,10 +62,10 @@ curl -fsSL https://raw.githubusercontent.com/Keiszer/hexed/main/install.sh | sh
 **Or step by step,** with a version of your choice:
 
 ```sh
-curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.3/hexed-v0.1.0-pre.3-linux-arm64.tar.gz
-curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.3/hexed-v0.1.0-pre.3-linux-arm64.tar.gz.sha256
-sha256sum -c hexed-v0.1.0-pre.3-linux-arm64.tar.gz.sha256
-tar -xzf hexed-v0.1.0-pre.3-linux-arm64.tar.gz -C ~
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.4/hexed-v0.1.0-pre.4-linux-arm64.tar.gz
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.4/hexed-v0.1.0-pre.4-linux-arm64.tar.gz.sha256
+sha256sum -c hexed-v0.1.0-pre.4-linux-arm64.tar.gz.sha256
+tar -xzf hexed-v0.1.0-pre.4-linux-arm64.tar.gz -C ~
 ```
 
 **Updating:** unpacking over an earlier version works, and your settings in `configs` stay. An old `~/hexed/libsc3session-v79.so` is no longer used and may be deleted.
@@ -69,7 +76,9 @@ You then have `~/hexed`; keep the folder where it is. It holds one version for H
 ~/hexed/hexed-engine --npu
 ```
 
-**Pi-Bolt**, only for `hexed here`: its release for linux-arm64, unpacked to `~/.pi-bolt/pi-bolt-linux-arm64`.
+**Pi**, only for `hexed here`, either of these:
+- plain Pi: `npm install -g @earendil-works/pi-coding-agent` (needs Node.js);
+- Pi-Bolt: its release for linux-arm64, unpacked to `~/.pi-bolt/pi-bolt-linux-arm64`.
 
 ## 3. Check the machine
 
@@ -164,7 +173,7 @@ cd ~/projects/my-project
 hexed here -m MODEL.gguf
 ```
 
-Loading takes about 15 seconds, longer the first time. Ctrl+D ends Pi and the server. The agent runs commands without asking you,
+Loading takes about 15 seconds, longer the first time. Ctrl+D in Pi asks what next: a new session, an earlier one, or close the server. The agent runs commands without asking you,
 inside a sandbox: look at its changes before you use them. The window, the sandbox and its limits: [here.md](here.md).
 
 **Server** for other machines, with the OpenAI API and a key. Read [security.md](security.md) first; the connection is not encrypted:

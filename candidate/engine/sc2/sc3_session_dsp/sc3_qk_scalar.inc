@@ -31,20 +31,17 @@ static __attribute__((noinline)) int sca_act(const float *x, uint8_t *act, uint3
     }
     return 0;
 }
-/* n strips for N inputs, NW tiles side by side; CH blocks of inputs at a time on the stack (256 bytes an input and block). NEAR: they lie in cached memory already, at ext, all blocks
- * of an input one after another (sc3_qk_near_put): a scalar load from a line that was just copied waits about 20 cycles (NPU 2026-12-27: 4.98 against 2.18 cycles a packet) */
-INL void sca_strips(const uint8_t *s, const uint8_t *const *act, uint32_t nb, uint32_t n, HVX_Vector *const *out, const int N, const int NW, const uint32_t CH, const int NEAR, const uint8_t *const *ext) {
+/* n strips for N inputs, NW tiles side by side; CH blocks of inputs at a time on the stack (256 bytes an input and block) */
+INL void sca_strips(const uint8_t *s, const uint8_t *const *act, uint32_t nb, uint32_t n, HVX_Vector *const *out, const int N, const int NW, const uint32_t CH) {
     const HVX_Vector lo16 = Q6_V_vand_QR(Q6_Q_vsetq_R(64), -1), lo = B(0x07), hi = B(0x38), zero = Q6_V_vzero(), eighth = Q6_V_vsplat_R(0x3E000000);
-    int64_t near_[N][NEAR ? 16u : CH * 32u] __attribute__((aligned(128))); const int64_t *from[SCA_MOST];
+    int64_t near_[N][CH * 32u] __attribute__((aligned(128)));
     for (uint32_t i = 0; i < n; i++, s += (size_t)nb * 8u * 456u) {
         const HVX_Vector *W = (const HVX_Vector *)s, *S = W + nb * 24u, *D = S + nb * 4u; HVX_Vector acc[SCA_MOST];
         #pragma unroll
         for (int k = 0; k < N; k++) acc[k] = zero;
         for (uint32_t c = 0; c < nb; c += CH) {
             const uint32_t m = nb - c < CH ? nb - c : CH;
-            #pragma unroll
-            for (int k = 0; k < N; k++) from[k] = NEAR ? (const int64_t *)ext[SCA_BUG == 6 ? 0 : k] + c * 32u : near_[k];
-            if (!NEAR && (nb > CH || i == 0u)) for (int k = 0; k < N; k++) { const HVX_Vector *a = (const HVX_Vector *)act[k] + c * SCA_AV; HVX_Vector *d = (HVX_Vector *)near_[k]; for (uint32_t b = 0; b < m; b++) { d[2u * b] = a[SCA_AV * b]; d[2u * b + 1u] = a[SCA_AV * b + 1u]; } }
+            if (nb > CH || i == 0u) for (int k = 0; k < N; k++) { const HVX_Vector *a = (const HVX_Vector *)act[k] + c * SCA_AV; HVX_Vector *d = (HVX_Vector *)near_[k]; for (uint32_t b = 0; b < m; b++) { d[2u * b] = a[SCA_AV * b]; d[2u * b + 1u] = a[SCA_AV * b + 1u]; } }
             uint32_t left = m, at = 0u;
             do { /* the count is hidden from the compiler: no hardware loop around so many packets (docs/development.md) */
                 HVX_Vector fs[SCA_MOST]; const uint32_t b = c + at;
@@ -65,7 +62,7 @@ INL void sca_strips(const uint8_t *s, const uint8_t *const *act, uint32_t nb, ui
                         #pragma unroll
                         for (int j = 0; j < 4; j++) { const HVX_Vector x = AND(y[j], lo), z = AND(y[j], hi);
                             #pragma unroll
-                            for (int k = 0; k < N; k++) { const int64_t d = from[k][32u * at + 4u * t + (SCA_BUG == 2 && t == 5 ? (j ^ 1) : j)]; s0[N * u + k] = Q6_Vw_vrmpyacc_VwVubRb(s0[N * u + k], x, (int32_t)d); s1[N * u + k] = Q6_Vw_vrmpyacc_VwVubRb(s1[N * u + k], z, (int32_t)(d >> 32)); } }
+                            for (int k = 0; k < N; k++) { const int64_t d = near_[k][32u * at + 4u * t + (SCA_BUG == 2 && t == 5 ? (j ^ 1) : j)]; s0[N * u + k] = Q6_Vw_vrmpyacc_VwVubRb(s0[N * u + k], x, (int32_t)d); s1[N * u + k] = Q6_Vw_vrmpyacc_VwVubRb(s1[N * u + k], z, (int32_t)(d >> 32)); } }
                     }
 #define SCA_ALL(e) _Pragma("unroll") for (int u = 0; u < NW; u++) { _Pragma("unroll") for (int k = 0; k < N; k++) { const int h = N * u + k; e; } }
                     SCA_ALL(v[h] = MULE(zero, s0[h], F[u]))
@@ -94,19 +91,7 @@ INL void sca_strips(const uint8_t *s, const uint8_t *const *act, uint32_t nb, ui
 #define SCA_W5 1
 #define SCA_C5 4u
 #endif
-#define SCA_N(N, NW, CH) static __attribute__((noinline)) void sca_##N(const uint8_t *s, const uint8_t *const *act, uint32_t nb, uint32_t n, HVX_Vector *const *out) { sca_strips(s, act, nb, n, out, N, NW, CH, 0, NULL); }
-/* the same with the bytes at ext */
-#define SCN_N(N, NW, CH) static __attribute__((noinline)) void scn_##N(const uint8_t *s, const uint8_t *const *act, const uint8_t *const *ext, uint32_t nb, uint32_t n, HVX_Vector *const *out) { sca_strips(s, act, nb, n, out, N, NW, CH, 1, ext); }
-SCN_N(1, 4, 8u) SCN_N(2, 2, 8u)
-int sc3_qk_near(uint32_t mode) { return SCA(mode) && SC3_QK_ON(SC3_QK_P_SCALAR); }
-void sc3_qk_near_put(const uint8_t *act, uint8_t *near, uint32_t b0, uint32_t b1) {
-    for (uint32_t b = b0; b < b1; b++) { const HVX_Vector *a = (const HVX_Vector *)act + (size_t)b * SCA_AV; HVX_Vector *d = (HVX_Vector *)near + 2u * b; d[0] = a[0]; d[1] = a[1]; }
-    __asm__ __volatile__("syncht" ::: "memory"); /* other threads read them with scalar loads */
-}
-void sc3_qk_strips_near(uint32_t mode, const uint8_t *s, const uint8_t *const *act, const uint8_t *const *near, uint32_t K, uint32_t n, HVX_Vector *const *out, uint32_t users) {
-    (void)mode; for (; users >= 2u; users -= 2u, act += 2, near += 2, out += 2) scn_2(s, act, near, K / 256u, n, out);
-    if (users) scn_1(s, act, near, K / 256u, n, out);
-}
+#define SCA_N(N, NW, CH) static __attribute__((noinline)) void sca_##N(const uint8_t *s, const uint8_t *const *act, uint32_t nb, uint32_t n, HVX_Vector *const *out) { sca_strips(s, act, nb, n, out, N, NW, CH); }
 SCA_N(1, 4, 8u) SCA_N(2, 2, 8u) SCA_N(3, SCA_W3, SCA_C3) SCA_N(4, SCA_W4, SCA_C4) SCA_N(5, SCA_W5, SCA_C5)
 #ifdef SC3_QK_SWITCH /* the other way is there, too: strips_740 above, strips2_740 in sc3_two_tok.inc */
 #define SCA_NAME(f) f##_sca

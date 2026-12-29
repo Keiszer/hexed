@@ -21,7 +21,7 @@ int main(int c, char ** v) {
     const double load = o.value("load_ms", 0.0); for (uint32_t i = 0; i < 10; i++) { const hx_loading l = { i, 10 }; hx_send(fd, HX_LOADING, 0, &l, sizeof l, nullptr, 0); nap(load / 10); }
     if (o.contains("load_fail")) { const std::string t = o["load_fail"]; hx_send(fd, HX_FAILED, 0, t.data(), t.size(), nullptr, 0); return 2; } if (o.contains("load_die")) abort();
     char err[300]; he_vocab * voc = he_vocab_open(model.c_str(), err, sizeof err); if (!voc) { hx_send(fd, HX_FAILED, 0, err, strlen(err), nullptr, 0); return 2; }
-    slots.resize(n); const hx_ready r = { HX_VERSION, (uint32_t) he_vocab_size(voc), ctx, n, 512, 0 }; hx_send(fd, HX_READY, 0, &r, sizeof r, nullptr, 0);
+    slots.resize(n); const hx_ready r = { HX_VERSION, (uint32_t) he_vocab_size(voc), ctx, n, 512, o.value("aside", 0u) }; hx_send(fd, HX_READY, 0, &r, sizeof r, nullptr, 0);
     for (Message m;;) {
         if (!get(m, -1)) continue;
         if (m.h.type == HX_FORGET) { slots[m.w[0]].clear(); printf("forget %u\n", m.w[0]); fflush(stdout); continue; }

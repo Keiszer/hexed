@@ -7,6 +7,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <memory>
 
 void he_vocab_log(bool important, const char * fmt, ...) {
@@ -99,9 +102,11 @@ bool he_kv_int(const gguf_context * c, const char * key, bool want_bool, int64_t
 struct he_vocab { llama_vocab v; std::string tmpl; std::vector<std::pair<std::string, uint32_t>> marks; /* longest first */ };
 extern "C" he_vocab * he_vocab_open(const char * path, char * err, size_t cap) {
     try {
-        gguf_context c; read_meta(path, c);
-        llama_model_loader ml; ml.metadata = &c; he_kv_str(&c, "general.architecture", ml.kv.arch);
-        std::unique_ptr<he_vocab> h(new he_vocab); h->v.load(ml, ml.kv); he_kv_str(&c, "tokenizer.chat_template", h->tmpl);
+        std::unique_ptr<he_vocab> h(new he_vocab);
+        { gguf_context c; read_meta(path, c); llama_model_loader ml; ml.metadata = &c; he_kv_str(&c, "general.architecture", ml.kv.arch); h->v.load(ml, ml.kv); he_kv_str(&c, "tokenizer.chat_template", h->tmpl); }
+#ifdef __GLIBC__
+        malloc_trim(0); /* the copy of the file's texts, 5 MB: the C library would keep it, and the weights need the room */
+#endif
         for (uint32_t i = 0; i < h->v.n_tokens(); i++) if (h->v.token_get_attr((llama_token) i) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED | LLAMA_TOKEN_ATTR_UNKNOWN)) { const std::string t = h->v.token_get_text((llama_token) i); if (!t.empty()) h->marks.emplace_back(t, i); }
         std::stable_sort(h->marks.begin(), h->marks.end(), [](const auto & x, const auto & y) { return x.first.size() > y.first.size(); });
         return h.release();

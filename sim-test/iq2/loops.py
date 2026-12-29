@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """loops.py NAME LO HI SECONDS: the modulo scheduler of ../iq3/sched.py for the IQ2 loops of one 256-weight block. Writes NAME.pkl. LO, HI: packets a block to try.
-NAME: g765 (IQ2_XXS, 70 bytes), g768 (IQ2_XXS, 66), g766 (IQ2_XS, 74), g767 (IQ2_S, 82); with x2 at the end: two inputs. JOBS = processes (2), SPLIT = table steps with a separate OR (0), SEED = first seed.
+NAME: g765 (IQ2_XXS, 70 bytes), g768 (IQ2_XXS, 66), g766 (IQ2_XS, 74), g767 (IQ2_S, 82), g769 (IQ2_S, 90); with x2 at the end: two inputs. JOBS = processes (2), SPLIT = table steps with a separate OR (0), SEED = first seed.
 The sums follow the plain kernels (747, 763, 764) rounding for rounding, so the results have the same bits."""
 import os,sys,re,pickle,collections,random,multiprocessing as mp
 H=os.path.dirname(os.path.abspath(__file__)); os.environ.setdefault('SPLIT','0')
@@ -11,7 +11,7 @@ sys.path.append(H+'/../iq3'); S=_load('iq3sched','sched.py'); G=S.G
 class _Own: # search time in the process's own seconds, so that a pause does not count
     import time as _t; time=staticmethod(_t.process_time)
 S.time=_Own
-S.CONST.clear(); S.CONST.update({'TA','TB','T0','T1','T2','T3','T4','T5','T6','T7','MT','M33','K55','K80','M1E','ACC','ACD'})
+S.CONST.clear(); S.CONST.update({'M0F','TA','TB','T0','T1','T2','T3','T4','T5','T6','T7','MT','M33','K55','K80','M1E','ACC','ACD'})
 PTR=('rW','rA','rX','rB','rY','rS','rD','rE'); TOK=(('rA','rX','ACC'),('rB','rY','ACD'))
 def edges(g): # sched.py's, for all pointers here
     df={n.d:n for n in g.n if n.d}; P=[[] for _ in g.n]; last={}
@@ -129,6 +129,7 @@ def pick(g,q,mask,src,a,b): # bytes of a where src has the mask's bit, else b; o
 def g766(tok=TOK[:1]): return halves(tok,False)
 def g767(tok=TOK[:1]): return halves(tok,True)
 def dense_weights(g,t,S10): # the weights of a tile, eight vectors
+    if S10=='four': return four_weights(g,t)
     if S10: g.ex=g.load('rW') if t%4==0 else g.sh('{d}.ub=vlsr({0}.ub,r2N)',g.ex)
     l=g.load('rW'); s=g.load('rW'); s7=None
     if S10:
@@ -136,6 +137,14 @@ def dense_weights(g,t,S10): # the weights of a tile, eight vectors
     else:
         tb,_=pick(g,0,'rQ80',s,lookup(g,l,'T2','T3'),lookup(g,l,'T0','T1')); s7=eighth(g,l,s,tb)
     return weights(g,index(g,l,s,tb,s7))
+def g769(tok=TOK[:1]): return halves(tok,'four')
+def g769x2(): return g769(TOK)
+def four_weights(g,t): # labels of 8 + 4 bits: the size bits are T[l] ^ D[m]; the nibbles m of two tiles share a vector
+    if t%2==0: g.ex=g.load('rW'); m=g.ex # the lookup sees five bits: the fifth is masked out
+    else: m=g.sh('{d}.ub=vlsr({0}.ub,r4N)',g.ex)
+    if t%2==0: m=g.alu('vand',m,'M0F')
+    l=g.load('rW'); s=g.load('rW'); tb=g.alu('vxor',lookup(g,l,'T0','T1'),g.op('{d}.b=vlut32({0}.b,T2.b,#0)',[m],'lut'))
+    return weights(g,index(g,l,s,tb))
 def halves(tok,S10):
     """IQ2_XS (766: 9-bit labels, 7 signs; the last label bit is bit 7 of s, the eighth sign the parity of the others) and IQ2_S (767: 10-bit labels, 8 signs; two label bits apart). Two scales a tile, so the sums of its halves stay apart"""
     g=G(); g.t=0; g.q=[]; g.step=[]; g.seq2=[]; g.inmem=True; S0,S1=g.load('rS'),g.load('rS'); fs=[None]*len(tok)
@@ -152,7 +161,7 @@ def halves(tok,S10):
     end(g,fs,tok); return g
 def g766x2(): return g766(TOK)
 def g767x2(): return g767(TOK)
-for _n in ('g765','g765x2','g768','g768x2','g766','g766x2','g767','g767x2'): setattr(S,_n,globals()[_n])
+for _n in ('g765','g765x2','g768','g768x2','g766','g766x2','g767','g767x2','g769','g769x2'): setattr(S,_n,globals()[_n])
 def settle(g,P,T,II,rng,sweeps=12):
     """Moves single steps within the range their neighbours leave them, whenever the values together live shorter: the list scheduler starts everything as early as it can, which costs registers"""
     n=len(g.n); df={m.d:m.id for m in g.n if m.d}; suc=[[] for _ in g.n]; rep={}; own=[None]*n; use={}

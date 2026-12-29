@@ -10,11 +10,11 @@ o = '# Settings of hexed\n\nMade by cli/hexed/test/config_page.py from the progr
 # by where a setting acts; a setting that is in no group stops this program
 GROUPS = (
     ('Loading the model: what it takes in memory', 'Read once, when the model is loaded. A change needs a new start.', 'model table ctx-size cache-type-k cache-type-v compact sessions shared-memory ram-headroom threads'),
-    ('Speed, power and the SSD', 'How the machine works while hexed runs.', 'ubatch-size power-mode load-power-mode ssd-awake'),
+    ('Speed, power and the SSD', 'How the machine works while hexed runs.', 'ubatch-size two-stage power-mode load-power-mode ssd-awake'),
     ('Drafting', 'Faster writing by guessing ahead: [drafting.md](drafting.md).', 'model-draft draft-text draft-max'),
     ('Answers', 'What the model writes. A request to the server may give its own values.', 'predict temp top-p top-k min-p repeat-penalty repeat-last-n presence-penalty seed reasoning-effort chat-template-file chat-template-kwargs'),
     ('Server and network', 'How programs reach the model, and what is written down.', 'host port alias api-key api-key-file no-auth no-monitor log-file'),
-    ('Only `hexed here`: Pi, its window and its sandbox', 'What the coding agent sees and can reach: [here.md](here.md).', 'network-access sandbox-access no-sandbox no-sidebar'),
+    ('Only `hexed here`: Pi, its window and its sandbox', 'What the coding agent sees and can reach: [here.md](here.md).', 'tui network-access sandbox-access no-sandbox no-sidebar'),
     ('This start only', 'What is remembered of the last start: see Order above.', 'fresh'),
 )
 left = set(S)

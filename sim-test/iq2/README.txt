@@ -20,3 +20,6 @@ Rounding: a qf32 value holds bits in its register that and, or, ror and a store 
 
 Packets a tile, one input / two inputs together / to signed bytes: 765 17.4 / 23.0 / 25.8, 768 19.9 / 25.3 / 27.9, 766 29.1 / 35.6 / 34.1, 767 45.9 / 53.3 / 53.6.
 Cycles a tile with stalls (TIMING=1, 32 x 2048, simulator, v81): 746 53.2, 747 87.2, 765 44.5, 768 50.4; 744 55.7, 763 124.9, 766 77.8; 745 56.1, 764 196.1, 767 109.1.
+
+769 (IQ2_S, 90 bytes, 2026-12-27): the results of 767 bit for bit with 17 look-ups a tile instead of 40; labels in tables3.py (found with labels.c), loop g769. Packets a tile, one input / two inputs / to signed bytes: 22.1 / 30.0 / 27.5 (767: 45.9 / 53.3 / 53.6).
+emu2.py 769 767: both kernels' generated loops packet by packet in numpy, the same bits, and the sums of ggml's own weights; one changed bit in every part of a strip shows. No stalls: cycles need the simulator or the NPU.

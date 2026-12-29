@@ -1,0 +1,436 @@
+/* steps_gen - runs a model with a plain residual on the Hexagon DSP from its list of steps (model_steps.h, sc3_steps.h). Everything it sets up comes from that list: no model's name, no sizes of its own.
+ * A model too large for one connection to the DSP (SESSION_MOST) is shared out by layers over several, a process each (--parts N: at least so many). Every token goes through the layers in batches, at the end in batches of one; scores come from the output layer one token at a time.
+ * usage: steps_gen ENGINE.so MODEL.gguf [--context N] [--batch N] [--ids 1,2,3 | --prompt TEXT] [-n N] [--scores FILE] [--from K] [--steps N] [--plan]
+ *   --new-place N: an output matrix that is read slowly gets other memory, at most N times (new_place); default 8 from NPU v81 on, 0 before; --every-place: N times in any case (tests)
+ *   -n: tokens to write, the likeliest each time; --scores: of the tokens from K on, as quasar_gen writes them; --steps: only the first N steps (tests), the residuals go to --scores; --plan: sizes, and the numbers of the tokens; nothing touches the DSP
+ * Exit codes: 0 done, 1 engine failure, 2 refused. */
+#define _GNU_SOURCE 1
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-variable"
+#define QUASAR_MAIN quasar_unused_main
+static unsigned g_ctx = 4096u;
+#define KV_CAP g_ctx
+static unsigned g_raw_act; /* room for staged inputs, by the engine's rule (sc3_probe_s_fill_regs): plan() */
+#define RAW_ACT g_raw_act
+#include "sc3_quasar_dev_main.c"
+#include "sc3_steps.h"
+#include "sc3_quasar_load.h"
+#include "sc3_gguf_set.h"
+#include "../model_info.h"
+#include "../model_steps.h"
+#include "he_vocab.h"
+#include "../quasar/he_wait.h"
+#include "../dsp_chip.h"
+#include <errno.h>
+#include <poll.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#define DIE(...) do { fprintf(stderr, "steps_gen: " __VA_ARGS__); fputc('\n', stderr); exit(2); } while (0)
+static struct sc3_gset gs; static struct model_info mi; static struct ms_list ml; static const char *so_, *gguf; static uint32_t g_most = 1024u /* tokens a batch */, g_cap /* the same in the engine's measure, for a width of 2,048 */, g_steps, g_half;
+static const sc3_tensor_t *find(const char *n) { for (uint64_t i = 0; i < gs.g.n_tensors; i++) if (!strcmp(gs.g.tensors[i].name, n)) return gs.g.tensors + i; return NULL; }
+static const char *in_layer(uint32_t l, int role) { static char s[4][120]; static int k; char *p = s[k++ & 3]; snprintf(p, sizeof s[0], "blk.%u.%s", l, mi_tensor_name(role)); return p; }
+static int has_tensor(uint32_t l, int role) { return find(in_layer(l, role)) != NULL; }
+/* n numbers of a tensor from element `at` on, as floats; whole rows */
+static void floats(const char *name, uint64_t at, uint64_t n, float *to) {
+    const sc3_tensor_t *t = find(name); if (!t) DIE("%s is missing", name); if (at + n > t->elems) DIE("%s has %llu numbers, not %llu", name, (unsigned long long)t->elems, (unsigned long long)(at + n));
+    const uint64_t row = t->nbytes / (t->elems / t->dims[0]); const uint8_t *p = gs.map + t->file_offset + at / t->dims[0] * row; if (at % t->dims[0] || n % t->dims[0]) DIE("%s: part of a row", name);
+    if (t->type_id == 0) { memcpy(to, p, n * 4u); return; } const struct ggml_type_traits *q = ggml_get_type_traits((enum ggml_type)t->type_id); if (!q || !q->to_float) DIE("%s: its format cannot be read here", name);
+    for (uint64_t r = 0; r < n / t->dims[0]; r++) q->to_float(p + r * row, to + r * t->dims[0], (int64_t)t->dims[0]);
+}
+/* ---- the plan: what lies where. Area 0: header, tables, small numbers; 1: matrices and positions; 2: caches and states; from 3 on extended memory: experts, and matrices that area 1 has no room for ---- */
+static struct sc3_ql_ent qe[SC3_DESC_SLOTS * 2]; static uint64_t qat[SC3_DESC_SLOTS * 2]; static int qar[SC3_DESC_SLOTS * 2], n_q, n_area = 3; static uint64_t used[AR_MAX - 1];
+static double d_read[SC3_DESC_SLOTS]; static uint8_t d_kind[SC3_DESC_SLOTS]; /* bytes of a matrix, as packed, that one token reads (of experts only those it uses), and the kind of step it belongs to */
+static struct sc3_desc dsc[SC3_DESC_SLOTS]; static uint32_t n_dsc; static struct sc3_step stp[SC3_STEPS_MAX]; static struct sc3_att_layer att[MS_MAX]; static struct sc3_dense_layer den[MS_MAX]; static struct sc3_conv_layer con[MS_MAX]; static struct sc3_exp_layer xps[MS_MAX]; static struct sc3_gdnx_layer gdx[MS_MAX]; static uint32_t n_att, n_den, n_con, n_xp, n_gdx;
+static struct joined { uint32_t layer, heads, own; uint64_t off; } jnd[MS_MAX]; static int n_jnd; /* matrices of beta and alpha, made into one, in their own format or in halves: the engine reads both at once */
+static struct small { char name[120]; uint64_t off, n; uint32_t turn, pairs, pad; float times; } sm[4096]; static int n_sm; /* numbers to fill in; turn: [width][turn] in the file, [turn][width] here */
+static struct ropes { double theta; uint32_t rot, freqs; uint64_t off; } rp[4]; static int n_rp;
+static uint64_t place_in(int a, uint64_t bytes) { const uint64_t at = used[a]; used[a] = align128(at + bytes); return at; }
+static uint32_t small_of(const char *name, uint64_t n, uint32_t turn) { const sc3_tensor_t *t = find(name); if (!t || t->elems != n) DIE("%s: %s", name, t ? "another size than expected" : "missing"); if (n_sm == 4096) DIE("too many tensors"); struct small *s = sm + n_sm++; snprintf(s->name, sizeof s->name, "%s", name); s->n = n; s->turn = turn; s->pairs = s->pad = 0; s->times = 1.0f; return (uint32_t)(s->off = place_in(0, n * 4u)); }
+static int g_places = -1, g_every; /* --new-place N (-1: not given), --every-place (new_place) */
+static int g_links = 99; /* connections to the NPU that may be opened (npu_links.h) */ static int g_dsp = 81; /* the library's NPU version; far_ok (sc3_quasar_dev_main.c): extended memory, from v81 on */
+#define NEAR_AREA 536870912ull /* without it: areas of at most this size, for each takes the next power of two of a program's 4 GB */
+#define NEAR_PLACES 3758096384ull /* so many addresses the areas may take in all; seven of 512 MiB fit on an AYN Odin 3 (9028db28) */
+static uint64_t place_size(uint64_t n) { uint64_t p = 4096u; while (p < n) p <<= 1; return p; }
+#define AREA_MOST 1900000000ull /* one of the first three areas */
+#define NEAR_MOST 2980000000ull /* v81: ordinary memory of one session, work area included; 3.33 GB does not start (quasar_gen's NEAR_MAX) */
+static uint64_t near_need, near_mats = 1600000000ull; /* what a session needs of it besides its matrices, and what is left for those */
+static uint32_t ring_of(const struct ms_step *m) { const uint32_t r = (m->window + g_cap + 93u) & ~31u; return m->window && r < g_ctx ? r : 0u; } /* a window: room for it and the largest batch */
+static uint64_t cache_of(const struct ms_step *m) { /* what a step keeps in area 2 */
+    if (m->kind == MS_ATTENTION) return m->flags & MS_CACHE_OF ? 0 : 2u * align128(m->kv_heads * SC3_ATT_PLANE(ring_of(m) ? ring_of(m) : g_ctx, m->head));
+    if (m->kind == MS_CONV) return align128((m->kernel - 1ull) * ml.width * 4u);
+    return m->kind == MS_GDN ? align128((2u * m->kv_heads + m->heads) * m->head * 12ull) + align128(m->heads * 65536ull) : 0;
+}
+static uint64_t near_rest(uint32_t a, uint32_t b) { /* steps a to b */
+    uint64_t z = s_bytes(ml.vocab) + 16000000ull /* small tables */;
+    for (uint32_t i = a; i < b; i++) { const struct ms_step *m = ml.step + i; z += cache_of(m); if (m->kind == MS_GDN) z += (2u * m->heads + 31u) / 32u * 278528ull; /* beta and alpha, joined */
+        if (m->kind == MS_ATTENTION) { uint32_t k = a; while (k < i && !(ml.step[k].kind == MS_ATTENTION && ml.step[k].theta == m->theta && ml.step[k].rot == m->rot && !((ml.step[k].flags ^ m->flags) & MS_FREQS))) k++; if (k == i) z += (uint64_t)g_ctx * m->rot * 4u; } }
+    return z;
+}
+static void place_matrix(int i, int stay) { /* stay: only from area 1 can the engine read it */
+    const uint64_t z = qe[i].bytes * qe[i].n; qar[i] = 1;
+    if (!far_ok) { if (!stay && z <= NEAR_AREA) { int a = 3; while (a < n_area && align128(used[a]) + z > NEAR_AREA) a++; if (a == AR_MAX - 1) DIE("more areas of memory than the engine takes: --parts"); if (a == n_area) n_area++; qar[i] = a; } qat[i] = place_in(qar[i], z); return; }
+    if (!stay && (qe[i].n > 1 || used[1] + z > near_mats)) { if (z > EXT_MAX) DIE("%s: %.0f MB, more than one area of extended memory has", qe[i].name, (double)z / 1e6);
+        int a = 3; while (a < n_area && align128(used[a]) + z > EXT_MAX) a++;
+        if (a == AR_MAX - 1) { /* all in use: ordinary memory, where it has room left */
+            for (a = 0; a < 2 && used[a] + z > 1850000000ull; a++) {} if (a == 2 || used[0] + used[1] + z + near_need > NEAR_MOST) DIE("more extended memory than the engine takes"); }
+        else if (a == n_area) n_area++;
+        qar[i] = a; }
+    qat[i] = place_in(qar[i], z);
+}
+static uint32_t slices(const char *name, uint32_t R, uint32_t K, uint32_t n) {
+    for (int i = 0; i < n_q; i++) if (!strcmp(qe[i].name, name)) { if (qe[i].R != R || qe[i].K != K || qe[i].n != n || !qe[i].mode) DIE("%s: %llu x %llu x %llu, not %u x %u x %u", name, (unsigned long long)qe[i].n, (unsigned long long)qe[i].R, (unsigned long long)qe[i].K, n, R, K); if (n_dsc == SC3_DESC_SLOTS - 1u) DIE("more matrices than the engine has places for");
+        if (qat[i] == ~0ull) place_matrix(i, 0); dsc[n_dsc] = (struct sc3_desc){ .blob_off = (uint32_t)qat[i], .R = R, .K = K, .mode = (uint32_t)qe[i].mode, .arena_id = (uint32_t)qar[i] }; d_read[n_dsc] = (double)qe[i].bytes * (double)n; return n_dsc++; }
+    DIE("%s is missing", name);
+}
+static uint32_t matrix(const char *name, uint32_t R, uint32_t K) { return slices(name, R, K, 1); }
+static uint32_t stride_of(const char *name) { for (int i = 0; i < n_q; i++) if (!strcmp(qe[i].name, name)) return (uint32_t)qe[i].bytes; return 0; }
+static uint32_t positions(double theta, uint32_t rot, uint32_t freqs) { for (int i = 0; i < n_rp; i++) if (rp[i].theta == theta && rp[i].rot == rot && rp[i].freqs == freqs) return (uint32_t)rp[i].off; if (n_rp == 4) DIE("more than four kinds of positions"); rp[n_rp] = (struct ropes){ theta, rot, freqs, place_in(1, (uint64_t)g_ctx * rot * 4u) }; return (uint32_t)rp[n_rp++].off; }
+static uint32_t head_norm(const struct ms_step *m, int role) { if (m->flags & MS_PLAIN_QK) return SC3_STEP_NO_NORM; const uint32_t at = small_of(in_layer(m->layer, role), m->head, 0); if (m->flags & MS_PAIRS) sm[n_sm - 1].pairs = m->rot; return at; }
+static int in_pairs(const char *name, uint32_t *head, uint32_t *rot) { for (uint32_t i = 0; i < ml.n; i++) { const struct ms_step *m = ml.step + i; if (m->kind == MS_ATTENTION && (m->flags & MS_PAIRS) && (!strcmp(name, in_layer(m->layer, MI_T_Q)) || !strcmp(name, in_layer(m->layer, MI_T_K)))) { *head = m->head; *rot = m->rot; return 1; } if (m->kind == MS_ATTENTION && m->gate == MS_GATE_VALUE && !strcmp(name, in_layer(m->layer, MI_T_Q))) { *head = 2u * m->head; *rot = 0u; return 1; } } return 0; }
+/* a dense layer too wide for the engine is the sum of layers of a part of its width each: rows of gate and up, inputs of down. 1: whole */
+static uint32_t parts_of(const struct ms_step *m) { if (m->width <= 8192u) return 1u; /* the most inputs a matrix may have */ for (uint32_t p = 2; p <= 32u; p++) if (m->width % (256u * p) == 0u && m->width / p <= SC3_EXP_PART) return p; DIE("layer %u: a dense layer of width %u cannot be cut into parts the engine takes", m->layer, m->width); }
+static uint32_t in_parts(const char *name) { for (uint32_t i = 0; i < ml.n; i++) { const struct ms_step *m = ml.step + i; if (m->kind == MS_DENSE && !strcmp(name, in_layer(m->layer, MI_T_FFN_DOWN))) return parts_of(m); } return 1u; }
+/* widths of dense layers and experts in the engine: the next multiple of 256, filled with zeros */
+static uint32_t full(uint32_t F) { return (F + 255u) & ~255u; }
+/* a model's width that is no multiple of 256: rows are filled up with zeros. A norm divides by the mean over the longer row then, so its weights get sqrt(own / filled) and its epsilon own / filled: the same results */
+static uint32_t g_in; /* numbers a token brings along for all layers, 0: none */ static uint32_t g_fit; /* tokens a batch may have here */ static uint32_t g_own; /* the width in the file; ml.width: the filled one */
+static uint32_t norm_of(const char *name) { const uint32_t at = small_of(name, g_own, 0); if (g_own != ml.width) { struct small *s = sm + n_sm - 1; s->pad = ml.width - g_own; place_in(0, ml.width * 4u - (uint64_t)align128(g_own * 4u)); s->times = sqrtf((float)g_own / (float)ml.width); } return at; }
+static uint32_t bias_of(const char *name, uint32_t n, uint32_t to) { const uint32_t at = small_of(name, n, 0); if (to != n) { sm[n_sm - 1].pad = to - n; place_in(0, to * 4u - (uint64_t)align128(n * 4u)); } return at; }
+static uint32_t wide_eps(void) { float e; memcpy(&e, &ml.eps_bits, 4); e *= (float)g_own / (float)ml.width; uint32_t u; memcpy(&u, &e, 4); return u; }
+static int two_in_one(const char *name) { const size_t l = strlen(name), k = strlen(mi_tensor_name(MI_T_EXP_GATE_UP)); return l > k && !strcmp(name + l - k, mi_tensor_name(MI_T_EXP_GATE_UP)); } /* rows of the gate, then those of up: two slices */
+static int in_pad(const char *name, uint32_t *R, uint32_t *K) { const int w = g_own != ml.width; if (w && !strcmp(name, ml.tied ? "token_embd.weight" : "output.weight")) { *R = ml.vocab; *K = ml.width; return 1; }
+    for (uint32_t i = 0; i < ml.n; i++) { const struct ms_step *m = ml.step + i;
+        if (m->kind == MS_ATTENTION && m->gate == MS_GATE_NONE) { const uint32_t Q = m->heads * m->head; if (w && (!strcmp(name, in_layer(m->layer, MI_T_Q)) || !strcmp(name, in_layer(m->layer, MI_T_K)) || !strcmp(name, in_layer(m->layer, MI_T_V)))) { *R = !strcmp(name, in_layer(m->layer, MI_T_Q)) ? Q : m->kv_heads * m->head; *K = ml.width; return 1; }
+            if ((w || Q % 256u) && !strcmp(name, in_layer(m->layer, MI_T_O))) { *R = ml.width; *K = full(Q); return 1; } } const int x = m->kind == MS_EXPERTS; if ((!x && m->kind != MS_DENSE) || (m->width % 256u == 0u && !w)) continue;
+        if ((x && !strcmp(name, in_layer(m->layer, MI_T_EXP_GATE_UP))) || !strcmp(name, in_layer(m->layer, x ? MI_T_EXP_GATE : MI_T_FFN_GATE)) || !strcmp(name, in_layer(m->layer, x ? MI_T_EXP_UP : MI_T_FFN_UP))) { *R = full(m->width); *K = ml.width; return 1; }
+        if (!strcmp(name, in_layer(m->layer, x ? MI_T_EXP_DOWN : MI_T_FFN_DOWN))) { *R = ml.width; *K = full(m->width); return 1; } } return 0; }
+static uint32_t bits(double v) { const float f = (float)v; uint32_t u; memcpy(&u, &f, 4); return u; }
+/* rules for what the file does not say: --rules, else those accept.py found for exactly this header, else the table by architecture */
+static const char *g_rules_text; static struct ms_rules rules; static const struct ms_rules *g_rules;
+static void rules_from(const char *text, const char *from) { static char b[4096]; char e[300]; if (*text == '@') { FILE *f = fopen(text + 1, "rb"); if (!f) DIE("%s cannot be read", text + 1); const size_t k = fread(b, 1, sizeof b - 1, f); fclose(f); b[k] = 0; if (k == sizeof b - 1) DIE("%s: too long for rules", text + 1); text = b; } if (ms_rules_read(text, &rules, e, sizeof e)) DIE("rules from %s: %s", from, e); g_rules = &rules; printf("RULES from %s\n", from); }
+static void find_rules(void) {
+    if (g_rules_text) { rules_from(g_rules_text, "the command line"); return; } if (ms_known(mi.arch)) return;
+    uint64_t h = 1469598103934665603ull; for (uint64_t i = 0; i < gs.g.n_tensors; i++) { const sc3_tensor_t *t = gs.g.tensors + i; for (const char *c = t->name; *c; c++) h = (h ^ (uint8_t)*c) * 1099511628211ull; h = (h ^ t->type_id) * 1099511628211ull; h = (h ^ t->nbytes) * 1099511628211ull; }
+    for (const char *c = mi.arch; *c; c++) h = (h ^ (uint8_t)*c) * 1099511628211ull; for (const char *c = mi.unread_names; *c; c++) h = (h ^ (uint8_t)*c) * 1099511628211ull;
+    const char *d = getenv("HEXED_RULES"), *home = getenv("HOME"); char p[1100]; if (d) snprintf(p, sizeof p, "@%s/%016llx.rules", d, (unsigned long long)h); else snprintf(p, sizeof p, "@%s/.cache/hexed/rules/%016llx.rules", home ? home : ".", (unsigned long long)h);
+    FILE *f = fopen(p + 1, "rb"); if (f) { fclose(f); rules_from(p, p + 1); } else fprintf(stderr, "RULES none yet: %s\n", p + 1);
+}
+/* do M tokens fit into the work area made for cap? */
+static int batch_fits(uint32_t cap, uint32_t M) {
+    static struct sc3_header z; const uint64_t room = SC3_PP_RES_OFF(&z, cap) - SC3_PP_WORK_OFF(&z, cap); const uint32_t W = ml.width, tc = sc3_steps_tokens(cap, W); if (M > tc) return 0;
+    for (uint32_t i = 0; i < ml.n; i++) { const struct ms_step *m = ml.step + i; uint64_t need = 0; if (m->kind == MS_ATTENTION) { const uint32_t Q = m->heads * m->head; need = SC3_STEPS_ATT_WORK(tc, M, m->gate == MS_GATE_VALUE ? 2u * Q : full(Q), m->kv_heads * m->head, m->heads, m->head, W); } else if (m->kind == MS_EXPERTS) need = SC3_STEPS_EXP_WORK(tc, W, full(m->width), m->experts, m->used); else if (m->kind == MS_INPUTS) { const uint64_t row = (uint64_t)m->width * mi.layers; need = M * row * 2u + (row + W) * 4u; if (M * row * 2u > SC3_STEPS_IN_BYTES(cap)) return 0; } if (need > room) return 0; }
+    return 1;
+}
+/* ---- several connections. One maps at most 14.5 GiB (quasar_gen's split). The layers are cut into parts of about even size before anything touches the DSP; the parts before the last are helpers, processes of
+ * their own with a pipe there and one back; the last is this program, with the output layer. The rows of the residual go from part to part through shared memory. One part: none of this happens ---- */
+#define SESSION_MOST (far_ok ? 15200000000ull /* of 15,569,256,448: the rest for tables and rounding */ : 2900000000ull /* before v81: 3.15 GB with everything were proven, less for the rounding of the areas */)
+#define PARTS_MOST 6u
+struct ask { uint32_t what /* 1: open the session, 2: a batch, 3: end, 4: empty caches and states */, pos, M, n, half /* of the running text */; };
+static struct shared { struct shared_part { uint32_t n, mode[SC3_DESC_SLOTS]; double read[SC3_DESC_SLOTS]; uint8_t kind[SC3_DESC_SLOTS]; double t_kind[SC3_STEP_KINDS]; uint32_t t[SC3_STEPS_TIMES]; double dsp; } part[PARTS_MOST]; _Alignas(128) float res[]; } *sh;
+static uint32_t n_parts = 1u, part_, parts_least = 1u, n_all /* steps of the whole model */; static struct helper { pid_t pid; int to, from; uint32_t steps; } hp[PARTS_MOST]; static int to_me = -1, from_me = -1, sh_fd = -1; static char **g_av; static int g_ac; static struct ms_list whole;
+static uint32_t has_head(void) { return part_ + 1u == n_parts; } /* only the last part has the output layer */
+static int put_all(int fd, const void *p, size_t n) { for (const char *c = p; n; ) { const ssize_t k = write(fd, c, n); if (k < 0 && errno == EINTR) continue; if (k <= 0) return 1; c += k; n -= (size_t)k; } return 0; }
+static int get_all(int fd, void *p, size_t n) { for (char *c = p; n; ) { const ssize_t k = read(fd, c, n); if (k < 0 && errno == EINTR) continue; if (k <= 0) return 1; c += k; n -= (size_t)k; } return 0; }
+/* Waiting for something that takes about as long for every token (he_wait.h): asleep until shortly before, then watching. --half with bit 27: asleep until it is there, to compare */
+static int waits_long(void) { return g_half >> 27 & 1u; }
+static void relax(void) { __asm__ volatile("isb"); }
+static void sleep_until(double t) { const double d = t - us(); if (d < 60) return; const struct timespec s = { (time_t)(d / 1e6), (long)(((uint64_t)d % 1000000u) * 1000u) }; nanosleep(&s, NULL); }
+static int woken; /* the DSP was told that a request comes soon: once a request, a second one in a row would count as a request */
+/* until fd has something; wake: this session's next request follows, so its DSP side is woken a little ahead */
+static void await_fd(int fd, struct he_est *e, double t0, int wake) {
+    const double m = waits_long() ? 0 : est_get(e); struct pollfd p = { .fd = fd, .events = POLLIN }; int late = 0;
+    if (m > 0) { sleep_until(t0 + est_sleep(m)); late = est_sleep(m) > 0 && poll(&p, 1, 0) > 0; if (wake && !late && !woken) { woken = 1; (void)dspqueue_write_early_wakeup_noblock(S.q, 1000, 0); } while (poll(&p, 1, 0) == 0 && us() - t0 < est_watch(m)) relax(); }
+    while (poll(&p, 1, -1) < 0 && errno == EINTR) { } est_put(e, us() - t0, late);
+}
+static int32_t ask_part(uint32_t k, struct ask a) { static struct he_est est[PARTS_MOST]; int32_t rc = 1; const double t0 = us(); const int bad = put_all(hp[k].to, &a, sizeof a); if (!bad && a.what == 2u && a.M == 1u) await_fd(hp[k].from, est + k, t0, k + 2u == n_parts); if (bad || get_all(hp[k].from, &rc, sizeof rc)) { fprintf(stderr, "part %u of %u has ended\n", k + 1u, n_parts); return 1; } return rc; }
+static void cuts(uint32_t *cut, const uint64_t *lb, uint64_t tail) { /* the first step of each part */
+    uint32_t l = 0; uint64_t sum = 0, most = tail; for (uint32_t k = 0; k < ml.layers; k++) most += lb[k]; cut[0] = 0; cut[n_parts] = ml.n;
+    for (uint32_t k = 1; k < n_parts; k++) { const uint32_t l0 = l; while (l < ml.layers - (n_parts - k) && (l == l0 || sum + lb[l] / 2u < most / n_parts * k)) sum += lb[l++]; cut[k] = cut[k - 1u]; while (cut[k] < ml.n && ml.step[cut[k]].layer < l) cut[k]++; if (cut[k] == cut[k - 1u] || cut[k] == ml.n) DIE("the layers cannot be shared out over %u connections", n_parts); }
+}
+static int parts_fit(const uint32_t *cut, uint64_t tail) { /* into the ordinary memory of a session, and the caches into one area */
+    for (uint32_t k = 0; k < n_parts; k++) { uint64_t c = 0; for (uint32_t i = cut[k]; i < cut[k + 1u]; i++) c += cache_of(ml.step + i); if (c > AREA_MOST - 8192u || near_rest(cut[k], cut[k + 1u]) + (k + 1u == n_parts ? tail : 0) > NEAR_MOST) return 0; }
+    return 1;
+}
+static void share_out(void) { /* the matrices are listed, none has a place yet */
+    static uint64_t lb[MS_MAX + 1]; uint64_t all = 0, rest = 0, tail = 0; const char *const out = ml.tied ? "token_embd.weight" : "output.weight"; n_all = ml.n; whole = ml; VOC = ml.vocab; pp_cap = g_cap; pp_whole = 1;
+    for (int i = 0; i < n_q; i++) { const uint64_t z = qe[i].bytes * qe[i].n; unsigned l; if (sscanf(qe[i].name, "blk.%u.", &l) == 1 && l < ml.layers) { lb[l] += z; all += z; } else if (!strcmp(qe[i].name, out)) { all += z; tail = z; } } /* the output matrix lies in the last part, which gets fewer layers for it */
+    for (uint32_t i = 0; i < ml.n; i++) if (ml.step[i].kind == MS_ATTENTION) all += 2ull * ml.step[i].kv_heads * SC3_ATT_PLANE(g_ctx, ml.step[i].head); rest += s_bytes(VOC);
+    n_parts = parts_least; while (sh_fd < 0 && n_parts < PARTS_MOST && all / n_parts + all / 50u + rest > SESSION_MOST) n_parts++; if (n_parts > ml.layers) DIE("--parts: more than the model has layers");
+    uint32_t cut[PARTS_MOST + 1u]; for (cuts(cut, lb, tail); far_ok && sh_fd < 0 && !parts_fit(cut, tail); cuts(cut, lb, tail)) if (++n_parts > PARTS_MOST || n_parts > ml.layers) DIE("a context of %u tokens and batches of %u need more ordinary memory than %u connections have: a shorter --context or a smaller --batch", g_ctx, g_most, n_parts - 1u);
+    if (sh_fd < 0 && (int)n_parts > g_links) DIE("%u connections to the NPU needed, %d safe ones are free", n_parts, g_links); if (n_parts < 2u) return; /* 2 %: layers are not of one size */
+    const size_t z = sizeof *sh + (size_t)sc3_steps_tokens(g_cap, ml.width) * ml.width * 4u; const int me = sh_fd >= 0; /* a helper: a new start of this program with --helper, not a copy of the running one, whose threads a copy would lack; it finds the same cuts */
+    if (!me && ((sh_fd = memfd_create("steps_gen parts", 0)) < 0 || ftruncate(sh_fd, (off_t)z))) DIE("no shared memory"); sh = mmap(NULL, z, PROT_READ | PROT_WRITE, MAP_SHARED, sh_fd, 0); if (sh == MAP_FAILED) DIE("out of memory");
+    fflush(stdout); fflush(stderr);
+    if (!me) { for (uint32_t k = 0; k + 1u < n_parts; k++) { int a[2], b[2]; if (pipe2(a, O_CLOEXEC) || pipe2(b, O_CLOEXEC)) DIE("no pipe"); char h[80]; snprintf(h, sizeof h, "%u,%u,%d,%d,%d", k, n_parts, a[0], b[1], sh_fd);
+            char **v = calloc((size_t)g_ac + 3u, sizeof *v); if (!v) DIE("out of memory"); memcpy(v, g_av, (size_t)g_ac * sizeof *v); v[g_ac] = (char *)"--helper"; v[g_ac + 1] = h;
+            const pid_t pid = fork(); if (pid < 0) DIE("no process for part %u", k + 1u); if (!pid) { fcntl(a[0], F_SETFD, 0); fcntl(b[1], F_SETFD, 0); execv("/proc/self/exe", v); _exit(127); }
+            free(v); close(a[0]); close(b[1]); hp[k] = (struct helper){ pid, a[1], b[0], cut[k + 1u] - cut[k] }; int32_t rc; if (get_all(b[0], &rc, sizeof rc) || rc) DIE("part %u of %u could not be planned", k + 1u, n_parts); }
+        part_ = n_parts - 1u; }
+    ml.n = cut[part_ + 1u] - cut[part_]; memmove(ml.step, ml.step + cut[part_], ml.n * sizeof *ml.step);
+}
+static void plan(void) {
+    char e[600]; if (mi_read(gguf, &mi, e, sizeof e) || sc3_gset_open(&gs, gguf, 1, e, sizeof e)) DIE("%s", e); find_rules(); if (ms_build_with(&mi, g_rules, &ml)) DIE("%s", ml.why);
+    g_own = ml.width; ml.width = full(g_own); if (g_own != ml.width) for (uint32_t i = 0; i < ml.n; i++) { const struct ms_step *m = ml.step + i; if ((m->kind != MS_DENSE && m->kind != MS_ATTENTION && m->kind != MS_SUM) || (m->flags & MS_CACHE_OF) || (m->kind == MS_ATTENTION && (m->gate != MS_GATE_NONE || (m->flags & MS_PAIRS))) || (m->kind == MS_DENSE && parts_of(m) != 1u) || (m->norm_out >= 0 && ml.eps_out)) DIE("layer %u: a width of %u is no multiple of 256, and one of its steps cannot be filled up", m->layer, g_own); }
+    sc3_ql_pairs(in_pairs); sc3_ql_parts(in_parts); sc3_ql_pad(in_pad); sc3_ql_halves(two_in_one); sc3_ql_scales(1); if (ml.streams != 1u) DIE("a model with %u residual streams: quasar_gen runs those", ml.streams);
+    g_cap = ml.width <= 2048u ? g_most : (uint32_t)(((uint64_t)g_most * ml.width + 2047u) / 2048u); if (g_cap > SC3_PP_MAX_M) g_cap = SC3_PP_MAX_M; if (g_cap < 64u) g_cap = 64u; /* a single token needs the work area of some more */
+    while (g_cap < SC3_PP_MAX_M && !batch_fits(g_cap, g_most)) g_cap = g_cap + 32u < SC3_PP_MAX_M ? g_cap + 32u : SC3_PP_MAX_M; g_fit = g_most; while (g_fit > 1u && !batch_fits(g_cap, g_fit)) g_fit = g_fit > 32u ? (g_fit - 1u) & ~31u : 1u; if (!batch_fits(g_cap, g_fit)) DIE("the engine's work area is too small for this model");
+    if (g_ctx < 32u || g_ctx % 32u) DIE("--context: a multiple of 32");
+    sc3_ql_tied(ml.tied); if (sc3_ql_open(gguf, 0, e, sizeof e)) DIE("%s", e); const int max = (int)(sizeof qe / sizeof *qe); static struct sc3_ql_ent all[1024];
+    for (int b = -1; b < (int)ml.layers; b++) { const int k = sc3_ql_list(b, b, all, 1024, e, sizeof e); if (k < 0) DIE("%s", e); for (int i = 0; i < k; i++) if (all[i].mode && all[i].R > 1u) { if (n_q == max) DIE("too many matrices"); qat[n_q] = ~0ull; qe[n_q++] = all[i]; } }
+    share_out(); near_need = near_rest(0, ml.n); if (far_ok && near_need + near_mats > NEAR_MOST) near_mats = near_need < NEAR_MOST ? NEAR_MOST - near_need : 0; used[0] = 131072u; const uint32_t W = ml.width; uint32_t d0 = 0; const char *const out = ml.tied ? "token_embd.weight" : "output.weight"; for (int i = 0; i < n_q; i++) if (has_head() && !strcmp(qe[i].name, out)) place_matrix(i, 1); if (ml.n + 2u > SC3_STEPS_MAX) DIE("%u steps, more than the engine takes", ml.n);
+    for (uint32_t i = 0; i < ml.n; i++) { const struct ms_step *m = ml.step + i; struct sc3_step *s = stp + i; const uint32_t l = m->layer; for (; d0 < n_dsc; d0++) d_kind[d0] = (uint8_t)stp[i - 1u].kind; /* those of the step before */ if (m->flags & ~(uint32_t)(MS_ADD | MS_WINDOW | MS_FREQS | MS_PLAIN_QK | MS_PAIRS | MS_VALUE_NORM | MS_VALUE_KEY | MS_SCALE | MS_BIAS | MS_CACHE_OF | (m->kind == MS_EXPERTS ? MS_ROUTER_BIAS | MS_ROUTER_OWN | MS_FUSED | MS_EXP_SCALE : m->kind == MS_GDN ? MS_SPLIT_IN : 0))) DIE("step %u, layer %u: a kind the engine does not know yet (flags %u)", i, l, m->flags);
+        *s = (struct sc3_step){ .flags = (m->flags & MS_ADD ? SC3_STEP_ADD : 0u) | (m->norm_out < 0 ? 0u : SC3_STEP_EPS_OUT(ml.eps_out)), .norm_in = m->norm_in < 0 ? SC3_STEP_NO_NORM : norm_of(in_layer(l, m->norm_in)), .norm_out = m->norm_out < 0 ? SC3_STEP_NO_NORM : norm_of(in_layer(l, m->norm_out)), .eps_bits = wide_eps() };
+        if (m->flags & MS_SCALE) { float f; floats(in_layer(l, MI_T_OUT_SCALE), 0, 1, &f); if (!(f > 0.0f)) DIE("layer %u: a scale of %g", l, (double)f); s->scale_bits = bits(f); }
+        if (m->kind == MS_INPUTS) { if (n_parts > 1u) DIE("inputs of the layers over several connections are not built yet"); g_in = m->width * mi.layers; s->kind = SC3_STEP_IN; s->norm_in = small_of("per_layer_proj_norm.weight", m->width, 0); sm[n_sm - 1].times = (float)sqrt(0.5); s->norm_out = m->width; float ep; memcpy(&ep, &ml.eps_bits, 4); s->eps_bits = bits((double)ep * W); /* the file's matrix gives sqrt(width) times what is meant */ s->index = matrix("per_layer_model_proj.weight", g_in, W); continue; }
+        if (m->kind == MS_INPUT) { s->kind = SC3_STEP_DENSE; s->index = n_den; den[n_den++] = (struct sc3_dense_layer){ .gate_desc = matrix(in_layer(l, MI_T_IN_GATE), m->width, W), .up_desc = SC3_STEP_NO_NORM, .down_desc = matrix(in_layer(l, MI_T_IN_PROJ), W, m->width), .act = m->act == MS_GELU ? SC3_ACT_GELU : SC3_ACT_SILU, .in_row = g_in, .in_at = m->width * l }; continue; }
+        if (m->kind == MS_DENSE) { const uint32_t P = parts_of(m);
+            if (P > 1u) { const char *g = in_layer(l, MI_T_FFN_GATE), *u = in_layer(l, MI_T_FFN_UP), *d = in_layer(l, MI_T_FFN_DOWN); const uint32_t zg = stride_of(g) / P, zu = stride_of(u) / P, zd = stride_of(d), F = m->width / P, dg = matrix(g, m->width, W), du = matrix(u, m->width, W), dd = slices(d, W, F, P); dsc[dg].R = dsc[du].R = F;
+                s->kind = SC3_STEP_EXP; s->index = n_xp; xps[n_xp++] = (struct sc3_exp_layer){ .router_desc = SC3_STEP_NO_NORM, .gate_desc = dg, .up_desc = du, .down_desc = dd, .n = P, .used = P, .act = m->act == MS_GELU ? SC3_ACT_GELU : SC3_ACT_SILU, .stride_gate = zg, .stride_up = zu, .stride_down = zd, .bias_off = SC3_STEP_NO_NORM }; continue; }
+            s->kind = SC3_STEP_DENSE; s->index = n_den; den[n_den++] = (struct sc3_dense_layer){ .gate_desc = matrix(in_layer(l, MI_T_FFN_GATE), full(m->width), W), .up_desc = matrix(in_layer(l, MI_T_FFN_UP), full(m->width), W), .down_desc = matrix(in_layer(l, MI_T_FFN_DOWN), W, full(m->width)), .act = m->act == MS_GELU ? SC3_ACT_GELU : SC3_ACT_SILU }; }
+        else if (m->kind == MS_CONV) { s->kind = SC3_STEP_CONV; s->index = n_con; con[n_con++] = (struct sc3_conv_layer){ .in_desc = matrix(in_layer(l, MI_T_SC_IN), 3u * W, W), .out_desc = matrix(in_layer(l, MI_T_SC_OUT), W, W), .len = m->kernel, .taps_off = small_of(in_layer(l, MI_T_SC_CONV), (uint64_t)m->kernel * W, m->kernel), .state_arena = 2u, .state_off = (uint32_t)place_in(2, (m->kernel - 1ull) * W * 4u) }; }
+        else if (m->kind == MS_ATTENTION) { s->kind = SC3_STEP_ATT; s->index = n_att; struct sc3_att_layer *a = att + n_att++; const uint32_t Q = m->heads * m->head, K = m->kv_heads * m->head; const uint32_t ring = ring_of(m); const uint64_t pl = m->kv_heads * SC3_ATT_PLANE(ring ? ring : g_ctx, m->head); const uint32_t gv = m->gate == MS_GATE_VALUE; if (gv && (m->flags & MS_PAIRS)) DIE("layer %u: positions in pairs and a gate a value are not known to the engine together", l);
+            *a = (struct sc3_att_layer){ .q_desc = matrix(in_layer(l, MI_T_Q), gv ? 2u * Q : Q, W), .k_desc = m->flags & MS_CACHE_OF ? SC3_STEP_NO_NORM : matrix(in_layer(l, MI_T_K), K, W), .v_desc = m->flags & MS_CACHE_OF ? SC3_STEP_NO_NORM : m->flags & MS_VALUE_KEY ? 0u : matrix(in_layer(l, MI_T_V), K, W), .o_desc = matrix(in_layer(l, MI_T_O), W, m->gate == MS_GATE_NONE ? full(Q) : Q), .z_own = m->gate == MS_GATE_OWN, .z_desc = m->gate == MS_GATE_OWN ? matrix(in_layer(l, MI_T_GATE), Q, W) : 0u, .heads = m->heads, .kv_heads = m->kv_heads, .hd = m->head, .rot = m->rot, .window = m->flags & MS_WINDOW ? m->window : 0u, .gate = m->gate == MS_GATE_HEAD ? SC3_ATT_GATE_HEAD : gv || m->gate == MS_GATE_OWN ? SC3_ATT_GATE_VALUE : SC3_ATT_GATE_NONE,
+                .seq_max = g_ctx, .ring = ring, .eps_bits = ml.eps_bits, .scale_bits = bits(m->scale), .q_norm_off = head_norm(m, MI_T_Q_NORM), .k_norm_off = m->flags & MS_CACHE_OF ? SC3_STEP_NO_NORM : head_norm(m, MI_T_K_NORM), .reads = m->flags & MS_CACHE_OF ? 1u : 0u, .rope_arena = 1u, .rope_off = positions(m->theta, m->rot, m->flags & MS_FREQS ? 1u : 0u), .kv_arena = 2u, .v_norm = m->flags & MS_VALUE_NORM ? 1u : 0u };
+            if (m->flags & MS_VALUE_KEY) a->v_desc = a->k_desc; /* one matrix, calculated once */
+            if (m->flags & MS_BIAS) { if (gv || a->reads || (m->flags & (MS_PAIRS | MS_VALUE_KEY))) DIE("layer %u: numbers added to queries and keys are not known to the engine together with these gates, positions or values", l); a->q_bias_off = bias_of(in_layer(l, MI_T_Q_BIAS), Q, dsc[a->o_desc].K); a->k_bias_off = small_of(in_layer(l, MI_T_K_BIAS), K, 0); a->v_bias_off = small_of(in_layer(l, MI_T_V_BIAS), K, 0); }
+            if (a->gate == SC3_ATT_GATE_HEAD) a->gate_off = small_of(in_layer(l, MI_T_GATE), (uint64_t)m->heads * W, 0); if (a->reads) { const struct sc3_att_layer *o = NULL; for (uint32_t k = 0; k < i && !o; k++) if (ml.step[k].kind == MS_ATTENTION && ml.step[k].layer == m->source) o = att + stp[k].index; if (!o) DIE("layer %u reads the keys and values of layer %u, which is not in this connection", l, m->source); a->k_off = o->k_off; a->v_off = o->v_off; }
+            else { a->k_off = (uint32_t)place_in(2, pl); a->v_off = (uint32_t)place_in(2, pl); } }
+        else if (m->kind == MS_EXPERTS) { if (full(m->width) > SC3_EXP_MAX_F) DIE("layer %u: experts of width %u, the engine takes %u", l, m->width, SC3_EXP_MAX_F); s->kind = SC3_STEP_EXP; s->index = n_xp; const uint32_t two = m->flags & MS_FUSED ? 2u : 1u; const char *g = in_layer(l, two > 1u ? MI_T_EXP_GATE_UP : MI_T_EXP_GATE), *u = two > 1u ? g : in_layer(l, MI_T_EXP_UP), *d = in_layer(l, MI_T_EXP_DOWN); const uint32_t zg = stride_of(g) * two, zu = stride_of(u) * two, zd = stride_of(d); /* now: in_layer keeps four names, and router and bias are two more */ const uint32_t dg = slices(g, full(m->width), W, two * m->experts), du = slices(u, full(m->width), W, two * m->experts), dd = slices(d, W, full(m->width), m->experts); if (two > 1u) dsc[du].blob_off += stride_of(u); /* the second of each pair */ d_read[dg] *= (double)m->used / m->experts / two; d_read[du] *= (double)m->used / m->experts / two; d_read[dd] *= (double)m->used / m->experts;
+            xps[n_xp++] = (struct sc3_exp_layer){ .router_desc = matrix(in_layer(l, MI_T_ROUTER), m->experts, W), .gate_desc = dg, .up_desc = du, .down_desc = dd, .n = m->experts, .used = m->used, .gating = m->sigmoid ? 2u : 1u, .act = m->act == MS_GELU ? SC3_ACT_GELU : SC3_ACT_SILU, .w_arena = 0, .stride_gate = zg, .stride_up = zu, .stride_down = zd,
+                .bias_off = m->flags & MS_ROUTER_BIAS ? small_of(in_layer(l, MI_T_ROUTER_BIAS), m->experts, 0) : SC3_STEP_NO_NORM };
+            if (m->flags & MS_ROUTER_OWN) { xps[n_xp - 1u].router_norm = small_of(in_layer(l, MI_T_ROUTER_SCALE), W, 0); sm[n_sm - 1].times = 1.0f / sqrtf((float)W); } if (m->flags & MS_EXP_SCALE) xps[n_xp - 1u].scale_off = small_of(in_layer(l, MI_T_EXP_SCALE), m->experts, 0); }
+        else if (m->kind == MS_GDN) { const uint32_t V = m->heads, C = (2u * m->kv_heads + V) * m->head; if (m->kv_heads != 16u || m->head != 128u || m->kernel != 4u || V % 2u || V > 96u) DIE("layer %u: GDN with %u and %u heads of %u, reach %u: the engine takes 16 key heads and up to 96 value heads of 128, reach 4", l, m->kv_heads, V, m->head, m->kernel);
+            if (!has_tensor(l, MI_T_QKV) || !has_tensor(l, MI_T_GATE) || !has_tensor(l, MI_T_BETA) || !has_tensor(l, MI_T_ALPHA)) DIE("layer %u: GDN with joined inputs: quasar_gen runs those", l);
+            s->kind = SC3_STEP_GDNX; s->index = n_gdx; struct sc3_gdnx_layer *g = gdx + n_gdx++; const uint32_t B = (2u * V + 31u) & ~31u; uint32_t jm = 700u; int jb = V % 16u ? -1 : sc3_ql_two(NULL, in_layer(l, MI_T_BETA), in_layer(l, MI_T_ALPHA), &jm); const uint32_t own = jb > 0; if (!own) { jm = 700u; jb = sc3_ql_half(NULL, NULL, B, W); } if (jb < 0 || (uint32_t)jb / (B / 32u) > 278528u /* SC3_PPX_RAW_B, a strip in the batch step */) DIE("layer %u: its beta and alpha cannot be joined", l); if (n_dsc >= SC3_DESC_SLOTS - 2u) DIE("more matrices than the engine has places for");
+            *g = (struct sc3_gdnx_layer){ .qkv_desc = matrix(in_layer(l, MI_T_QKV), C, W), .gate_desc = matrix(in_layer(l, MI_T_GATE), V * 128u, W), .out_desc = matrix(in_layer(l, MI_T_SSM_OUT), W, V * 128u), .heads = V, .eps_bits = ml.eps_bits, .gate = m->act == MS_SILU ? SC3_GDN_GATE_SILU : SC3_GDN_GATE_SIGMOID, .w_arena = 0u, .taps_off = small_of(in_layer(l, MI_T_CONV1D), 4ull * C, 4u), .state_arena = 2u };
+            g->dt_off = small_of(in_layer(l, MI_T_DT), V, 0); g->a_off = small_of(in_layer(l, MI_T_A), V, 0); g->norm_off = small_of(in_layer(l, MI_T_SSM_NORM), 128u, 0); g->ring_off = (uint32_t)place_in(2, C * 12ull); g->state_off = (uint32_t)place_in(2, V * 65536ull);
+            jnd[n_jnd] = (struct joined){ l, V, own, place_in(1, (uint64_t)jb) }; g->ba_desc = n_dsc; d_read[n_dsc] = jb; dsc[n_dsc++] = (struct sc3_desc){ .blob_off = (uint32_t)jnd[n_jnd++].off, .R = B, .K = W, .mode = jm, .arena_id = 1u }; }
+        else if (m->kind == MS_SUM) s->kind = SC3_STEP_SUM;
+        else DIE("step %u, layer %u: a kind that is not connected here yet", i, l); }
+    for (; d0 < n_dsc; d0++) d_kind[d0] = (uint8_t)stp[ml.n - 1u].kind;
+    if (has_head()) { stp[ml.n] = (struct sc3_step){ .kind = SC3_STEP_OUT, .norm_in = norm_of(find("output_norm.weight") ? "output_norm.weight" : "token_embd_norm.weight" /* as LFM2 files call it */), .norm_out = SC3_STEP_NO_NORM, .eps_bits = wide_eps() }; d_kind[matrix(out, ml.vocab, W)] = SC3_STEP_OUT; }
+    uint64_t kept = 0, near = s_bytes(ml.vocab); for (uint32_t i = 0; i < ml.n; i++) kept += cache_of(ml.step + i); if (kept != used[2]) DIE("caches of %llu bytes were counted, %llu placed", (unsigned long long)kept, (unsigned long long)used[2]);
+    for (int a = 0; a < 3; a++) { used[a] = align4k(used[a] + 4096u); near += used[a]; if (used[a] >= AREA_MOST) DIE("area %d needs %.2f GB, more than one can have: a shorter --context, or a smaller file", a, (double)used[a] / 1e9); }
+    if (far_ok && near > NEAR_MOST) DIE("%.2f GB of ordinary memory, more than the %.2f one connection has: a shorter --context, a smaller --batch or more --parts", (double)near / 1e9, (double)NEAR_MOST / 1e9);
+    double far = 0; for (int a = 3; a < n_area; a++) { used[a] = (used[a] + EXT_UNIT - 1u) / EXT_UNIT * EXT_UNIT; far += (double)used[a]; }
+    g_raw_act = SC3_S_RAW_ACT_BYTES; for (uint32_t i = 0; i < n_dsc; i++) if (dsc[i].mode == SC3_MODE_BF16_PROBE || dsc[i].mode == SC3_MODE_F32_PROBE) { const unsigned z = (unsigned)align128((uint64_t)dsc[i].K / 32u * 4096u + 8u); if (z > g_raw_act) g_raw_act = z; } /* all other formats are staged in VTCM */
+    VOC = ml.vocab; pp_cap = g_cap; pp_whole = 1;
+    if (!far_ok) { uint64_t p = place_size(s_bytes(VOC)), z = s_bytes(VOC); for (int a = 0; a < n_area; a++) { p += place_size(used[a]); z += used[a]; } printf("NPU v%d: %.2f GB in %d areas, which take %.2f GB of addresses\n", g_dsp, (double)z / 1e9, n_area + 1, (double)p / 1e9); if (p > NEAR_PLACES || z > 3150000000ull) DIE("more than one connection of this NPU can have: a shorter --context, a smaller --batch or more --parts"); }
+    if (n_parts > 1u) printf("PART %u of %u: layers %u to %u\n", part_ + 1u, n_parts, ml.step[0].layer, ml.step[ml.n - 1u].layer);
+    printf("BATCHES of up to %u tokens (asked for: %u), work area for %u\n", g_fit, g_most, g_cap); printf("PLAN %u steps, %u matrices; MB: %.1f small, %.1f matrices and positions, %.1f caches for %u tokens, %.1f work, %.1f in %d areas of extended memory\n", ml.n, n_dsc, (double)used[0] / 1e6, (double)used[1] / 1e6, (double)used[2] / 1e6, g_ctx, (double)s_bytes(VOC) / 1e6, far / 1e6, n_area - 3);
+}
+/* ---- the session. The header's fixed part is qsetup's (sc3_quasar_dev_main.c) ---- */
+static void fill_areas(void) {
+    char e[600]; static const char *nm[SC3_DESC_SLOTS * 2]; static uint8_t *to[SC3_DESC_SLOTS * 2]; int k = 0; for (int i = 0; i < n_q; i++) if (qat[i] != ~0ull) { nm[k] = qe[i].name; to[k++] = ar[qar[i]] + qat[i]; } const double t0 = us();
+    for (int at = 0; at < k; at += 24) if (sc3_ql_fill(k - at < 24 ? k - at : 24, nm + at, to + at, 4, e, sizeof e)) DIE("%s", e); /* some at a time: those that are cut, turned or padded are copied first */
+    printf("PACKED %d matrices in %.1f s\n", k, (us() - t0) / 1e6);
+    for (int i = 0; i < n_sm; i++) { float *d = (float *)(ar[0] + sm[i].off); if (!sm[i].turn) { floats(sm[i].name, 0, sm[i].n, d); memset(d + sm[i].n, 0, sm[i].pad * 4u); if (sm[i].times != 1.0f) for (uint64_t j = 0; j < sm[i].n; j++) d[j] *= sm[i].times; if (sm[i].pairs) { float t[1024]; const uint32_t r = sm[i].pairs; if (r > 1024u) DIE("%s: a head too large", sm[i].name); memcpy(t, d, r * 4u); for (uint32_t j = 0; j < r; j++) d[j / 2u + (j & 1u) * (r / 2u)] = t[j]; } continue; } float *t = malloc(sm[i].n * 4u); if (!t) DIE("out of memory"); floats(sm[i].name, 0, sm[i].n, t); const uint64_t w = sm[i].n / sm[i].turn; for (uint64_t c = 0; c < w; c++) for (uint32_t j = 0; j < sm[i].turn; j++) d[j * w + c] = t[c * sm[i].turn + j]; free(t); }
+    for (int i = 0; i < n_jnd; i++) { const uint32_t V = jnd[i].heads, B = (2u * V + 31u) & ~31u, W = ml.width; if (jnd[i].own) { uint32_t m; if (sc3_ql_two(ar[1] + jnd[i].off, in_layer(jnd[i].layer, MI_T_BETA), in_layer(jnd[i].layer, MI_T_ALPHA), &m) < 0) DIE("layer %u: beta and alpha cannot be packed", jnd[i].layer); continue; } float *f = malloc((size_t)V * W * 4u); uint16_t *h = calloc((size_t)B * W, 2u); if (!f || !h) DIE("out of memory");
+        for (uint32_t k = 0; k < 2u; k++) { const char *nm_ = in_layer(jnd[i].layer, k ? MI_T_ALPHA : MI_T_BETA); floats(nm_, 0, (uint64_t)V * W, f); ggml_fp32_to_fp16_row(f, (ggml_fp16_t *)h + (size_t)k * V * W, (int64_t)V * W); for (size_t j = 0; j < (size_t)V * W; j++) if ((h[(size_t)k * V * W + j] & 0x7C00u) == 0x7C00u) DIE("%s: numbers too large for the engine", nm_); }
+        if (sc3_ql_half(ar[1] + jnd[i].off, h, B, W) < 0) DIE("layer %u: beta and alpha cannot be packed", jnd[i].layer); free(f); free(h); }
+    for (int i = 0; i < n_rp; i++) { const uint32_t h = rp[i].rot / 2u; float by[512]; for (uint32_t j = 0; j < h; j++) by[j] = 1.f; if (rp[i].freqs) floats("rope_freqs.weight", 0, h, by); float *d = (float *)(ar[1] + rp[i].off);
+        for (uint32_t p = 0; p < g_ctx; p++) for (uint32_t j = 0; j < h; j++) { const double a = p * pow(rp[i].theta, -2.0 * j / rp[i].rot) / by[j]; if (!(rp[i].theta > 0)) { d[(size_t)p * 2u * h + j] = 1.f; d[(size_t)p * 2u * h + h + j] = 0.f; continue; } /* a layer without positions */ d[(size_t)p * 2u * h + j] = (float)cos(a); d[(size_t)p * 2u * h + h + j] = (float)sin(a); } }
+}
+/* areas, steps and their tables into the header area, and the engine's own check of them. Touches no DSP: --plan does it, too */
+static int table(struct sc3_header *H, uint8_t *w0) {
+    H->ma_arena_table_off = (uint32_t)align128(sizeof *H);
+    struct sc3_arena *at = (struct sc3_arena *)(w0 + H->ma_arena_table_off); static uint32_t kd[AR_MAX]; const uint32_t na = (uint32_t)n_ar; for (uint32_t i = 0; i <= na; i++) { kd[i] = i == na ? SC3_ARENA_KIND_S_NORMAL : i == 2u ? SC3_ARENA_KIND_STATE_NORMAL : i > 2u && far_ok ? SC3_ARENA_KIND_W_EXT : SC3_ARENA_KIND_W_NORMAL; at[i] = (struct sc3_arena){ .id = i, .kind = kd[i], .size = i == na ? s_bytes(VOC) : asz[i] }; }
+    uint32_t o = (uint32_t)align128(H->ma_arena_table_off + (na + 1u) * sizeof *at); struct sc3_steps_head hd = { .magic = SC3_STEPS_MAGIC, .width = ml.width, .n_steps = (uint16_t)(ml.n + has_head()) }; H->chain_tab_off = o; H->chain_n = ml.n + 1u + has_head(); memcpy(w0 + o + 32u, stp, (ml.n + has_head()) * 32u); o = (uint32_t)align128(o + H->chain_n * 32u);
+#define TABLE(tab, rows, cnt) do { if (cnt) { hd.tab = (struct sc3_steps_tab){ (uint16_t)(o / 128u), (uint16_t)(cnt) }; if (o + (cnt) * sizeof *(rows) > 131072u) DIE("the tables do not fit"); memcpy(w0 + o, rows, (cnt) * sizeof *(rows)); o = (uint32_t)align128(o + (cnt) * sizeof *(rows)); } } while (0)
+    TABLE(dense, den, n_den); TABLE(conv, con, n_con); TABLE(att, att, n_att); TABLE(exp, xps, n_xp); TABLE(gdn, gdx, n_gdx); memcpy(w0 + H->chain_tab_off, &hd, sizeof hd); memcpy(H->desc, dsc, n_dsc * sizeof *dsc); H->n_desc = n_dsc; H->head_desc = has_head() ? n_dsc - 1u : 0u;
+    const int bad = sc3_steps_check(H, w0, asz, kd, na); if (bad) { fprintf(stderr, "the engine would refuse this table: %d\n", bad); return 1; }
+    for (uint32_t i = 0; i < n_dsc; i++) if (kd[dsc[i].arena_id] == SC3_ARENA_KIND_W_EXT && !sc3_steps_far(H, w0, i)) { fprintf(stderr, "the engine would refuse matrix %u in extended memory\n", i); return 1; }
+    return 0;
+}
+static int plan_check(void) { /* of a planned table in ordinary memory */
+    n_ar = n_area; for (int i = 0; i < n_ar; i++) asz[i] = used[i]; uint8_t *w = aligned_alloc(4096, 262144); if (!w) DIE("out of memory"); memset(w, 0, 262144); struct sc3_header *h = (struct sc3_header *)w; h->vocab = VOC; h->ma_flags = SC3_MA_FLAG_CHAIN | SC3_MA_FLAG_STEPS | (has_head() ? SC3_MA_FLAG_HEAD : 0u); int rc = table(h, w); free(w);
+    for (uint32_t i = 0; i < n_dsc; i++) { uint64_t z = 0; for (int j = 0; j < n_q; j++) if (qat[j] != ~0ull && (uint32_t)qar[j] == dsc[i].arena_id && dsc[i].blob_off >= qat[j] && dsc[i].blob_off < qat[j] + qe[j].bytes * qe[j].n) z = qe[j].bytes; /* as the engine looks: no matrix may lie on another */
+        for (uint32_t k = 0; k < n_dsc && z; k++) if (k != i && dsc[k].arena_id == dsc[i].arena_id && dsc[k].blob_off >= dsc[i].blob_off && dsc[k].blob_off < dsc[i].blob_off + z) { fprintf(stderr, "matrices %u and %u lie on each other: the engine would refuse this\n", i, k); rc = 5000; } }
+    return rc;
+}
+/* the system's free memory in MB (/proc/buddyinfo): in blocks of 4 MB and more, 2 MB, 1 MB, 64 KB and more, smaller; [5]: all of it outside the Normal zone. Before and after an allocation it shows what that was made of, a little blurred by other programs: the heap takes pieces of 1 MB, so fewer blocks of 4 MB mean pieces cut from one block (neighbours), fewer of 1 MB single ones that lie anywhere */
+static void free_mb(double v[6]) {
+    memset(v, 0, 6 * sizeof *v); FILE *f = fopen("/proc/buddyinfo", "r"); if (!f) return; char l[512], z[16]; int at;
+    while (fgets(l, sizeof l, f)) { if (sscanf(l, "Node %*d, zone %15s%n", z, &at) != 1) continue; char *p = l + at, *e; uint64_t b = (uint64_t)sysconf(_SC_PAGESIZE);
+        for (unsigned long n; n = strtoul(p, &e, 10), e != p; p = e, b *= 2) { const double mb = (double)n * (double)b / 1048576.; v[b >= 4194304u ? 0 : b >= 2097152u ? 1 : b >= 1048576u ? 2 : b >= 65536u ? 3 : 4] += mb; if (strcmp(z, "Normal")) v[5] += mb; } }
+    fclose(f);
+}
+static int unsigned_ok(void) { struct remote_rpc_control_unsigned_module um = { .domain = (int)dom, .enable = 1 }; if (remote_session_control(DSPRPC_CONTROL_UNSIGNED_MODULE, &um, sizeof um)) { fprintf(stderr, "unsigned module refused\n"); return 1; } return 0; }
+static int is_off; /* no connection: closed for a new one, or that one failed */
+static int connect_dsp(void);
+static int open_session(void) {
+    n_ar = n_area; for (int i = 0; i < n_ar; i++) asz[i] = used[i]; ext = far_ok && n_ar > 3;
+    if (ext) { struct remote_rpc_effective_domain_id q = { .domain_name = (char *)"nsp1000", .domain_name_len = 7, .session_id = 0 }; if (remote_session_control(FASTRPC_GET_EFFECTIVE_DOMAIN_ID, &q, sizeof q) || !q.effective_domain_id) { fprintf(stderr, "this DSP has no extended memory\n"); return 1; } dom = q.effective_domain_id; }
+    S.sz[3] = s_bytes(VOC); rpcmem_init(); if (unsigned_ok()) return 1;
+    for (int i = 0; i <= n_ar; i++) { uint8_t **q = i < n_ar ? ar + i : S.b + 3; const uint64_t n = i < n_ar ? asz[i] : S.sz[3]; double f0[6], f1[6]; free_mb(f0); *q = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, (int)n); free_mb(f1); if (!*q) { fprintf(stderr, "no memory for area %d (%llu bytes)\n", i, (unsigned long long)n); return 1; } if (i < 3 || i == n_ar) memset(*q, 0, n); /* the others are filled with weights */ 
+        printf("PIECES area %d: %.0f MB; free memory fell by %.0f MB in blocks of 4 MB and more, %.0f of 2 MB, %.0f of 1 MB, %.0f of 64 KB and more, %.0f smaller (below 0: it grew); %.0f of all that outside the Normal zone\n", i, (double)n / 1048576., f0[0] - f1[0], f0[1] - f1[1], f0[2] - f1[2], f0[3] - f1[3], f0[4] - f1[4], f0[5] - f1[5]); }
+    fill_areas(); S.b[0] = ar[0]; S.sz[0] = asz[0]; S.b[2] = ar[2]; S.sz[2] = asz[2]; return connect_dsp();
+}
+/* header, table and the connection itself, on memory that is there and filled */
+static int connect_dsp(void) {
+    H = (struct sc3_header *)ar[0]; uint8_t *w0 = ar[0];
+    const uint32_t raw_act = RAW_ACT, zero_off = SC3_S_LOGITS_OFF - s_cut() + 2u * VOC * 4u, trig_off = zero_off + 8192u, rc_off = trig_off + SC3_S_TRIG_BYTES, rci_off = rc_off + 262144u, af_off = rci_off + 512u, act_off = af_off + 24576u, raw_out = act_off + raw_act, raw_resid = raw_out + VOC * 4u + 4096u;
+    H->magic = SC3_MAGIC_ARENA; H->version = SC3_VERSION_MA; H->power_mode = sc3_power_mode; H->header_bytes = sizeof *H; H->nth = 8; H->d_model = SC3_D_MODEL; H->n_layer = SC3_N_LAYER; H->n_head = SC3_N_HEAD; H->n_kv_head = SC3_N_KV_HEAD; H->head_dim = SC3_HEAD_DIM; H->ffn_dim = SC3_FFN_DIM; /* what every session says; the steps have their own sizes */
+    H->vocab = VOC; H->seq_max = SC3_SEQ_MAX; H->eps_bits = SC3_EPS_BITS; H->theta_bits = SC3_THETA_BITS; H->kv_blocks = SC3_KV_NBLOCKS; H->kv_layout = SC3_KV_LAYOUT_STAGED; H->kv_type = SC3_KV_TYPE_ACTIVE; H->w_size = (uint32_t)asz[0]; H->s_size = (uint32_t)S.sz[3];
+    H->kv_table_off = SC3_S_KV_TABLE_OFF; H->kv_k_off = SC3_S_KV_K_OFF; H->kv_v_off = SC3_S_KV_V_OFF; H->stage_off = SC3_S_STAGE_OFF; H->x_off = SC3_S_X_OFF - s_cut(); H->stage_emb_off = SC3_S_STAGE_EMB_OFF - s_cut(); H->xfin_off = SC3_S_XFIN_OFF - s_cut(); H->logits_off = SC3_S_LOGITS_OFF - s_cut();
+#ifdef SC3_S_LEAN
+    if (s_cut()) { H->kv_v_off = SC3_S_LEAN_V; H->stage_off = SC3_S_LEAN_STAGE; }
+#endif
+    H->zero_off = zero_off; H->trig_off = trig_off; H->rowcache_off = rc_off; H->rowcache_ids_off = rci_off; H->raw_act_f32_off = af_off; H->raw_act_off = act_off; H->raw_out_off = raw_out; H->raw_resid_off = raw_resid;
+    struct sc3_kv_block *kv = (struct sc3_kv_block *)(S.b[3] + SC3_S_KV_TABLE_OFF);
+    for (uint32_t i = 0; i < SC3_KV_NBLOCKS; i++) kv[i] = (struct sc3_kv_block){ .layer = i / (SC3_N_KV_HEAD * SC3_KV_BLOCKS_PER_HEAD), .kv_head = (i / SC3_KV_BLOCKS_PER_HEAD) % SC3_N_KV_HEAD, .pos_lo = (i % SC3_KV_BLOCKS_PER_HEAD) * SC3_KV_BLOCK_TOKENS, .type_k = SC3_KV_TYPE_ACTIVE, .type_v = SC3_KV_TYPE_ACTIVE, .k_plane_off = SC3_S_KV_K_OFF + i * SC3_KV_BLOCK_BYTES, .v_plane_off = H->kv_v_off + i * SC3_KV_BLOCK_BYTES };
+    uint32_t *ids = (uint32_t *)(S.b[3] + rci_off); for (uint32_t i = 0; i < SC3_ROWCACHE_SLOTS; i++) ids[i] = H->rowcache_ids_hdr[i] = 0xFFFFFFFFu;
+    H->ma_flags = 1u | SC3_MA_FLAG_PROBE | SC3_MA_FLAG_PROBE_S | SC3_MA_FLAG_CHAIN | SC3_MA_FLAG_STEPS | (has_head() ? SC3_MA_FLAG_HEAD : 0u) | SC3_MA_FLAG_YIELD | (ext ? SC3_MA_FLAG_EXTVA : 0u);
+#ifdef SC3_S_LEAN
+    if (s_cut()) H->ma_flags |= SC3_MA_FLAG_S_LEAN;
+#endif
+    H->ma_n_weight_arenas = (uint32_t)n_ar; H->ma_n_arenas_total = (uint32_t)n_ar + 1u; H->ma_n_s_arenas = 1u; uint64_t tot = 0; for (int i = 0; i < n_ar; i++) tot += asz[i]; H->ma_total_lo = (uint32_t)tot; H->ma_total_hi = (uint32_t)(tot >> 32);
+    if (table(H, w0)) return 1;
+    char uri[1200]; snprintf(uri, sizeof uri, "file:///%s?engine_iface_skel_handle_invoke&_modver=1.0&_dom=%s&_session=0", so_, ext ? "nsp1000" : "cdsp"); int rc = engine_iface_open(uri, &S.h); if (rc) { fprintf(stderr, "open rc=%d\n", rc); return 1; }
+    struct remote_rpc_control_latency lat = { .enable = 1 }; (void)remote_handle64_control(S.h, DSPRPC_CONTROL_LATENCY, &lat, sizeof lat);
+    int order[AR_MAX + 1]; for (int i = 0; i <= n_ar; i++) order[i] = i; /* the largest first: the kernel puts each at a multiple of the next power of two, and a small one could lie in the middle of a large one's only place */
+    for (int i = 1; i <= n_ar; i++) for (int j = i; j && (order[j] < n_ar ? asz[order[j]] : S.sz[3]) > (order[j - 1] < n_ar ? asz[order[j - 1]] : S.sz[3]); j--) { const int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t; }
+    for (int o = 0; o <= n_ar; o++) { const int i = order[o]; uint8_t *p = i < n_ar ? ar[i] : S.b[3]; const uint64_t n = i < n_ar ? asz[i] : S.sz[3]; const int fd = rpcmem_to_fd(p); if (i < n_ar) afd[i] = fd; else S.fd[3] = fd; if (fastrpc_mmap((int)dom, fd, p, 0, n, ext && i > 2 && i < n_ar ? FASTRPC_MAP_FD_DELAYED_EXTENDED : FASTRPC_MAP_FD_DELAYED)) { fprintf(stderr, "area %d cannot be mapped\n", i); return 1; } }
+    if (dspqueue_create((int)dom, 0, 16384, 16384, NULL, NULL, NULL, &S.q)) return 1; uint64_t qid = 0; dspqueue_export(S.q, &qid);
+    int32_t stage = -1; uint32_t imp = 0, pwr = 0, vrc = 0, arc = 0, wt = 0, vsz = 0; uint64 vb = 0, wv = 0, sv = 0;
+    uint32_t F_[8]; uint64_t Z_[8]; const int more = n_ar > 8;
+#define EIGHT F_[0], Z_[0], F_[1], Z_[1], F_[2], Z_[2], F_[3], Z_[3], F_[4], Z_[4], F_[5], Z_[5], F_[6], Z_[6], F_[7], Z_[7]
+    for (int i = 0; i < 8; i++) { F_[i] = i < n_ar ? (uint32_t)afd[i] : 0u; Z_[i] = i < n_ar ? asz[i] : 0u; }
+    rc = engine_iface_session_init_ma(S.h, qid, 8, EIGHT, more ? 0u : (uint32_t)S.fd[3], more ? 0u : S.sz[3], &stage, &imp, &pwr, &vrc, &arc, &wt, &vb, &vsz, &wv, &sv);
+    for (int a = 8; !rc && stage == SC3_STAGE_INCOMPLETE && a <= n_ar; a += 8) { int k = 0; uint64 v0 = 0; memset(F_, 0, sizeof F_); memset(Z_, 0, sizeof Z_); for (; k < 8 && a + k <= n_ar; k++) { F_[k] = (uint32_t)(a + k < n_ar ? afd[a + k] : S.fd[3]); Z_[k] = a + k < n_ar ? asz[a + k] : S.sz[3]; } /* the rest in the table's order, the work area last */
+        rc = engine_iface_session_add_arenas(S.h, (uint32_t)a, (uint32_t)k, EIGHT, &stage, &arc, &v0); }
+    printf("SESSION rc=%d stage=%d arena_rc=%u vtcm=%u\n", rc, stage, arc, vsz); return rc != 0 || stage != SC3_STAGE_OK;
+}
+static int disconnect_dsp(void) {
+    struct sc3_rsp r; int bad = packet(SC3_OP_QUIT, 0, 0, 0, &r) != SC3_ST_OK; int32_t sr = 0; uint32_t cr = 0, jr = 0; uint64 pk = 0; bad |= engine_iface_session_stop(S.h, &sr, &cr, &jr, &pk) != 0; bad |= sr != 0; dspqueue_close(S.q);
+    for (int i = 0; i < n_ar; i++) bad |= fastrpc_munmap((int)dom, afd[i], ar[i], asz[i]) != 0; bad |= fastrpc_munmap((int)dom, S.fd[3], S.b[3], S.sz[3]) != 0; bad |= engine_iface_close(S.h) != 0; is_off = 1; return bad;
+}
+static int close_session(void) {
+    if (is_off) { puts("CLOSE bad=1"); return 1; } /* the memory may still be mapped: the end of the program gives it back */
+    const int bad = disconnect_dsp(); for (int i = 0; i < n_ar; i++) rpcmem_free(ar[i]); rpcmem_free(S.b[3]); printf("CLOSE bad=%d\n", bad); return bad;
+}
+/* devices of the NPU's driver this process has open */
+static int links_open(void) { DIR *d = opendir("/proc/self/fd"); const struct dirent *e; char p[300], t[300]; int n = 0; if (!d) return -1;
+    while ((e = readdir(d))) { snprintf(p, sizeof p, "/proc/self/fd/%.20s", e->d_name); const ssize_t k = readlink(p, t, sizeof t - 1); if (k > 0) { t[k] = 0; n += !strncmp(t, "/dev/fastrpc-cdsp", 17); } } closedir(d); return n; }
+/* this part's connection is closed and a new one opened on the same memory with the same weights; the caches are empty afterwards. to: area a lies there from now on, with the same contents (NULL: as before; not areas 0 and 2). Tests: --runs, again=1 */
+static int reconnect(int a, uint8_t *to) {
+    const double t0 = us(); const int was = links_open(); if (disconnect_dsp()) { fprintf(stderr, "reconnect: closing failed\n"); return 1; } const int left = links_open();
+    int before; if (nl_unsafe(NL_ROOT, &before) && before - nl_taken("/proc") < 1) { fprintf(stderr, "reconnect: no safe connection is free\n"); return 1; } /* never one without memory protection */
+    if (to) ar[a] = to; memset(H, 0, sizeof *H); memset(ar[2], 0, asz[2]); memset(S.b[3], 0, S.sz[3]); S.seq = 0; if (unsigned_ok() || connect_dsp()) return 1;
+    is_off = 0; printf("RECONNECT in %.0f ms; driver devices open: %d, after closing %d%s\n", (us() - t0) / 1e3, was, left, left ? " (NOT released: says nothing)" : ""); return 0;
+}
+/* ---- running ---- */
+static const char *kind_name(uint32_t k) { static const char *const n[] = { "", "GDN", "attention (rows)", "experts", "sum", "dense", "convolution", "attention", "output", "experts", "GDN", "inputs" }; return k < sizeof n / sizeof *n ? n[k] : "?"; }
+static double t_kind[SC3_STEP_KINDS], t_ffn[SC3_STEPS_TIMES]; static uint32_t he_last[2]; /* address of the output matrix on the NPU */
+static int head_after, head_waits; static struct he_est est_layers, est_head; static double head_from; /* head_after: a token is being written, its output layer's request goes out right behind that of the layers */
+static int answer(struct he_est *e, double t0, struct sc3_rsp *r) { /* e NULL: takes any time */
+    const double m = e && !waits_long() ? est_get(e) : 0; int late = 0, rc = AEE_EWOULDBLOCK; uint32_t fl = 0, nb = 0, len = 0; memset(r, 0, sizeof *r);
+    if (m > 0) { sleep_until(t0 + est_sleep(m)); for (late = 1; (rc = dspqueue_read_noblock(S.q, &fl, 0, &nb, NULL, sizeof *r, &len, (uint8_t *)r)) == AEE_EWOULDBLOCK && us() - t0 < est_watch(m); late = 0) relax(); }
+    if (rc == AEE_EWOULDBLOCK) rc = dspqueue_read(S.q, &fl, 0, &nb, NULL, sizeof *r, &len, (uint8_t *)r, 60000000u);
+    if (e) est_put(e, us() - t0, late && est_sleep(m) > 0); return rc || len != sizeof *r; }
+/* the first step after which nothing is stored any more: from there on only the last token of a prompt matters. Steps are cut only where nothing waits to be added. Over several connections this process has the last layers, and its steps are the ones looked at */
+static uint32_t last_only(void) { uint32_t n = ml.n; while (n > 1u) { const struct ms_step *m = ml.step + n - 1u; if (m->kind == MS_GDN || m->kind == MS_CONV || m->kind == MS_ENGRAM || m->kind == MS_INPUTS || (m->kind == MS_ATTENTION && !(m->flags & MS_CACHE_OF))) break; n--; } while (n < ml.n && !(ml.step[n - 1u].flags & MS_ADD)) n++; return n; }
+static int run_steps(uint32_t first, uint32_t pos, uint32_t M, uint32_t n) { /* n steps of this part from `first` on, on the residual in its work area */
+    struct sc3_req q = { .seq = S.seq++, .op = SC3_OP_QWEN4_CHAIN_BATCH, .flags = n, .magic = SC3_MAGIC_PKT, .token = first, .pos = pos, .mode = M, .R = g_cap, .K = g_half }; if (head_waits) { fprintf(stderr, "the scores of the token before were not read\n"); return 1; } struct sc3_rsp r; const int behind = head_after && M == 1u && part_ + 1u == n_parts && first == 0u && n == ml.n && !waits_long(); if (behind) q.K |= SC3_STEPS_HEAD_NEXT; const double t0 = us(); woken = 0;
+    int bad = dspqueue_write(S.q, 0, 0, NULL, sizeof q, (const uint8_t *)&q, 2000000u) != 0; if (behind && !bad) { const struct sc3_req h = { .seq = S.seq++, .op = SC3_OP_QWEN4_HEAD, .magic = SC3_MAGIC_PKT }; bad = dspqueue_write(S.q, 0, 0, NULL, sizeof h, (const uint8_t *)&h, 2000000u) != 0; head_waits = 1; }
+    if (bad || answer(M == 1u && n == ml.n ? &est_layers : NULL, t0, &r)) { fprintf(stderr, "the DSP does not answer (batch of %u at %u)\n", M, pos); _exit(1); }
+    head_from = us(); last_dsp += (double)r.dsp_ticks / 19.2; if (r.status && head_waits) { struct sc3_rsp z; (void)answer(NULL, 0, &z); head_waits = 0; } if (r.status) { fprintf(stderr, "batch of %u at %u: status %d, reason %u, step %u (%s, layer %u)\n", M, pos, r.status, r.aux, r.argmax, r.argmax < ml.n ? kind_name(stp[r.argmax].kind) : "?", r.argmax < ml.n ? ml.step[r.argmax].layer : 0u); return 1; }
+    const uint32_t *tk = (const uint32_t *)(S.b[3] + SC3_CHAIN_TICKS_OFF(H)); for (uint32_t i = 0; i < n; i++) t_kind[stp[first + i].kind] += tk[i] / 19.2;
+    const uint32_t *tf = (const uint32_t *)(S.b[3] + SC3_PP_USE_OFF(H, g_cap)); if (M == 1u) for (uint32_t i = 0; i < SC3_STEPS_TIMES; i++) t_ffn[i] += tf[i]; if (M == 1u) memcpy(he_last, tf + 31, sizeof he_last); return 0;
+}
+static int batch(const uint32_t *ids, uint32_t pos, uint32_t M, int need /* rows asked for: 0 none, 1 the last token's, which then stands in row 0, 2 all */) { /* 0, or 1 with the reason on stderr */
+    float *res = sh ? sh->res : (float *)(S.b[3] + SC3_PP_RES_OFF(H, g_cap)); const char *en = "token_embd.weight"; for (uint32_t t = 0; t < M; t++) { floats(en, (uint64_t)ids[t] * g_own, g_own, res + (size_t)t * ml.width); memset(res + (size_t)t * ml.width + g_own, 0, (ml.width - g_own) * 4u); if (ml.emb_scale != 1.0) for (uint32_t i = 0; i < ml.width; i++) res[(size_t)t * ml.width + i] *= (float)ml.emb_scale; if (ml.emb_norm) { double z = 0; float *v = res + (size_t)t * ml.width, ep; memcpy(&ep, &ml.eps_bits, 4); for (uint32_t i = 0; i < ml.width; i++) z += (double)v[i] * v[i]; z = 1.0 / sqrt(z / g_own + ep); for (uint32_t i = 0; i < ml.width; i++) v[i] = (float)(v[i] * z); } }
+    if (g_in) { static float *f; if (!f && !(f = malloc(g_in * 4u))) DIE("out of memory"); const float by = sqrtf((float)(g_in / mi.layers) / 2.0f); ggml_fp16_t *d = (ggml_fp16_t *)(S.b[3] + SC3_STEPS_IN_OFF(H, g_cap)); for (uint32_t t = 0; t < M; t++) { floats("per_layer_token_embd.weight", (uint64_t)ids[t] * g_in, g_in, f); for (uint32_t i = 0; i < g_in; i++) f[i] *= by; ggml_fp32_to_fp16_row(f, d + (size_t)t * g_in, g_in); } }
+    uint32_t todo = g_steps ? g_steps : n_all; const double t0 = us(); last_dsp = 0;
+    for (uint32_t k = 0; k + 1u < n_parts && todo; k++) { const uint32_t n = todo < hp[k].steps ? todo : hp[k].steps; const struct shared_part *q = sh->part + k; if (ask_part(k, (struct ask){ 2u, pos, M, n, g_half })) return 1; todo -= n; last_dsp += q->dsp; for (uint32_t i = 0; i < SC3_STEP_KINDS; i++) t_kind[i] += q->t_kind[i]; if (M == 1u) for (uint32_t i = 0; i < SC3_STEPS_TIMES; i++) t_ffn[i] += q->t[i]; }
+    if (sh) memcpy(S.b[3] + SC3_PP_RES_OFF(H, g_cap), sh->res, (size_t)M * ml.width * 4u); const uint32_t cut = need == 2 || M == 1u || g_steps || (g_half >> 26 & 1u) ? todo : last_only(); int bad = todo ? run_steps(0, pos, M, cut) : 0;
+    if (!bad && cut < todo && need) { uint8_t *r = S.b[3] + SC3_PP_RES_OFF(H, g_cap), *in = S.b[3] + SC3_STEPS_IN_OFF(H, g_cap); memcpy(r, r + (size_t)(M - 1u) * ml.width * 4u, ml.width * 4u); if (g_in) memcpy(in, in + (size_t)(M - 1u) * g_in * 2u, g_in * 2u); bad = run_steps(cut, pos + M - 1u, 1u, todo - cut); } else if (!bad && need == 1 && M > 1u) { uint8_t *r = (uint8_t *)(S.b[3] + SC3_PP_RES_OFF(H, g_cap)); memcpy(r, r + (size_t)(M - 1u) * ml.width * 4u, ml.width * 4u); } last_host = us() - t0; return bad;
+}
+/* a helper: its part of the layers, until the pipe closes */
+static int helper(int only) {
+    struct shared_part *q = sh->part + part_; q->n = n_dsc; for (uint32_t i = 0; i < n_dsc; i++) { q->mode[i] = dsc[i].mode; q->read[i] = d_kind[i] == SC3_STEP_OUT ? 0 : d_read[i]; q->kind[i] = d_kind[i]; } /* only the last part's output layer is used */
+    int32_t rc = only ? plan_check() : 0; struct ask a; int is_open = 0; if (put_all(from_me, &rc, sizeof rc) || only) return rc;
+    struct he_est est = { .n = 0 }; double since = 0; int one = 0; /* the wait between a token and the next is as even as the token itself */
+    while ((one ? await_fd(to_me, &est, since, 1) : (void)0, !get_all(to_me, &a, sizeof a)) && a.what != 3u) { float *res = is_open ? (float *)(S.b[3] + SC3_PP_RES_OFF(H, g_cap)) : NULL;
+        if (a.what == 1u) { rc = open_session(); is_open = !rc; } else if (a.what == 4u) { memset(ar[2], 0, asz[2]); rc = 0; } else { g_half = a.half; const size_t z = (size_t)a.M * ml.width * 4u; memcpy(res, sh->res, z); memset(t_kind, 0, sizeof t_kind); memset(t_ffn, 0, sizeof t_ffn); last_dsp = 0; rc = run_steps(0, a.pos, a.M, a.n); memcpy(sh->res, res, z); memcpy(q->t_kind, t_kind, sizeof t_kind); for (uint32_t i = 0; i < SC3_STEPS_TIMES; i++) q->t[i] = (uint32_t)t_ffn[i]; q->dsp = last_dsp; }
+        one = a.what == 2u && a.M == 1u; since = us(); if (put_all(from_me, &rc, sizeof rc)) break; }
+    return is_open ? close_session() : 1;
+}
+static int end_parts(void) { int bad = 0; for (uint32_t k = 0; k + 1u < n_parts; k++) { const struct ask a = { .what = 3u }; int st = 1; (void)put_all(hp[k].to, &a, sizeof a); close(hp[k].to); if (waitpid(hp[k].pid, &st, 0) < 0 || st) bad = 1; } return bad; }
+#define MEM_GBS (far_ok ? 127.0 : 66.6) /* what the NPU reads at most, measured: Snapdragon X2 Elite; 8 Elite (AYN Odin 3) */
+/* The same matrix is read at full speed in one place of the physical memory and a third slower in another (Gemma 4 26B: 4.9 and 7.4 ms); a new connection to the same memory changes nothing. So the output matrix can move: its area gets new memory, asked for
+ * before the memory of the move before is given back, else the allocator would hand out the same again. Timed on made-up numbers, the shortest of eight. Matrices whose kernel calculates longer than it reads look slow, too, and are moved in vain: at most g_places times */
+static double head_us(void) { /* below 0: the output layer fails */
+    float *x = (float *)(S.b[3] + SC3_HC_RES_OFF(H)); double t = 1e9; for (uint32_t i = 0; i < ml.width; i++) x[i] = (float)(i * 7919u % 2001u) / 1000.f - 1.f;
+    for (int k = 0; k < 8; k++) { struct sc3_rsp r; if (packet(SC3_OP_QWEN4_HEAD, 0, 0, 0, &r)) { fprintf(stderr, "new place: output layer: status %d, reason %u\n", r.status, r.aux); return -1; } if ((double)r.dsp_ticks / 19.2 < t) t = (double)r.dsp_ticks / 19.2; }
+    return t; }
+static uint64_t mem_free(void) { FILE *m = fopen("/proc/meminfo", "r"); char l[128]; uint64_t v = 0; while (m && fgets(l, sizeof l, m)) if (!strncmp(l, "MemAvailable:", 13)) v = strtoull(l + 13, NULL, 10) << 10; if (m) fclose(m); return v; }
+static int new_place(void) {
+    uint32_t d = 0; while (d < n_dsc && !(d_kind[d] == SC3_STEP_OUT && d_read[d] > 0)) d++; if (d == n_dsc) return 0; const int a = (int)dsc[d].arena_id; const uint64_t n = asz[a]; if (a == 0 || a == 2) return 0;
+    double t = head_us(); uint8_t *spare = NULL; int bad = t < 0; if (!bad) printf("PLACE 0: %.2f ms, %.1f GB/s\n", t / 1e3, d_read[d] / t / 1e3);
+    for (int k = 1; k <= g_places && !bad && (g_every || d_read[d] / t / 1e3 < 0.85 * MEM_GBS); k++) {
+        if (mem_free() < n + (1ull << 30)) { printf("PLACE %d: not tried, too little free memory\n", k); break; }
+        const double t0 = us(); uint8_t *const p = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, (int)n), *const old = ar[a]; if (spare) { rpcmem_free(spare); spare = NULL; } if (!p) { printf("PLACE %d: no memory\n", k); break; }
+        memcpy(p, old, n); if (reconnect(a, p)) return 1; const double u = head_us(); if (u < 0) return 1; printf("PLACE %d: %.2f ms, %.1f GB/s; the move took %.0f ms\n", k, u / 1e3, d_read[d] / u / 1e3, (us() - t0) / 1e3);
+        if (u > t * 1.03) { if (reconnect(a, old)) return 1; spare = p; } else { spare = old; t = u; } }
+    if (spare) rpcmem_free(spare); return bad; }
+static int open_all(void) { int bad = 0; for (uint32_t k = 0; k + 1u < n_parts && !bad; k++) bad = ask_part(k, (struct ask){ .what = 1u }) != 0; if (!bad) bad = open_session() || (g_places && new_place()); if (bad) (void)end_parts(); return bad; }
+static int close_all(void) { const int bad = close_session(); return end_parts() | bad; }
+static double head_dsp; /* us of the DSP in the last output layer */
+static const float *scores(uint32_t t, uint32_t *top, int all) { /* of token t of the last batch; all 0: only the highest is asked for, which the DSP finds, and the scores stay as the matrix gives them */
+    struct sc3_rsp r; int bad; if (head_waits) { head_waits = 0; if (answer(&est_head, head_from, &r)) { fprintf(stderr, "the DSP does not answer (output layer)\n"); _exit(1); } bad = r.status != 0; } else { memcpy(S.b[3] + SC3_HC_RES_OFF(H), S.b[3] + SC3_PP_RES_OFF(H, g_cap) + (size_t)t * ml.width * 4u, ml.width * 4u); woken = 0; bad = packet(SC3_OP_QWEN4_HEAD, 0, 0, 0, &r); } if (bad) { fprintf(stderr, "output layer: status %d, reason %u\n", r.status, r.aux); return NULL; } head_dsp = (double)r.dsp_ticks / 19.2; if (top) *top = r.argmax; float *z = (float *)(S.b[3] + r.logits_off); if (!all) return z; if (ml.logit_scale != 1.0) for (uint32_t i = 0; i < ml.vocab; i++) z[i] *= (float)ml.logit_scale; if (ml.softcap > 0) { const float c = (float)ml.softcap; for (uint32_t i = 0; i < ml.vocab; i++) z[i] = c * tanhf(z[i] / c); } return z;
+}
+/* bytes of weights a token reads, by kind of step and kernel; with the times of a token (us; NULL: none) also how fast they came. 127 GB/s is the most that DMA was ever measured at here (2026-12-25) */
+static void bandwidth(const double *t, double whole) {
+    static struct { double read; uint32_t mode; uint8_t kind; } w[SC3_DESC_SLOTS * PARTS_MOST]; uint32_t n = 0; for (uint32_t i = 0; i < n_dsc; i++) { w[n].read = d_read[i]; w[n].mode = dsc[i].mode; w[n++].kind = d_kind[i]; } for (uint32_t k = 0; k + 1u < n_parts; k++) for (uint32_t i = 0; i < sh->part[k].n; i++) { w[n].read = sh->part[k].read[i]; w[n].mode = sh->part[k].mode[i]; w[n++].kind = sh->part[k].kind[i]; }
+    double all = 0; for (uint32_t i = 0; i < n; i++) all += w[i].read;
+    printf("MEMORY %.1f MB of weights a token", all / 1e6); if (t) printf(", %.1f GB/s over the whole token, %.0f %% of %.0f", all / whole / 1e3, all / whole / 10.0 / MEM_GBS, MEM_GBS); puts("");
+    for (uint32_t k = 1; k < SC3_STEP_KINDS; k++) { double b = 0; for (uint32_t i = 0; i < n; i++) if (w[i].kind == k) b += w[i].read; if (b <= 0) continue;
+        printf("MEMORY   %-12s %8.1f MB", kind_name(k), b / 1e6); if (t && t[k] > 0) printf(" in %6.2f ms: %5.1f GB/s, %3.0f %%", t[k] / 1e3, b / t[k] / 1e3, b / t[k] / 10.0 / MEM_GBS); printf("; kernels");
+        for (uint32_t i = 0; i < n; i++) { if (w[i].kind != k) continue; uint32_t j = 0; while (j < i && !(w[j].kind == k && w[j].mode == w[i].mode)) j++; if (j < i) continue; double m = 0; for (j = i; j < n; j++) if (w[j].kind == k && w[j].mode == w[i].mode) m += w[j].read; printf(" %u %.1f", w[i].mode, m / 1e6); } puts(""); }
+}
+/* ---- one text: read, scores, written on. Several of them, --runs FILE, run in one session, each from empty caches: loading the model is what costs time and strain. A line of the file: a file with token ids, then any of
+ * from=N scores=FILE n=N batch=N half=N steps=N, as the options of these names; again=1: over a new connection of the last part (reconnect) ---- */
+struct text { uint32_t *ids, n, from, more, most, half, steps, again; char *sf; const char *wf; char line[400]; }; static struct text txt[64]; static uint32_t n_txt; static he_vocab *v;
+static int clear_all(void) { for (uint32_t k = 0; k + 1u < n_parts; k++) if (ask_part(k, (struct ask){ .what = 4u })) return 1; memset(ar[2], 0, asz[2]); return 0; }
+static int one_text(const struct text *t_) { const uint32_t *ids = t_->ids; const uint32_t n = t_->n, from = t_->from, more = t_->more; const char *sf = t_->sf, *wf = t_->wf; memset(t_kind, 0, sizeof t_kind); memset(t_ffn, 0, sizeof t_ffn);
+    FILE *f = sf ? fopen(sf, "wb") : NULL; if (sf && !f) DIE("%s cannot be written", sf); int bad = 0; uint32_t top = 0; double us_all = 0;
+    if (f && !g_steps) { const uint32_t h[4] = { 0x52435351u, n - from, ml.vocab, 0u }; fwrite(h, 4, 4, f); fwrite(ids + from, 4, n - from, f); } /* the format of quasar_gen --scores */
+    for (uint32_t p = 0; p < n && !bad; ) { const uint32_t most = t_->most && t_->most < g_fit ? t_->most : g_fit, M = n - p < most ? n - p : most; /* a wider model has room for fewer */ const int need = g_steps || (f && from < p + M && from + 1u < n) ? 2 : p + M == n ? 1 : 0; bad = batch(ids + p, p, M, need); if (bad) break; us_all += last_host; printf("BATCH %u at %u: %.0f tokens/s, DSP %.2f ms\n", M, p, M / last_host * 1e6, last_dsp / 1e3);
+        if (g_steps == 1u && g_in) { static float w[65536]; for (uint32_t t = 0; f && t < M; t++) { ggml_fp16_to_fp32_row((const ggml_fp16_t *)(S.b[3] + SC3_STEPS_IN_OFF(H, g_cap)) + (size_t)t * g_in, w, g_in); fwrite(w, 4, g_in, f); } } /* that step makes the inputs of the layers, not the residual */ else if (g_steps) { if (f) fwrite(S.b[3] + SC3_PP_RES_OFF(H, g_cap), 4, (size_t)M * ml.width, f);  if (f && getenv("STEPS_WORK")) { char nm[600]; snprintf(nm, sizeof nm, "%s.work", sf); FILE *k = fopen(nm, "wb"); if (k) { fwrite(S.b[3] + SC3_PP_WORK_OFF(H, g_cap), 1, 4u << 20, k); fclose(k); } } /* tests: what the last step left in its work area, the first 4 MB */ } else for (uint32_t t = from > p ? from - p : 0u; need && t < M && !bad; t++) { if (!f && p + t + 1u < n) continue; const float *s = scores(need == 1 ? 0u : t, &top, f != NULL); bad = !s; if (f && s) fwrite(s, 4, ml.vocab, f); }
+        p += M; }
+    if (wf && !bad) { FILE *w = fopen(wf, "wb"); if (!w) DIE("%s cannot be written", wf); fwrite(S.b[3] + SC3_PP_WORK_OFF(H, g_cap), 34816u, g_cap, w); fclose(w); } /* what the last step left in the work area (tests, with --steps) */
+    if (!bad) { printf("READ %u tokens at %.0f tokens/s;", n, n / us_all * 1e6); for (uint32_t k = 1; k < SC3_STEP_KINDS; k++) if (t_kind[k] > 0) printf(" %s %.1f us a token", kind_name(k), t_kind[k] / n); puts(""); }
+    if (more && !bad && !g_steps) { double t_b = 0, t_h = 0, t_hd = 0, t_ld = 0; uint32_t k = 0; memset(t_kind, 0, sizeof t_kind); memset(t_ffn, 0, sizeof t_ffn); printf("WRITTEN"); char piece[256]; static char out[1 << 20]; size_t len = 0;
+        for (; k < more; k++) { printf(" %u", top); if (v) { const int32_t c = he_vocab_piece(v, top, 0, piece, sizeof piece); if (c > 0 && len + (size_t)c < sizeof out) { memcpy(out + len, piece, (size_t)c); len += (size_t)c; } if (he_vocab_is_eog(v, top)) { k++; break; } } const uint32_t id = top; head_after = 1; bad = batch(&id, n + k, 1u, 2); head_after = 0; /* only here somebody reads the scores: an answer nobody takes stays in the queue, and 400 of them fill it */ if (bad) break; t_b += last_host; t_ld += last_dsp; const double t0 = us(); if (!scores(0, &top, 0)) { bad = 1; break; } t_h += us() - t0; t_hd += head_dsp; }
+        printf("\nTEXT %.*s\n", (int)len, out); if (k) { printf("WRITE %u tokens at %.1f tokens/s, layers %.2f ms, of it the DSP %.2f, output layer %.2f ms, of it the DSP %.2f;", k, k / (t_b + t_h) * 1e6, t_b / k / 1e3, t_ld / k / 1e3, t_h / k / 1e3, t_hd / k / 1e3); for (uint32_t j = 1; j < SC3_STEP_KINDS; j++) if (t_kind[j] > 0) printf(" %s %.0f us", kind_name(j), t_kind[j] / k); puts(""); if (t_ffn[7] > 0) { static const char *const nm[7] = { "choice", "before", "inputs", "gate+up", "products", "down", "after" }; printf("FFN us a token, %.0f layers:", t_ffn[7] / k); for (uint32_t j = 0; j < 7u; j++) printf(" %s %.0f", nm[j], t_ffn[j] / 19.2 / k); if (t_ffn[16] > 0) printf("; of the choice, the matrix %.0f", t_ffn[16] / 19.2 / k); puts(""); }
+        if (t_ffn[15] > 0) { static const char *const nm[7] = { "input matrices", "before", "norms", "storing", "cache", "joining", "output matrix" }; printf("ATT us a token, %.0f layers:", t_ffn[15] / k); for (uint32_t j = 0; j < 7u; j++) printf(" %s %.0f", nm[j], t_ffn[8u + j] / 19.2 / k); printf("; of the cache, waiting for data %.0f\n", t_ffn[17] / 19.2 / k); } if (t_ffn[18] > 0) { printf("REST us a token: between steps %.0f", t_ffn[18] / 19.2 / k); if (t_ffn[22] > 0) printf("; %.0f steps with inputs: gate matrix %.0f product %.0f down matrix %.0f", t_ffn[22] / k, t_ffn[19] / 19.2 / k, t_ffn[20] / 19.2 / k, t_ffn[21] / 19.2 / k); puts(""); }
+        if (k > 1u && t_ffn[23] > 0) { printf("HEAD us a thread:"); for (uint32_t j = 23; j < 31u; j++) printf(" %.0f", t_ffn[j] / 19.2 / k); printf("; the output matrix lies at 0x%llx\n", (unsigned long long)he_last[1] << 32 | he_last[0]); }
+        double tk[SC3_STEP_KINDS]; for (uint32_t j = 0; j < SC3_STEP_KINDS; j++) tk[j] = t_kind[j] / k; tk[SC3_STEP_OUT] = t_hd / k; bandwidth(tk, (t_b + t_h) / k); } }
+    if (f && fclose(f)) { fprintf(stderr, "%s: not written in full\n", sf); bad = 1; } return bad;
+}
+int main(int ac, char **av) {
+    static uint32_t ids[262144]; uint32_t n = 0, from = ~0u, more = 0; const char *sf = NULL, *wf = NULL, *text = NULL, *runs = NULL; int only = 0; if (ac < 3) DIE("usage: steps_gen ENGINE.so MODEL.gguf [options], see the source"); so_ = av[1]; gguf = av[2]; g_av = av; g_ac = ac;
+    for (int i = 3; i < ac; i++) { const char *a = av[i], *v = i + 1 < ac ? av[i + 1] : NULL; if (!strcmp(a, "--plan")) { only = 1; continue; } if (!strcmp(a, "--every-place")) { g_every = 1; continue; } if (!v) DIE("%s: a value is missing", a); i++;
+        if (!strcmp(a, "--context")) g_ctx = (uint32_t)atoi(v); else if (!strcmp(a, "--parts")) { parts_least = (uint32_t)atoi(v); if (parts_least < 1u || parts_least > PARTS_MOST) DIE("--parts: 1 to %u", PARTS_MOST); } else if (!strcmp(a, "--helper")) { if (sscanf(v, "%u,%u,%d,%d,%d", &part_, &parts_least, &to_me, &from_me, &sh_fd) != 5) DIE("--helper: only this program itself uses it"); } else if (!strcmp(a, "--new-place")) { g_places = atoi(v); if (g_places < 0 || g_places > 16) DIE("--new-place: 0 to 16"); } else if (!strcmp(a, "--batch")) g_most = (uint32_t)atoi(v); else if (!strcmp(a, "--scores")) sf = v; else if (!strcmp(a, "--work")) wf = v; else if (!strcmp(a, "--from")) from = (uint32_t)atoi(v); else if (!strcmp(a, "--half")) g_half = (uint32_t)strtoul(v, NULL, 0); /* tests: bits of SC3_STEP_* whose matrices run in halves in batches */ else if (!strcmp(a, "--steps")) g_steps = (uint32_t)atoi(v); else if (!strcmp(a, "-n")) more = (uint32_t)atoi(v); else if (!strcmp(a, "--prompt")) text = v; else if (!strcmp(a, "--rules")) g_rules_text = v; else if (!strcmp(a, "--runs")) runs = v;
+        else if (!strcmp(a, "--ids")) { for (char *e; *v; v = *e == ',' ? e + 1 : e) { ids[n++] = (uint32_t)strtoul(v, &e, 10); if (e == v || n == 262144u) DIE("--ids: numbers with commas between them"); } } else DIE("unknown option %s", a); }
+    if (g_every && g_places < 1) DIE("--every-place needs --new-place");
+    if (g_most < 1u || g_most > 8192u) DIE("--batch: 1 to 8192"); /* sc3_ppt_reset, sc3_ppc_reset; SC3_PP_MAX_M is larger */ signal(SIGPIPE, SIG_IGN); setvbuf(stdout, NULL, _IOLBF, 0); if (only) g_steps = 0;
+    g_dsp = dsp_library_version(so_); if (!only && sh_fd < 0) { /* never a connection without memory protection: using one stops the whole device */
+        int before; if (nl_unsafe(NL_ROOT, &before)) { g_links = before - nl_taken("/proc"); if (g_links < 1) DIE("%s", DSP_CHIP_FULL); }
+        static char lib[PATH_MAX]; char w[400]; int ver = 0; if (dsp_library(so_, 1, lib, &ver, w, sizeof w)) DIE("%s", w); }
+    far_ok = g_dsp >= 81; if (g_places < 0) g_places = far_ok ? 8 : 0; /* measured on v81 only */ sc3_ql_dsp(g_dsp); plan(); if (part_ + 1u < n_parts) return helper(only); if (g_steps > n_all) DIE("--steps: at most %u", n_all); if (only) { if (plan_check()) return 1; ms_print(&whole, stdout); bandwidth(NULL, 0); if (!n && !text) return 0; }
+    char e[400]; v = he_vocab_open(gguf, e, sizeof e); if (text) { if (!v) DIE("%s", e); const int32_t k = he_vocab_encode(v, text, strlen(text), 1, ids, 200000); if (k < 1) DIE("--prompt: no tokens"); n = (uint32_t)k; /* with a first token if the file asks for one */ }
+    if (runs) { if (n || g_steps) DIE("--runs: without --ids, --prompt and --steps"); FILE *q = fopen(runs, "r"); if (!q) DIE("%s cannot be read", runs); char l[400]; while (fgets(l, sizeof l, q)) { l[strcspn(l, "\n")] = 0; if (!*l || *l == '#') continue; if (n_txt == 64u) DIE("--runs: at most 64"); struct text *t = txt + n_txt++; *t = (struct text){ .from = ~0u, .half = g_half }; strcpy(t->line, l); char *w = strtok(l, " "); FILE *k = fopen(w, "r"); if (!k) DIE("%s cannot be read", w); if (!(t->ids = malloc(g_ctx * 4ull))) DIE("out of memory"); unsigned x; while (fscanf(k, "%u%*[, \n]", &x) == 1) { if (t->n == g_ctx || x >= ml.vocab) DIE("%s: too long, or a token that is not in the vocabulary", w); t->ids[t->n++] = x; } fclose(k);
+            while ((w = strtok(NULL, " "))) { if (!strncmp(w, "from=", 5)) t->from = (uint32_t)atoi(w + 5); else if (!strncmp(w, "scores=", 7)) t->sf = strdup(w + 7); else if (!strncmp(w, "n=", 2)) t->more = (uint32_t)atoi(w + 2); else if (!strncmp(w, "batch=", 6)) t->most = (uint32_t)atoi(w + 6); else if (!strncmp(w, "half=", 5)) t->half = (uint32_t)strtoul(w + 5, NULL, 0); else if (!strncmp(w, "again=", 6)) t->again = (uint32_t)atoi(w + 6); else if (!strncmp(w, "steps=", 6)) { t->steps = (uint32_t)atoi(w + 6); if (t->steps > n_all) DIE("--runs: steps: at most %u", n_all); } else DIE("--runs: %s", w); }
+            if (!t->n || t->n + t->more > g_ctx) DIE("--runs: %u tokens and %u more in a context of %u", t->n, t->more, g_ctx); if (t->from >= t->n) t->from = t->n - 1u; } fclose(q); if (!n_txt) DIE("--runs: nothing to run"); if (open_all()) return 1; goto go; }
+    if (!n) DIE("--ids or --prompt"); if (n + more > g_ctx) DIE("%u tokens and %u more do not fit into a context of %u", n, more, g_ctx); for (uint32_t i = 0; i < n; i++) if (ids[i] >= ml.vocab) DIE("token %u is not in the vocabulary", ids[i]); if (from >= n) from = n - 1u;
+    if (only) { printf("IDS "); for (uint32_t i = 0; i < n; i++) printf("%s%u", i ? "," : "", ids[i]); puts(""); return 0; }
+    if (open_all()) return 1;
+go:; const struct text t = { .ids = ids, .n = n, .from = from, .more = more, .half = g_half, .sf = (char *)sf, .wf = wf }; int bad = 0;
+    if (!n_txt) bad = one_text(&t); else for (uint32_t i = 0; i < n_txt && !bad; i++) { printf("RUN %u of %u: %s\n", i + 1u, n_txt, txt[i].line); if (i && (bad = clear_all())) break; if (txt[i].again && (bad = reconnect(0, NULL))) break; g_half = txt[i].half; g_steps = txt[i].steps; bad = one_text(txt + i); fflush(stdout); }
+    return close_all() | bad;
+}

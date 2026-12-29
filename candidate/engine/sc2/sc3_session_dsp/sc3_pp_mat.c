@@ -30,6 +30,17 @@ INL uint32_t get(struct sc3_ppx_ctr *c) { return atomic_load_explicit(&c->v, mem
 INL uint32_t strips(const struct sc3_ppx *o, uint32_t c) { return le(o->nt, o->R / 32u - c % o->nc * o->nt); }
 INL uint32_t rows(const struct sc3_ppx *o, uint32_t p) { return le(o->P, o->M - p * o->P); }
 /* the activation buffer of pass p, and how many chunks must be multiplied before it is free */
+#if defined SC3_STEPS && defined SC3_PP_INT
+#define WIDE(o) ((o)->wide)
+#define RAW_AT(o, c) ((o)->vtcm + SC3_PPX_RAW + (c) % SC3_PPX_NRAW * ((o)->wide ? SC3_PPX_WRAW_B : SC3_PPX_RAW_B))
+#define BK_AT(o, c) ((o)->vtcm + ((o)->wide ? SC3_PPX_WBK + (c) % SC3_PPX_NF * 512u : SC3_PPX_BK(c)))
+#define SW_AT(o, c) ((o)->vtcm + ((o)->wide ? SC3_PPX_WSW + (c) % SC3_PPX_KEEP * 256u : SC3_PPX_SW(c)))
+#else
+#define WIDE(o) 0
+#define RAW_AT(o, c) ((o)->vtcm + SC3_PPX_RAW + (c) % SC3_PPX_NRAW * SC3_PPX_RAW_B)
+#define BK_AT(o, c) ((o)->vtcm + SC3_PPX_BK(c))
+#define SW_AT(o, c) ((o)->vtcm + SC3_PPX_SW(c))
+#endif
 INL uint32_t buf(const struct sc3_ppx *o, uint32_t p) { return o->one ? 0u : p & 1u; }
 INL uint32_t free_at(const struct sc3_ppx *o, uint32_t p) { return o->one ? p * o->nc : p < 2u ? 0u : (p - 1u) * o->nc; }
 
@@ -91,27 +102,43 @@ static int load_pair(const struct sc3_ppx *o, dma_ring *r, uint32_t p, uint32_t 
     for (uint32_t i = 0; i < k; i++) if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(t + i * TILE), (dma_addr_t)(uintptr_t)(x + (size_t)i * o->xs), 128u, 128u, 2u * TILE, o->K / 64u)) return -41;
     return (int)k;
 }
+#ifdef SC3_STEPS
+/* Strips of some formats are no multiple of 128 bytes when K is none of 512 (756 at 1,792 inputs: 367.5 vectors). Then each begins on a vector of its own, GAP bytes behind the one before; a transfer with gaps takes rows below 64 KiB, so wider strips come one a chunk */
+#define GAP(o) (0u - (o)->K / 32u * (o)->tb & 127u)
+#define TILES_OK(m, K) (sc3_qk_tile_bytes(m) != 0u && (m) != 754u && (K) % 256u == 0u)
+#else
+#define GAP(o) 0u
+#define TILES_OK(m, K) sc3_qk_tiles_ok(m, K)
+#endif
 static int load_chunk(struct sc3_ppx *o, dma_ring *r, uint32_t c) {
     const uint32_t sb = o->K / 32u * o->tb, n = strips(o, c) * sb;
-    return gg_push2d(r, (dma_addr_t)(uintptr_t)(o->vtcm + SC3_PPX_RAW + c % SC3_PPX_NRAW * SC3_PPX_RAW_B), (dma_addr_t)(o->w + (uint64_t)(c % o->nc) * o->nt * sb), n / 64u, n / 64u, n / 64u, 64u) ? 0 : -41;
+#ifdef SC3_STEPS
+    if (GAP(o)) return gg_push2d(r, (dma_addr_t)(uintptr_t)(RAW_AT(o, c)), (dma_addr_t)(o->w + (uint64_t)(c % o->nc) * o->nt * sb), o->nt > 1u ? sb : sb / 64u, o->nt > 1u ? sb : sb / 64u, o->nt > 1u ? sb + GAP(o) : sb / 64u, o->nt > 1u ? strips(o, c) : 64u) ? 0 : -41;
+#endif
+    return gg_push2d(r, (dma_addr_t)(uintptr_t)(RAW_AT(o, c)), (dma_addr_t)(o->w + (uint64_t)(c % o->nc) * o->nt * sb), n / 64u, n / 64u, n / 64u, 64u) ? 0 : -41;
 }
 static int pop_one(struct sc3_ppx *o, dma_ring *r) { return gg_pop_timeout(r, 2000000ull) <= 0 ? -41 : 0; }
 static void decode_share(struct sc3_ppx *o, uint32_t c, uint32_t tid) {
     const uint32_t b = strips(o, c) * (o->K / 256u);
-    if (c < SC3_PPX_HVX && c == tid) { V(o->vtcm + SC3_PPX_SCL) = Q6_V_vsplat_R(0x3C00); V(o->vtcm + SC3_PPX_SCL + 128u) = Q6_V_vzero(); }
+    if (!WIDE(o) && c < SC3_PPX_HVX && c == tid) { V(o->vtcm + SC3_PPX_SCL) = Q6_V_vsplat_R(0x3C00); V(o->vtcm + SC3_PPX_SCL + 128u) = Q6_V_vzero(); }
 #ifdef SC3_PP_INT
     if (o->ints) { const uint32_t ns = strips(o, c), first = c % (SC3_PPX_HVX * 8u) * o->nt % SC3_PPX_HVX; /* the strips go round the threads */
         for (uint32_t s = (tid + SC3_PPX_HVX - first) % SC3_PPX_HVX; s < ns; s += SC3_PPX_HVX) { float sc[32] __attribute__((aligned(128))); int32_t su[32] __attribute__((aligned(128)));
-            SC3_QK_BYTES_ONE(o->mode, o->vtcm + SC3_PPX_RAW + c % SC3_PPX_NRAW * SC3_PPX_RAW_B, o->K, o->ord, s, o->vtcm + SC3_PPX_F16 + c % SC3_PPX_NF * SC3_PPX_F16_B, (float *)((uintptr_t)sc - s * 128u), (int32_t *)((uintptr_t)su - s * 128u));
-            int_bank(o->vtcm + SC3_PPX_BK(c) + s * 256u, (HVX_Vector *)(o->vtcm + SC3_PPX_SW(c)) + s, su, sc, int_e(o->K), 1.0f); }
+            SC3_QK_BYTES_ONE(o->mode, RAW_AT(o, c) + s * GAP(o), o->K, o->ord, s, o->vtcm + SC3_PPX_F16 + c % SC3_PPX_NF * SC3_PPX_F16_B, (float *)((uintptr_t)sc - s * 128u), (int32_t *)((uintptr_t)su - s * 128u));
+            int_bank(BK_AT(o, c) + s * 256u, (HVX_Vector *)SW_AT(o, c) + s, su, sc, int_e(o->K), 1.0f); }
         return; }
 #endif
-    sc3_qk_tiles_f16(o->mode, o->vtcm + SC3_PPX_RAW + c % SC3_PPX_NRAW * SC3_PPX_RAW_B, o->K, NULL, b * tid / SC3_PPX_HVX, b * (tid + 1u) / SC3_PPX_HVX, o->vtcm + SC3_PPX_F16 + c % SC3_PPX_NF * SC3_PPX_F16_B);
+#ifdef SC3_STEPS
+    if (GAP(o)) { const uint32_t nb = o->K / 256u, q1 = b * (tid + 1u) / SC3_PPX_HVX; for (uint32_t q = b * tid / SC3_PPX_HVX; q < q1; ) { const uint32_t s = q / nb, e = le((s + 1u) * nb, q1); /* strip by strip */
+            sc3_qk_tiles_f16(o->mode, RAW_AT(o, c) + s * GAP(o), o->K, NULL, q, e, o->vtcm + SC3_PPX_F16 + c % SC3_PPX_NF * SC3_PPX_F16_B); q = e; }
+        return; }
+#endif
+    sc3_qk_tiles_f16(o->mode, RAW_AT(o, c), o->K, NULL, b * tid / SC3_PPX_HVX, b * (tid + 1u) / SC3_PPX_HVX, o->vtcm + SC3_PPX_F16 + c % SC3_PPX_NF * SC3_PPX_F16_B);
 }
 static void mul_chunk(struct sc3_ppx *o, uint32_t c) {
     const uint32_t p = c / o->nc;
 #ifdef SC3_PP_INT
-    if (o->ints) { hmx_int(o->vtcm + SC3_PPX_OUT + c % SC3_PPX_NO * SC3_PPX_OUT_B, o->vtcm + buf(o, p) * SC3_PPX_ACT_B, o->vtcm + SC3_PPX_F16 + c % SC3_PPX_NF * SC3_PPX_F16_B, o->vtcm + SC3_PPX_BK(c), (rows(o, p) + 31u) / 32u, strips(o, c), o->K / 32u); return; }
+    if (o->ints) { hmx_int(o->vtcm + SC3_PPX_OUT + c % SC3_PPX_NO * SC3_PPX_OUT_B, o->vtcm + buf(o, p) * SC3_PPX_ACT_B, o->vtcm + SC3_PPX_F16 + c % SC3_PPX_NF * SC3_PPX_F16_B, BK_AT(o, c), (rows(o, p) + 31u) / 32u, strips(o, c), o->K / 32u); return; }
 #endif
     hmx_mul(o->vtcm + SC3_PPX_OUT + c % SC3_PPX_NO * SC3_PPX_OUT_B, o->vtcm + buf(o, p) * SC3_PPX_ACT_B, o->vtcm + SC3_PPX_F16 + c % SC3_PPX_NF * SC3_PPX_F16_B, o->vtcm + SC3_PPX_SCL, (rows(o, p) + 31u) / 32u, strips(o, c), o->K / 32u);
 }
@@ -119,7 +146,7 @@ static void out_share(struct sc3_ppx *o, uint32_t c, uint32_t tid) { /* two toke
     const uint32_t p = c / o->nc, n = rows(o, p), nt = strips(o, c); const uint8_t *src = o->vtcm + SC3_PPX_OUT + c % SC3_PPX_NO * SC3_PPX_OUT_B;
     __fp16 *y = o->y + (size_t)p * o->P * o->ys + (size_t)(c % o->nc) * o->nt * 32u;
 #ifdef SC3_PP_INT
-    if (o->ints) { const uint16_t *kf = o->kf[SC3_PPX_KF(p)]; HVX_Vector sd[4]; for (uint32_t s = 0; s < nt; s += 2u) sd[s / 2u] = two_strips((const HVX_Vector *)(o->vtcm + SC3_PPX_SW(c)) + s);
+    if (o->ints) { const uint16_t *kf = o->kf[SC3_PPX_KF(p)]; HVX_Vector sd[4]; for (uint32_t s = 0; s < nt; s += 2u) sd[s / 2u] = two_strips((const HVX_Vector *)SW_AT(o, c) + s);
         for (uint32_t q = tid; q < (n + 1u) / 2u; q += SC3_PPX_HVX) { const uint32_t r = 2u * q; HVX_Vector *a = (HVX_Vector *)(y + (size_t)r * o->ys), *b = r + 1u < n ? (HVX_Vector *)(y + (size_t)(r + 1u) * o->ys) : NULL; const HVX_Vector *t = (const HVX_Vector *)(src + (size_t)(r / 32u) * nt * TILE) + (r % 32u >> 1), fa = Q6_Vh_vsplat_R(kf[r]), fb = Q6_Vh_vsplat_R(kf[r + 1u]);
             for (uint32_t s = 0; s < nt / 2u; s++, t += 32) { const HVX_VectorPair w = Q6_W_vdeal_VVR(t[16], t[0], -2); a[s] = real(Q6_V_lo_W(w), both(sd[s], fa)); if (b) b[s] = real(Q6_V_hi_W(w), both(sd[s], fb)); } }
         return; }
@@ -174,18 +201,34 @@ uint32_t sc3_pp_int_off;
 #ifndef SC3_PP_INT_GDN /* 0: GDN's input matrix in half precision after all, 28 us per token slower. In integers it needs beta and alpha, the second matrix, in two digits: with one, KLD from llama.cpp rose by 0.0017 +- 0.0010 on eight texts, with two by 0.0006 +- 0.0006 */
 #define SC3_PP_INT_GDN 1
 #endif
-int sc3_ppx_ints(uint32_t mode, uint32_t K, uint32_t R) { return (SC3_PP_INT_GDN || R != 12288u) && INT_ON(R == 12288u ? 4u : K == 4096u ? 8u : 16u) && K >= 256u && K <= 4096u && R % 64u == 0u && (sc3_qk_bytes_ok(mode, K, 0u) || sc3_qk_bytes_ok(mode, K, 1u)); }
+int sc3_ppx_ints(uint32_t mode, uint32_t K, uint32_t R) { return (SC3_PP_INT_GDN || R != 12288u) && INT_ON(R == 12288u ? 4u : K == 4096u ? 8u : 16u) && K >= 256u && K <= SC3_QK_BYTES_K && R % 64u == 0u && (sc3_qk_bytes_ok(mode, K, 0u) || sc3_qk_bytes_ok(mode, K, 1u)); }
+#endif
+#ifdef SC3_STEPS
+#define K_BAD(K) ((K) % 256u) /* nothing here needs a power of two */
+#else
+#define K_BAD(K) ((K) & ((K) - 1u))
+#endif
+#if defined SC3_STEPS && defined SC3_PP_INT
+#define HALF_OK(o) && !(o)->half && ((o)->K <= 4096u || (o)->wide)
+#else
+#define HALF_OK(o)
 #endif
 int sc3_ppx_reset(struct sc3_ppx *o, uint32_t vtcm_size) {
     const uint32_t kt = o->K / 32u; o->out = NULL; o->dma = 0u; o->w2 = NULL; o->one = 0u;
-    if (!o->M || o->M > SC3_PPX_MAX_M || o->K < 256u || o->K > 8192u || (o->K & (o->K - 1u)) || !o->R || o->R % 32u || o->R > 65536u || o->xs < o->K || o->ys < o->R || (o->xs | o->ys) % 64u || vtcm_size < SC3_PPX_VTCM) return -77;
-    if (((uintptr_t)o->x | (uintptr_t)o->y | (uintptr_t)o->vtcm | (uintptr_t)o->w) & 127u || SC3_QK_ROW_SCALED(o->mode) || !sc3_qk_tiles_ok(o->mode, o->K)) return -77;
+    if (!o->M || o->M > SC3_PPX_MAX_M || o->K < 256u || o->K > 8192u || K_BAD(o->K) || !o->R || o->R % 32u || o->R > 65536u || o->xs < o->K || o->ys < o->R || (o->xs | o->ys) % 64u || vtcm_size < SC3_PPX_VTCM) return -77;
+    if (((uintptr_t)o->x | (uintptr_t)o->y | (uintptr_t)o->vtcm | (uintptr_t)o->w) & 127u || SC3_QK_ROW_SCALED(o->mode) || !TILES_OK(o->mode, o->K)) return -77;
     o->tb = sc3_qk_tile_bytes(o->mode); o->nt = le(le(8u, 256u / kt), SC3_PPX_RAW_B / (kt * o->tb)); if (!o->nt) return -77;
+#ifdef SC3_STEPS
+    if (GAP(o)) { const uint32_t sb = kt * o->tb; o->nt = sb >> 16 ? 1u : le(o->nt, SC3_PPX_RAW_B / (sb + GAP(o))); if (!o->nt) return -77; }
+#endif
+#if defined SC3_STEPS && defined SC3_PP_INT
+    { const uint32_t sb = kt * o->tb; o->wide = o->K > 4096u && !o->half && sc3_ppx_ints(o->mode, o->K, o->R) && o->ys % 64u == 0u && vtcm_size >= SC3_PPX_WEND && 2u * (sb + GAP(o)) <= SC3_PPX_WRAW_B && (!GAP(o) || !(sb >> 16)); if (o->wide) o->nt = 2u; }
+#endif
     o->P = le(SC3_PPX_MAX_P, SC3_PPX_ACT_B / (o->K * 64u) * 32u);
     o->np = (o->M + o->P - 1u) / o->P; o->nc = (o->R / 32u + o->nt - 1u) / o->nt;
     { const uint32_t half = o->nc > 1u ? o->nc / 2u : 1u; o->feed = (o->P / 2u / SC3_PPX_HVX + half) / half; } /* all of the next pass within half of this one */
 #ifdef SC3_PP_INT
-    o->ints = (uint32_t)(sc3_ppx_ints(o->mode, o->K, o->R) && o->nt % 2u == 0u && o->ys % 64u == 0u); o->ord = !sc3_qk_bytes_ok(o->mode, o->K, 0u); o->bank2 = o->scale2 = o->w3 = NULL; o->out3 = NULL;
+    o->ints = (uint32_t)(sc3_ppx_ints(o->mode, o->K, o->R) && o->nt % 2u == 0u && o->ys % 64u == 0u HALF_OK(o)); o->ord = !sc3_qk_bytes_ok(o->mode, o->K, 0u); o->bank2 = o->scale2 = o->w3 = NULL; o->out3 = NULL;
 #endif
     atomic_store(&o->err, 0); atomic_store(&o->hmx.v, 0u);
     for (uint32_t i = 0; i < SC3_PPX_HVX; i++) atomic_store(&o->prog[i].v, 0u);

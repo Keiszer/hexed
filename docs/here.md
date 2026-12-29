@@ -1,6 +1,6 @@
 # hexed here
 
-Starts the model and Pi-Bolt in the folder of a project. Everything ends when Pi ends.
+Starts the model and Pi (plain Pi or Pi-Bolt) in the folder of a project. Everything ends when Pi ends.
 
 ```
 cd ~/projects/my-project
@@ -12,15 +12,27 @@ What follows `--` goes to Pi, for example `hexed here -- --continue`.
 
 ## Needed
 
-- Pi-Bolt for linux-arm64, unpacked to `~/.pi-bolt/pi-bolt-linux-arm64`. Tried with Pi-Bolt 1.4.0.
+- One of the two:
+  - **Pi-Bolt** for linux-arm64, unpacked to `~/.pi-bolt/pi-bolt-linux-arm64`. Tried with 1.4.0.
+  - **Plain Pi** (`@earendil-works/pi-coding-agent`), tried with 1.12.0; the older name `@mariozechner/pi-coding-agent` is recognized, not tried. It needs
+    Node.js and is found on the PATH (`npm install -g`) or where Pi's own installer puts it.
 - `bubblewrap` for the sandbox, `tmux` for the sidebar. Without tmux Pi starts alone.
 - Useful for Pi: `ripgrep` and `fd-find`.
 
-Your own Pi in `~/.pi` is neither read nor changed. The Pi of hexed has settings of its own: `configs/pi/settings.json` and
-`keybindings.json` in the folder of hexed (`~/.local/share/hexed/pi` if hexed is not deployed as a folder). You can edit them. In the
+## Which Pi is started
+
+With both installed, hexed starts the one you started last, inside or outside of hexed. A start outside of hexed is known from the file's
+access time, which Linux may renew only about once a day, so a recent switch can be missed. `--tui pi`, `--tui pi-bolt` or `--tui last`
+chooses; `"tui"` does the same in the config file, and it is remembered like other options. A script named `pi` that starts Pi-Bolt is not taken
+for plain Pi. With neither installed, `hexed here` says so and ends with code 6.
+
+hexed itself never changes your own Pi in `~/.pi`, and does not use its chats and keys; it only reads which extensions you have there
+([below](#your-own-pis-extensions)). Both Pis run in the same sandbox, and each has settings and chats of its own under hexed:
+`configs/pi` for Pi-Bolt and `configs/pi-plain` for plain Pi in the folder of hexed (`~/.local/share/hexed/pi` and `.../pi-plain` if hexed
+is not deployed as a folder), with `settings.json` and `keybindings.json`. You can edit them. In the
 sandbox Pi works with a copy, made anew at every start, so neither the model nor its commands can change them; only the theme and three
 display choices made in Pi are kept. The model's entry (`models.json`) is made from hexed's own settings: set the context with
-`"ctx-size"` in `configs/config.json`. Chats lie in `~/.local/share/hexed/pi/sessions`. Every project has its own chats, home folder and
+`"ctx-size"` in `configs/config.json`. Pi-Bolt's chats lie in `~/.local/share/hexed/pi/sessions`, plain Pi's in `.../pi-plain/sessions`. Every project has its own chats, home folder and
 `/tmp` in the sandbox and sees nothing of the others.
 
 ## The window
@@ -33,7 +45,11 @@ Pi is on the left, a sidebar with two tabs on the right. The mouse works, too: c
 | Alt+L | makes the log at the bottom of the monitor larger, and small again; a click on its title does the same, the wheel scrolls |
 | Alt+T | goes to the terminal, and back to Pi |
 | Alt+S | hides and shows the sidebar |
-| Ctrl+D | ends Pi, and with it the server (with nothing typed) |
+| Ctrl+D | ends Pi (with nothing typed) and asks what next |
+
+After Ctrl+D the model stays loaded and a small menu asks: a new session, one of your earlier sessions, which extensions to load
+([below](#your-own-pis-extensions)), or close the server. The arrow keys and Enter choose, or the letters `n`, `s`, `e` and `q`. Ctrl+C
+closes the server, too. `hexed here -- -p "..."` answers and ends without asking.
 
 The log opens by itself when an engine has stopped or an answer failed. For every stop it notes the time, the position in the
 conversation, the checksum of the engine library and what the NPU itself reported. It holds numbers only, no text of your chats,
@@ -54,7 +70,24 @@ are drawn against 100 %, speeds and watts against the largest value to be seen. 
 Its watts need a right that Linux keeps for root: `extras/npu-power.sh` explains and sets it. Without it a box says so until you click it
 away, for good.
 
-In a window with fewer than 110 columns the sidebar starts hidden. `--no-sidebar` starts Pi alone; Alt+S then shows a small panel.
+The sidebar needs 40 columns. Where that is more than half of the window, so below 80 columns, it stays away, and Alt+S shows the most
+important figures in a few lines above Pi's input instead. Make the window wider and the sidebar comes back. `--no-sidebar` starts Pi alone; Alt+S then shows a small panel.
+
+## Your own Pi's extensions
+
+If you use Pi or Pi-Bolt by itself, `hexed here` loads the same extensions: the packages in `~/.pi/agent/settings.json` and the files in
+`~/.pi/agent/extensions`, except those you have switched off there. It looks at every start, so what you install or remove there changes here,
+too. hexed changes nothing in your own Pi's folder. For extensions only in hexed, use hexed's own `settings.json` for Pi (its folder is named above).
+
+- In the sandbox the extensions' files can only be read. Your keys, chats and other settings of that folder stay outside. So an extension
+  that needs its own key, a program from your home folder, your desktop or a website that is not listed will not work there.
+- With `--no-sandbox` they can do all that you can, as in your own Pi, and that includes reading and changing its folder.
+- Every tool an extension brings makes each new conversation's prompt longer, which costs reading time and context.
+
+`hexed extensions` shows them in a list to choose from, and so does "Extensions ..." in the menu after Ctrl+D: Space switches one on or off,
+Enter saves, Esc leaves everything as it was. Your own Pi keeps all of them. In the menu the choice counts from the next session on. New
+extensions are loaded until you switch them off. The choice is kept in `extensions.json`, in the folder `configs` of hexed
+(`~/.local/state/hexed` if hexed is not deployed as a folder). To load none at all, put `"harness": { "extensions": false }` in the config.
 
 ## The sandbox
 

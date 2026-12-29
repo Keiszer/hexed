@@ -40,7 +40,7 @@ static int sc3_ih_share(struct sc3_ctx *c, uint32_t tid) {
     HAP_compute_res_hmx_unlock(c->vtcm_rctx); return 0;
 }
 int sc3_ih_run(struct sc3_ctx *c, uint32_t cap) {
-    const struct sc3_header *hdr = c->hdr; uint8_t *x = (uint8_t *)SC3_S_PTR(c, SC3_PP_X_OFF(hdr)), *y = (uint8_t *)SC3_S_PTR(c, SC3_PP_Y_OFF(hdr, cap)); if (c->pool_created != SC3_P3_NWORKERS || c->nth != SC3_PPL_HVX + 1u || c->vtcm_size < 0x800000u) return -38;
+    const struct sc3_header *hdr = c->hdr; uint8_t *x = (uint8_t *)SC3_S_PTR(c, SC3_PP_X_OFF(hdr)), *y = (uint8_t *)SC3_S_PTR(c, SC3_PP_Y_OFF(hdr, cap, cap)); if (c->pool_created != SC3_P3_NWORKERS || c->nth != SC3_PPL_HVX + 1u || c->vtcm_size < 0x800000u) return -38;
     sc3_lean_in(x, IH_END); memcpy(&ih.k, x, sizeof ih.k); const struct ih_case *k = &ih.k; if (!k->kt || k->kt > 64u || k->reps > 100000u || k->wgt_step > 4096u || k->load > 20u || k->store > 7u) return -77;
     ih.v = c->vtcm_base; memcpy(ih.v, x + IH_ACT, 64u * 2048u); memcpy(ih.v + IH_WGT, x + IH_WGT, 64u * 4096u); memcpy(ih.v + IH_BIAS, x + IH_BIAS, 1024u); memset(ih.v + 0x200000u, 0xEE, 8192u);
     qurt_mem_cache_clean((qurt_addr_t)0, 0, QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL, QURT_MEM_DCACHE);

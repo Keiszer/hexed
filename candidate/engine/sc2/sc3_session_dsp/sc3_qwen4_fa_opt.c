@@ -7,6 +7,7 @@
 #include <math.h>
 #include <string.h>
 #include "elem_hvx.h"
+#include "elem_hvx4.h"
 #include <hvx_hexagon_protos.h>
 #include <hexagon_protos.h>
 
@@ -88,6 +89,13 @@ INL int block(const HVX_Vector q[16], HVX_Vector acc[16], float m[2], float l[2]
     return 0;
 }
 
+/* a head's output: the values before the gate times its sigmoid */
+INL void gates(const float *pg, const float *gate, float *go) {
+    #pragma unroll
+    for (int g = 0; g < 8; g += 4) { const HVX_Vector x[4] = { elem_vload(gate + g * 32), elem_vload(gate + g * 32 + 32), elem_vload(gate + g * 32 + 64), elem_vload(gate + g * 32 + 96) }; HVX_Vector y[4]; elem_sigmoid4_hvx(x, y);
+        #pragma unroll
+        for (int k = 0; k < 4; k++) elem_vstore(go + (g + k) * 32, MUL(elem_vload(pg + (g + k) * 32), y[k])); }
+}
 __attribute__((aligned(128))) /* its long loops then end in good places anywhere: sim-test/loop-starts.py */
 int sc3_fa_opt_decode_worker(const float *q_normed, const float *qgate_buf,
                              const uint8_t *k_cache, const uint8_t *v_cache,
@@ -140,8 +148,8 @@ int sc3_fa_opt_decode_worker(const float *q_normed, const float *qgate_buf,
         for (int g = 0; g < 8; g++) {
             const HVX_Vector o = MUL(acc[8 * h + g], il);
             elem_vstore(pg + g * 32, o);
-            elem_vstore(go + g * 32, MUL(o, elem_sigmoid_hvx(elem_vload(gate + g * 32))));
         }
+        gates(pg, gate, go);
     }
     return 0;
 }
@@ -156,7 +164,8 @@ int sc3_fa_opt_decode_by(const float *q_normed, const float *qgate_buf, uint32_t
     for (int h = 0; h < 2; h++) {
         if (!(l[h] > 0.0f) || (elem_fbits(l[h]) & 0x7F800000u) == 0x7F800000u) return -55;
         const HVX_Vector il = elem_splatf(1.0f / l[h]); const float *gate = qgate_buf + (size_t)(h0 + h) * 512u + 256u; float *pg = pregate_out + (size_t)(h0 + h) * 256u, *go = gated_out + (size_t)(h0 + h) * 256u;
-        for (int g = 0; g < 8; g++) { const HVX_Vector o = MUL(acc[8 * h + g], il); elem_vstore(pg + g * 32, o); elem_vstore(go + g * 32, MUL(o, elem_sigmoid_hvx(elem_vload(gate + g * 32)))); }
+        for (int g = 0; g < 8; g++) { const HVX_Vector o = MUL(acc[8 * h + g], il); elem_vstore(pg + g * 32, o); }
+        gates(pg, gate, go);
     }
     return 0;
 }

@@ -1,10 +1,12 @@
 /* he_room.h: room for the weights. They cannot go to swap, other programs can: before the engine gives up for lack of memory it has their idle memory moved to zram and swap.
- * First by asking the user's own control groups (gentle: only memory of programs, no file pages). Where that is not possible, as in a container, a helper process takes DMA memory, which cannot
+ * First by asking the user's own control groups (gentle: only memory of programs, no file pages). In a Distrobox container those of the host lie under /run/host; until 2026-12-27 only the usual place was
+ * looked at, so on an AYN Odin 3 Portal it was always the helper. Where that is not possible or not enough, a helper process takes DMA memory, which cannot
  * be swapped, piece by piece until the kernel has made the room, and gives it back. If memory runs out in the middle, the kernel ends the helper first, not one of the user's programs. */
 #ifndef HE_ROOM_H
 #define HE_ROOM_H
 #include <fcntl.h>
 #include <linux/dma-heap.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -17,10 +19,16 @@
 #define HR_HEAP "/dev/dma_heap/system"
 #define HR_KEEP 400000000ull /* memory of programs that is in use all the time and would only come back */
 #define HR_STEP (16ull << 20)
+#ifndef HR_ROOTS /* tests have their own */
+#define HR_ROOTS "", "/run/host"
+#define HR_SWAPS "/proc/swaps"
+#endif
+static int hr_way; /* how room was made: bit 0 by the control groups, bit 1 by the helper */
+static const char *hr_how(void) { static const char *const t[] = { "nothing done", "asked for, gently", "pressed out by the helper", "asked for, the rest pressed out by the helper" }; return t[hr_way & 3]; }
 static uint64_t mem_line(const char *what); /* bytes, from /proc/meminfo */
 static double hr_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
 static void hr_swaps(uint64_t *zram, uint64_t *disk) { /* free bytes */
-    FILE *f = fopen("/proc/swaps", "r"); char l[512], n[256], t[32]; unsigned long long z, u; *zram = *disk = 0;
+    FILE *f = fopen(HR_SWAPS, "r"); char l[512], n[256], t[32]; unsigned long long z, u; *zram = *disk = 0;
     while (f && fgets(l, sizeof l, f)) if (sscanf(l, "%255s %31s %llu %llu", n, t, &z, &u) == 4 && z >= u) *(strstr(n, "zram") ? zram : disk) += (z - u) << 10;
     if (f) fclose(f);
 }
@@ -32,12 +40,25 @@ static uint64_t hr_gain(void) {
     if (r < 1.5) r = 1.5; else if (r > 4) r = 4;
     const uint64_t a = used < zram ? used : zram, b = used - a < disk ? used - a : disk; return (uint64_t)((double)a * (1 - 1 / r)) + b;
 }
-static void hr_ask(uint64_t need) {
-    char p[2][200]; const unsigned u = (unsigned)getuid(); snprintf(p[0], sizeof p[0], "/sys/fs/cgroup/user.slice/user-%u.slice/user@%u.service/app.slice/memory.reclaim", u, u); snprintf(p[1], sizeof p[1], "/sys/fs/cgroup/user.slice/user-%u.slice/user@%u.service/memory.reclaim", u, u);
-    const double t0 = hr_now();
-    for (int i = 0; i < 2; i++) { const int fd = open(p[i], O_WRONLY | O_CLOEXEC); if (fd < 0) continue;
-        for (int bad = 0; bad < 3 && mem_line("MemAvailable:") < need && hr_now() - t0 < 40; ) { uint64_t z, d; hr_swaps(&z, &d); if (z + d < (300ull << 20)) break; static const char q[] = "256M swappiness=max"; if (write(fd, q, sizeof q - 1) < 0) bad++; }
-        close(fd); }
+/* One thread that asks one group, until there is `need`, or it was refused `tries` times. A refusal means that the kernel went round 16 times and found nothing. Every thread opens the file for itself:
+ * the kernel does requests through the same open file one after the other. O_APPEND changes nothing for the kernel, and lets the test count */
+struct hr_job { const char *path; uint64_t need; double until; int mb, tries, done; };
+static void *hr_asker(void *v) {
+    struct hr_job *j = v; char q[40]; const int len = snprintf(q, sizeof q, "%dM swappiness=max", j->mb), fd = open(j->path, O_WRONLY | O_APPEND | O_CLOEXEC); if (fd < 0) return NULL;
+    for (int bad = 0; bad < j->tries && mem_line("MemAvailable:") < j->need && hr_now() < j->until; ) { uint64_t z, d; hr_swaps(&z, &d); if (z + d < (300ull << 20)) break; if (write(fd, q, (size_t)len) < 0) bad++; else j->done++; }
+    close(fd); return NULL; }
+/* QUASAR_ROOM_ASKERS: threads that ask at the same time, 1 to 8, default 4; together never more than 256 MB asked for at once. One alone made 60 MB of room a second on an AYN Odin 3 Portal: it compresses every page itself */
+static int hr_askers(void) { const char *e = getenv("QUASAR_ROOM_ASKERS"); const int n = e ? atoi(e) : 0; return n >= 1 && n <= 8 ? n : 4; }
+static int hr_group(const char *path, uint64_t need, double until, int tries) { /* how many requests were met */
+    if (access(path, W_OK)) return 0;
+    struct hr_job j[8]; pthread_t t[8]; int up[8] = { 0 }, done = 0; const int n = hr_askers();
+    for (int i = 0; i < n; i++) { j[i] = (struct hr_job){ path, need, until, 256 / n, tries, 0 }; if (i) up[i] = !pthread_create(&t[i], NULL, hr_asker, &j[i]); }
+    hr_asker(&j[0]); done = j[0].done; for (int i = 1; i < n; i++) if (up[i]) { pthread_join(t[i], NULL); done += j[i].done; }
+    return done; }
+static void hr_ask(uint64_t need) { /* the user's applications first, then the desktop as well */
+    static const char *const root[] = { HR_ROOTS }, *const part[] = { "app.slice/", "" }; const unsigned u = (unsigned)getuid(); const double t0 = hr_now();
+    for (size_t i = 0; i < 2 * sizeof root / sizeof *root; i++) { char p[400]; snprintf(p, sizeof p, "%s/sys/fs/cgroup/user.slice/user-%u.slice/user@%u.service/%smemory.reclaim", root[i / 2], u, u, part[i % 2]);
+        if (hr_group(p, need, t0 + 40, i % 2 ? 3 : 1)) hr_way |= 1; }
 }
 static uint64_t hr_low(void) { /* where the kernel begins to free memory by itself: bytes, all zones. Below lie the reserves that drivers and the network live on */
     FILE *f = fopen("/proc/zoneinfo", "r"); char l[256]; unsigned long long v, z = 0; while (f && fgets(l, sizeof l, f)) if (sscanf(l, " low %llu", &v) == 1) z += v; if (f) fclose(f);
@@ -63,10 +84,12 @@ static void hr_help(uint64_t need, int pages) {
 }
 /* Before a large block of memory that cannot be swapped: the kernel has its pages ready, and need not look for them while everybody else waits */
 static void hr_ready(uint64_t bytes) { const uint64_t n = bytes + 2u * hr_low(); if (!getenv("QUASAR_GEN_TEST_FREE") && mem_line("MemFree:") < n) hr_help(n, 1); }
-/* Until `need` bytes are available, or no more can be done. The caller looks at what is available then */
-static void hr_make(uint64_t need) {
+/* Until `need` bytes are available, or no more can be done. The caller looks at what is available then. must: what it cannot do without. The helper is for that only: the kernel moves nothing before free memory is
+ * nearly gone, so the helper has to use it up. For the reserve of 1 GB it did so, too, until 2026-12-28, also where nothing was to be had: 52 MB were available for a moment on an AYN Odin 3 Portal */
+static void hr_make(uint64_t need, uint64_t must) {
     if (getenv("QUASAR_GEN_TEST_FREE")) return;
-    hr_ask(need); if (mem_line("MemAvailable:") >= need) return;
-    hr_help(need, 0);
+    hr_way = 0; hr_ask(need); if (mem_line("MemAvailable:") >= (must < need ? must : need)) return;
+    hr_way |= 2;
+    hr_help(must < need ? must : need, 0);
 }
 #endif

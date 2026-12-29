@@ -28,10 +28,11 @@ const std::vector<Setting> & settings() {
         { "model-draft", { "-md", "--draft-model" }, Type::Path, nullptr, 0, 0, none, SERVE, true, nullptr, "drafter's file (.df2, with its .books beside it): a small second model guesses tokens, the model checks them; faster for most texts, the same probabilities" },
         { "draft-text", {}, Type::Flag, "false", 0, 0, none, SERVE, true, nullptr, "guess from the conversation itself: text that comes again is written faster; needs no second model, and is always on with one" },
         { "draft-max", { "--draft", "--draft-n" }, Type::Int, "5", 0, 7, none, SERVE, true, nullptr, "most tokens guessed at a time; 0: no drafting" },
+        { "two-stage", {}, Type::Path, nullptr, 0, 0, none, SERVE, true, nullptr, "small matrix of the output layer (.ts), made for exactly one model file: scores only the tokens that can matter, about 1 ms less for every token written. Used when top-k is 20 or less" },
         { "alias", { "-a" }, Type::Text, nullptr, 0, 0, none, SERVE, true, nullptr, "model name in the API; otherwise the file name without .gguf" },
         { "ctx-size", { "-c", "--context" }, Type::Int, "32768", 16, 1048576, none, SERVE | TUNE, true, nullptr, "tokens of context, prompt and answer together, rounded up to a multiple of 16; about 15 KB of memory each, 11 KB with q5_0 for keys and values" },
-        { "predict", { "-n", "--n-predict", "--gen-tokens" }, Type::Int, "8192", 1, 1048576, none, SERVE, true, nullptr, "most tokens of one answer; a request may ask for fewer" },
-        { "ubatch-size", { "-ub", "-b", "--batch-size" }, Type::Int, "4096", 0, 8192, none, SERVE | TUNE, true, nullptr, "prompt tokens read together, an even number from 4; 0 reads one at a time" },
+        { "predict", { "-n", "--n-predict", "--gen-tokens" }, Type::Int, nullptr, 1, 1048576, none, SERVE, true, nullptr, "most tokens of one answer; a request may ask for fewer. Default: half the context" },
+        { "ubatch-size", { "-ub", "-b", "--batch-size" }, Type::Int, "4096", 0, 16384, none, SERVE | TUNE, true, nullptr, "prompt tokens read together, an even number from 4; 0 reads one at a time. A size you set is used or refused, with what would fit; without one hexed takes the largest that fits and says so" },
         { "cache-type-k", { "-ctk" }, Type::Name, "\"q8_0\"", 0, 0, { "q8_0", "q5_0", "q4_0" }, SERVE | TUNE, true, nullptr, "format of the cached keys; q5_0 and q4_0 save memory in long contexts and are less exact" },
         { "cache-type-v", { "-ctv" }, Type::Name, "\"q8_0\"", 0, 0, { "q8_0", "q5_0", "q4_0" }, SERVE | TUNE, true, nullptr, "format of the cached values; as for the keys" },
         { "temp", { "--temperature" }, Type::Number, nullptr, 0, 100, none, SERVE, true, nullptr, "temperature; 0 always takes the most likely token; otherwise the model's own value" },
@@ -54,6 +55,7 @@ const std::vector<Setting> & settings() {
         { "network-access", {}, Type::Name, "\"listed\"", 0, 0, { "listed", "open", "off" }, HERE, false, nullptr, "websites for Pi in its sandbox: those listed in the config file, every public one, or none; wins over harness.network-access there" },
         { "sandbox-access", {}, Type::Text, nullptr, 0, 0, none, HERE, false, nullptr, "what of yours the sandbox may use, separated by commas: shell (shell settings), git (name and settings), ssh (your keys through the SSH agent), github (your login, as a token the model could read), or all; adds to harness.access in the config file" },
         { "fresh", {}, Type::Flag, nullptr, 0, 0, none, SERVE, false, nullptr, "leaves out what is remembered of the last start: only the config file and the options given now" },
+        { "tui", {}, Type::Name, "\"last\"", 0, 0, { "last", "pi-bolt", "pi" }, HERE, true, nullptr, "the program in the terminal: Pi-Bolt or plain Pi; last: with both installed the one you started last" },
         { "no-sidebar", {}, Type::Flag, nullptr, 0, 0, none, HERE, false, nullptr, "Pi alone, without the tabs Monitor and Terminal beside it" },
         { "no-sandbox", {}, Type::Flag, nullptr, 0, 0, none, HERE, false, nullptr, "Pi sees all your files and the whole network" },
         { "power-mode", {}, Type::Name, "\"burst\"", 0, 0, power, SERVE | TUNE, true, "HOST_ENGINE_POWER_MODE", "clock and voltage of the DSP" },
@@ -88,11 +90,9 @@ const std::vector<Limit> & server_limits() {
         { "connections", 32, 2, 256, "open connections" },
         { "request-seconds", 30, 1, 600, "time a client has to send its whole request" },
         { "stall-seconds", 60, 5, 3600, "time a client may stop reading its answer before the answer is cancelled" },
-        { "conversations", 2, 1, 2, "conversations kept in memory" },
+        { "conversations", 2, 1, 2, "conversations kept in memory. The one you leave is only kept if 1 GB stays free beside it; the start says so if there is too little memory for that" },
         { "conversation-timeout", 300, 0, 604800, "seconds after which the conversation used less recently is forgotten; 0: never" },
         { "turn-minutes", 5, 0, 1440, "how long one conversation may go on while others wait; an answer is never cut off" },
-        { "save-conversations", 0, 0, 1, "put paused conversations on the SSD instead of forgetting them" },
-        { "save-over-seconds", 45, 0, 86400, "save only what would take longer than this to read again" },
     };
     return all;
 }
@@ -187,6 +187,7 @@ static json checked(const Setting & s, const json & v) {
             if (!v.is_object()) throw std::runtime_error("takes a JSON object such as {\"enable_thinking\": false}");
             return v;
         case Type::Text: case Type::Path:
+            if (v == "" && (std::string(s.name) == "model-draft" || std::string(s.name) == "two-stage")) return v; // no drafter, said in so many words
             if (!v.is_string() || v.get<std::string>().empty()) throw std::runtime_error("takes a text");
             if (v.get<std::string>().find('\0') != std::string::npos) throw std::runtime_error("holds a zero byte");
             return v;
@@ -206,7 +207,7 @@ static json checked(const Setting & s, const json & v) {
     if (d != std::floor(d)) throw std::runtime_error("takes a whole number");
     long long n = (long long) d; const std::string name = s.name;
     if (name == "ctx-size") n = (n + 15) / 16 * 16;
-    if (name == "ubatch-size" && n && (n < 4 || n % 2)) throw std::runtime_error("is 0 or an even number from 4 to 8192");
+    if (name == "ubatch-size" && n && (n < 4 || n % 2)) throw std::runtime_error("is 0 or an even number from 4 to 16384");
     if (name == "sessions" && n == 1) throw std::runtime_error("is 0 or 2 to 10");
     return n;
 }
@@ -279,7 +280,7 @@ std::string default_config_text(const Seed & seed) {
     // The context: prompt and answer together. More of it needs more memory.
     "ctx-size": )" + std::to_string(seed.context) + R"(,
     // The rest is chosen to fit the model. To set one of these, change it and take away the two slashes before it:
-    // "predict": 8192,
+    // "predict": )" + std::to_string(seed.context / 2) + R"(,
     // "ubatch-size": 4096,
     // "temp": 1.0,
     // "top-p": 0.95,
@@ -299,14 +300,16 @@ std::string default_config_text(const Seed & seed) {
   // Limits of the server.
   "server": { "queue": 8, "max-request-mb": 8, "conversations": 2, "conversation-timeout": 300 },
 
-  // Pi-Bolt in "hexed here". These options are read from this file only, never from one given with --config.
+  // Pi-Bolt or Pi in "hexed here". These options are read from this file only, never from one given with --config.
   // Pi runs in a sandbox: it sees the folder you start it in and settings of its own.
   // "network-access": "listed" lets it reach the websites in "sites" and everything below them, "open" every public one, "off" none.
   //        --network-access does the same for one start. Your home network is never reachable.
   // "access": what of yours it may use: "shell", "git", "ssh", "github" or "all"; --sandbox-access adds to it for one start.
+  // "extensions": the extensions of your own Pi (~/.pi/agent) are loaded here, too, except those you have switched off there. false: none of them.
+  // "hexed extensions" lets you choose single ones.
   // "read" and "write": more files and folders for it, for example "read": ["~/notes"].
   "harness": {
-    "args": [], "env": {}, "panel-key": "alt+s", "network-access": "listed", "access": [], "read": [], "write": [],
+    "args": [], "env": {}, "extensions": true, "panel-key": "alt+s", "network-access": "listed", "access": [], "read": [], "write": [],
     "sites": [
 )" + site_lines() + R"(
     ]
@@ -422,7 +425,7 @@ void take_args(const File & f, const json & args, std::vector<std::string> at, u
         }
         if (!s->in_file) f.refuse(here, key == "api-key" ? "does not belong into this file; use \"api-key-file\"" : "is only taken on the command line");
         if (v == "" && (key == "model" || key == "table")) continue; // still to be filled in
-        if (v == "" && key == "model-draft") { if (s->commands & command) into[key] = { v, origin }; continue; } // no drafting, said in so many words
+        if (v == "" && (key == "model-draft" || key == "two-stage")) { if (s->commands & command) into[key] = { v, origin }; continue; } // no drafting, said in so many words
         json value;
         try { value = checked(*s, v); } catch (const std::runtime_error & e) { f.refuse(here, e.what()); }
         if (!(s->commands & command)) continue; // checked all the same, but of no use to this command
@@ -446,10 +449,11 @@ static const std::map<std::string, bool> & ignored_flags() {
 
 // ---- the last start ----
 
-static std::string last_path() { if (!deployed_folder().empty()) return deployed_folder() + "/configs/last-start.json"; const char * x = getenv("XDG_STATE_HOME"); return (x && *x == '/' ? std::string(x) : expand_home("~/.local/state")) + "/hexed/last-start.json"; }
+std::string state_file(const std::string & name) { if (!deployed_folder().empty()) return deployed_folder() + "/configs/" + name; const char * x = getenv("XDG_STATE_HOME"); return (x && *x == '/' ? std::string(x) : expand_home("~/.local/state")) + "/hexed/" + name; }
+static std::string last_path() { return state_file("last-start.json"); }
 static bool rememberable(const Setting & s) {
     // Whether hexed drafts, and with what, is for the config file alone to say; a flag counts for its one start.
-    for (const char * n : { "api-key", "no-auth", "no-sandbox", "sandbox-access", "network-access", "fresh", "model-draft", "draft-max", "draft-text" }) if (s.name == std::string(n)) return false;
+    for (const char * n : { "api-key", "no-auth", "no-sandbox", "sandbox-access", "network-access", "fresh", "model-draft", "draft-max", "draft-text", "two-stage" }) if (s.name == std::string(n)) return false;
     return (s.commands & SERVE) != 0;
 }
 static json read_last() {
@@ -612,8 +616,9 @@ Config read_config(Command command, const std::vector<std::string> & args, bool 
     if (const json * x = f.object(f.top, { "harness" })) {
         for (const auto & [k, v] : x->items()) {
             if (k == "panel-key") { if (!v.is_string() || v.get<std::string>().empty() || v.get<std::string>().find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789+") != std::string::npos) f.refuse({ "harness", k }, "takes a key such as \"alt+s\""); continue; }
+            if (k == "extensions") { if (!v.is_boolean()) f.refuse({ "harness", k }, "takes true or false"); continue; }
             static const std::vector<std::string> own = { "args", "env", "network-access", "sites", "read", "write", "access" };
-            if (std::find(own.begin(), own.end(), k) == own.end()) f.unknown({ "harness", k }, { "args", "env", "panel-key", "network-access", "sites", "read", "write", "access" });
+            if (std::find(own.begin(), own.end(), k) == own.end()) f.unknown({ "harness", k }, { "args", "env", "extensions", "panel-key", "network-access", "sites", "read", "write", "access" });
             if (k == "network-access") { if (v != "listed" && v != "open" && v != "off") f.refuse({ "harness", k }, "is one of listed, open, off"); if (!c.file_is_default) f.refuse({ "harness", k }, "is only taken from " + printable(usual)); continue; }
             const bool list = k != "env";
             if (list ? !v.is_array() : !v.is_object()) f.refuse({ "harness", k }, list ? "takes a list: [ ... ]" : "takes an object: { ... }");
@@ -625,8 +630,14 @@ Config read_config(Command command, const std::vector<std::string> & args, bool 
     }
 
     if (command == HERE && values["host"].value != "127.0.0.1") throw Refusal("hexed here listens on 127.0.0.1 only; use hexed everywhere for other machines");
-    c.values = std::move(values);
+    if ((find_setting("predict")->commands & command) && !values.count("predict")) values["predict"] = { 1, HALF };
+    c.values = std::move(values); half_the_context(c);
     return c;
+}
+
+void half_the_context(Config & c) {
+    const auto x = c.values.find("predict"); if (x == c.values.end() || x->second.origin != HALF) return; // somebody chose a length, or the command writes nothing
+    x->second.value = std::max(1ll, (long long) c.integer("ctx-size") / 2);
 }
 
 } // namespace hexed

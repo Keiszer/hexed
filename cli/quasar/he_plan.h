@@ -15,6 +15,7 @@ enum { HP_LAYERS = 40, HP_SESSIONS = 10 };
 #define HP_PROGRAM 56000000ull  /* one more process and its half on the DSP: about 10 MB on the host (measured on the CPU stand-in, 2026-12-26); library, heap and stacks on the DSP: a guess on the safe side */
 #define HP_KEPT 6700000ull      /* what the DSP keeps of the attended rows, per attention layer (SC3_FAT_TAB and SC3_FAK_TABLE, four times each) */
 #define HP_SPARE 500000000ull   /* page tables (0.4%), file pages of the weights being packed (HP_PACK), and room for the system to breathe */
+#define HP_PAGES 200000000ull   /* the part of it that is really used while the model runs: page tables, file pages */
 #define HP_PACK 134217728ull    /* file bytes packed at a time */
 struct hp_model { uint64_t head, w[HP_LAYERS], s[HP_LAYERS], big; int engram, attention; }; /* packed bytes of the output layer and of each layer, their saved state, the largest tensor of experts; the layer with the engram step or -1; attention layers */
 struct hp_need { uint64_t weights, state, work, batch, marks, rows, programs, spare, all; };

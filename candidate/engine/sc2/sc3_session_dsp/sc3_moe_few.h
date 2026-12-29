@@ -18,7 +18,11 @@
  *
  * With carry the mix behind this block finds the first carry_u of the 64 units of its first matrix in VTCM (SC3_PPH_CARRY_* in sc3_pp_hc.h): each thread asks for its eighth when SwiGLU begins, behind the
  * pieces of down that are under way already, and waits for it before the first piece that it asked for later. Then the map has a gap from SC3_MOEO_SWIGLU on, which before that only holds what gate, up
- * and the router need. carry_u is 48, or as many eights fewer as the map needs, 16 at least. If that does not fit either, carry is set to 0. */
+ * and the router need. carry_u is 48, or as many eights fewer as the map needs, 16 at least. If that does not fit either, carry is set to 0.
+ *
+ * tight (SC3_FEW_TIGHT, only when nothing else fits, never with carry): the results of gate and up lie where those of down come later, instead of having a place of their own. They are written in
+ * SC3_MOEO_GU, over the router's inputs, which nobody reads after SC3_MOEO_ROUTER, and behind the pairs of the matrix unit; read in SC3_MOEO_SWIGLU, which writes the hidden values below them; and down
+ * writes over them in SC3_MOEO_DOWN. Between any two steps all threads meet. A script checks all places against the steps in which they live. */
 #include "sc3_qwen4_moe_opt.h"
 #include "sc3_pp_small.h"
 #define SC3_MOEF_CARRY_AT 0x280000u /* as SC3_PPH_CARRY_AT and _B (sc3session_impl.c compares them) */
@@ -30,8 +34,6 @@
 #define SC3_MOEU_LEAST 3u
 #endif
 #define SC3_MOEF_NE   (SC3_MOEF_M * SC3_MOEP_TOPK)
-#define SC3_MOEF_NEAR_H (SC3_MOEF_M * SC3_MOEP_D)
-#define SC3_MOEF_NEAR_B (SC3_MOEF_NEAR_H + SC3_MOEF_NE * SC3_MOEP_FF)
 struct sc3_moef {
     struct sc3_moeo sync;                 /* err, routed and the steps' meeting points */
     atomic_uint next, chosen;             /* SwiGLU's work; tokens whose experts are picked */
@@ -41,8 +43,6 @@ struct sc3_moef {
     uint64_t carry; /* address of the next mix's first matrix, or 0; sc3_moef_ok clears it when there is no room */ uint32_t carry_u; /* by sc3_moef_ok: units of it that are loaded, a multiple of 8 */
     uint64_t router, sh[3], base[3], stride[3]; /* gate, up, down; stride: from one expert to the next */
     const float *gate_vec; const __fp16 *x; __fp16 *y; /* [M][2048] */
-    uint8_t *near; /* SC3_FEW_NEAR: SC3_MOEF_NEAR_B bytes of cached memory, 128-aligned, that no transfer touches; NULL: every call copies its inputs. The threads write it in SC3_MOEO_STAGE and SC3_MOEO_SWIGLU, beside
-                    * the inputs in VTCM, and read it behind the meeting points of those steps: [8][2048] the tokens' inputs of gate and up, then [64][512] hidden values, as act_hf */
 #ifdef SC3_PP_PROF
     uint64_t pf[8][SC3_MOEO_NSTEP][3]; uint32_t ps[8]; uint64_t pk[8][2][2][2][2], pq[8][3]; /* KERN: ticks, pieces; requests for transfers: ticks, how many; the shared expert on the matrix unit */
 #endif
@@ -50,7 +50,7 @@ struct sc3_moef {
     uint32_t ids[SC3_MOEF_M][SC3_MOEP_TOPK]; float wgt[SC3_MOEF_M][SC3_MOEP_TOPK], g[SC3_MOEF_M];
     /* state */
     uint32_t ne, expert[SC3_MOEF_NE]; uint8_t users[SC3_MOEF_NE], user[SC3_MOEF_NE][SC3_MOEF_M]; /* the distinct experts in loading order; for each the results it gives: token * 8 + rank */
-    uint32_t nx, at_x[7], slot_b, sh_b, shd_b, act_x_b, act_h_b, o_sh, o_x, o_xf, o_lg, o_r, o_h, o_gu, o_dn, o_shd, need; /* o_shd: the shared down that is multiplied directly */
+    uint32_t tight, nx, at_x[7], slot_b, sh_b, shd_b, act_x_b, act_h_b, o_sh, o_x, o_xf, o_lg, o_r, o_h, o_gu, o_dn, o_shd, need; /* o_shd: the shared down that is multiplied directly */
     struct { _Alignas(128) uint32_t due; } cw[8]; /* the thread's part of carry has not been waited for */
 #ifdef SC3_MOEU
     uint32_t unit; /* 1: the shared expert goes through the matrix unit, whose lock thread 7 then holds. Places: the inputs, x and hidden values; results, banks and scales of its products; pairs of strips of gate and up; stored strips and pairs of down */

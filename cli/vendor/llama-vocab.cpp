@@ -19,6 +19,7 @@
 #include <forward_list>
 #include <limits>
 #include <map>
+#include <memory_resource>
 #include <queue>
 #include <set>
 #include <string_view>
@@ -2153,20 +2154,80 @@ struct llama_vocab::impl {
 
     llama_metaspace_prepend_scheme metaspace_prepend_scheme = LLAMA_METASPACE_PREPEND_SCHEME_NEVER;
 
-    std::unordered_map<std::string, llama_token> token_to_id;
+    // hexed, 2026-12-28: the map of llama.cpp takes 17 MB for 248,000 tokens. It is there while the vocabulary is loaded (the search
+    // for special tokens goes through it, and its order decides between several), then token_slots takes its place.
+    std::pmr::monotonic_buffer_resource token_pool; // so that its nodes lie together and really go back to the system
+    std::pmr::unordered_map<std::string, llama_token> token_to_id{&token_pool};
     std::vector<token_data>                      id_to_token;
+    std::vector<int32_t> token_slots; // ids by the hash of their text: a power of two, at least twice as many as tokens; -1: empty
+
+    size_t token_slot(const std::string & text) const { // of this text, or the empty one where it belongs
+        uint64_t h = std::hash<std::string>{}(text) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 32;
+        for (size_t k = h & (token_slots.size() - 1);; k = (k + 1) & (token_slots.size() - 1)) {
+            if (token_slots[k] < 0 || id_to_token[token_slots[k]].text == text) { return k; }
+        }
+    }
+    llama_token find_token(const std::string & text) const { // LLAMA_TOKEN_NULL: there is none
+        if (token_slots.empty()) {
+            const auto it = token_to_id.find(text);
+            return it == token_to_id.end() ? LLAMA_TOKEN_NULL : it->second;
+        }
+        return token_slots[token_slot(text)]; // -1 is LLAMA_TOKEN_NULL
+    }
+    llama_token get_token(const std::string & text) const { // as at() of the map
+        const llama_token id = find_token(text);
+        if (id == LLAMA_TOKEN_NULL) { throw std::out_of_range("the vocabulary has no such token"); }
+        return id;
+    }
+    void compact_tokens() { // the last step of loading
+        static_assert(LLAMA_TOKEN_NULL == -1, "empty slots are read as this");
+        if (token_to_id.empty() || token_to_id.size() != id_to_token.size()) { return; }
+        for (const auto & t : token_to_id) {
+            if (id_to_token[t.second].text != t.first) { return; } // hybriddna shortens texts: the map stays
+        }
+        size_t m = 16; while (m < 2 * id_to_token.size()) { m *= 2; }
+        token_slots.assign(m, -1);
+        for (size_t i = 0; i < id_to_token.size(); i++) { token_slots[token_slot(id_to_token[i].text)] = (int32_t) i; }
+        { std::pmr::unordered_map<std::string, llama_token> none{&token_pool}; token_to_id.swap(none); }
+        token_pool.release();
+    }
 
     std::vector<llama_token> cache_special_tokens;
     std::vector<std::string> cache_token_to_piece; // llama_token_to_piece(special = true);
-    using bpe_rank_key = std::pair<std::string_view, std::string_view>;
-    struct pair_hash {
-        size_t operator()(const bpe_rank_key & p) const {
-            return std::hash<std::string_view>{}(p.first) ^
-                   (std::hash<std::string_view>{}(p.second) << 1);
+    // hexed, 2026-12-28: llama.cpp keeps two strings and a node of a hash map a merge, 32 MB for 247,000 of them.
+    // Here all texts lie in one block, with a table of ranks. As there, the first of two equal merges counts.
+    struct bpe_rank_table {
+        struct item { uint32_t at, left, right; }; // where the text begins, bytes of both halves
+        std::string          text;
+        std::vector<item>    items; // by rank
+        std::vector<int32_t> slots; // a power of two, at least twice as many as items; -1: empty
+        size_t               used = 0;
+
+        std::string_view left (int i) const { return std::string_view(text).substr(items[i].at, items[i].left); }
+        std::string_view right(int i) const { return std::string_view(text).substr(items[i].at + items[i].left, items[i].right); }
+        size_t size() const { return used; }
+        void reserve(size_t n, size_t bytes) {
+            if (bytes > UINT32_MAX || n > INT32_MAX) { throw std::runtime_error("the merges of the vocabulary are too large"); }
+            size_t m = 16; while (m < 2 * n) { m *= 2; }
+            text.reserve(bytes); items.reserve(n); slots.assign(m, -1);
         }
+        size_t slot(std::string_view l, std::string_view r) const { // of this pair, or the empty one where it belongs
+            uint64_t h = std::hash<std::string_view>{}(l) * 0x9E3779B97F4A7C15ull ^ std::hash<std::string_view>{}(r);
+            h ^= h >> 32;
+            for (size_t k = h & (slots.size() - 1);; k = (k + 1) & (slots.size() - 1)) {
+                if (slots[k] < 0 || (left(slots[k]) == l && right(slots[k]) == r)) { return k; }
+            }
+        }
+        void add(std::string_view l, std::string_view r) { // the next rank; not more than reserved
+            const size_t k = slot(l, r);
+            items.push_back({ (uint32_t) text.size(), (uint32_t) l.size(), (uint32_t) r.size() });
+            text.append(l).append(r);
+            if (slots[k] < 0) { slots[k] = (int32_t) items.size() - 1; used++; }
+        }
+        int find(std::string_view l, std::string_view r) const { return slots.empty() ? -1 : slots[slot(l, r)]; }
     };
-    std::deque<std::string> bpe_rank_strs; // stable backing storage for bpe_ranks keys
-    std::unordered_map<bpe_rank_key, int, pair_hash> bpe_ranks;
+    bpe_rank_table bpe_ranks;
 
     // set of all tokens that cause "end of generation"
     std::set<llama_token> special_eog_ids;
@@ -2267,15 +2328,17 @@ bool llama_vocab::impl::load_bpe_ranks(const gguf_context * ctx, const LLM_KV & 
     }
 
     const int n_merges = gguf_get_arr_n(ctx, merges_keyidx);
-    bpe_ranks.reserve(n_merges);
+    size_t n_bytes = 0;
+    for (int i = 0; i < n_merges; i++) {
+        n_bytes += strlen(gguf_get_arr_str(ctx, merges_keyidx, i));
+    }
+    bpe_ranks.reserve(n_merges, n_bytes);
     for (int i = 0; i < n_merges; i++) {
         const char * word = gguf_get_arr_str(ctx, merges_keyidx, i);
 
         const char * sep = *word ? strchr(word + 1, ' ') : nullptr;
 
-        auto & left  = bpe_rank_strs.emplace_back(word, sep ? sep - word : 0);
-        auto & right = bpe_rank_strs.emplace_back(sep ? sep + 1 : "");
-        bpe_ranks.emplace(bpe_rank_key(left, right), i);
+        bpe_ranks.add(std::string_view(word, sep ? sep - word : 0), sep ? sep + 1 : "");
     }
     return true;
 }
@@ -4371,6 +4434,7 @@ llama_vocab::~llama_vocab() = default;
 
 void llama_vocab::load(llama_model_loader & ml, const LLM_KV & kv) {
     pimpl->load(ml, kv);
+    pimpl->compact_tokens();
 }
 
 std::string llama_vocab::get_tokenizer_model() const {
@@ -4440,24 +4504,24 @@ llama_token llama_vocab::byte_to_token(uint8_t ch) const {
         case LLAMA_VOCAB_TYPE_SPM:
         case LLAMA_VOCAB_TYPE_UGM: {
             const char buf[7] = { '<', '0', 'x', hex[ch >> 4], hex[ch & 15], '>', 0 };
-            auto token = pimpl->token_to_id.find(buf);
-            if (token != pimpl->token_to_id.end()) {
-                return (*token).second;
+            const llama_token token = pimpl->find_token(buf);
+            if (token != LLAMA_TOKEN_NULL) {
+                return token;
             }
             // Try to fall back to just the byte as a string
             const char buf2[2] = { (char)ch, 0 };
-            return pimpl->token_to_id.at(buf2);
+            return pimpl->get_token(buf2);
         }
         case LLAMA_VOCAB_TYPE_WPM:
         case LLAMA_VOCAB_TYPE_BPE: {
-            return pimpl->token_to_id.at(unicode_byte_to_utf8(ch));
+            return pimpl->get_token(unicode_byte_to_utf8(ch));
         }
         case LLAMA_VOCAB_TYPE_PLAMO2:
         case LLAMA_VOCAB_TYPE_PLAMO3: {
             // PLaMo uses byte tokens in format <0xXX>
             char hex_str[8];
             snprintf(hex_str, sizeof(hex_str), "<0x%02X>", ch);
-            return pimpl->token_to_id.at(hex_str);
+            return pimpl->get_token(hex_str);
         }
         case LLAMA_VOCAB_TYPE_TEST:
             // TEST tokens have no byte-level mapping
@@ -4469,11 +4533,7 @@ llama_token llama_vocab::byte_to_token(uint8_t ch) const {
 
 llama_token llama_vocab::text_to_token(const std::string & text) const {
     GGML_ASSERT(pimpl->type != LLAMA_VOCAB_TYPE_NONE);
-    auto it = pimpl->token_to_id.find(text);
-    if (it != pimpl->token_to_id.end()) {
-        return (*it).second;
-    }
-    return LLAMA_TOKEN_NULL;
+    return pimpl->find_token(text);
 }
 
 const llama_vocab::token_data & llama_vocab::get_token_data(llama_token id) const {
@@ -4627,23 +4687,17 @@ int llama_vocab::find_bpe_rank(std::string_view token_left, std::string_view tok
     GGML_ASSERT(token_left.find(' ')  == std::string_view::npos);
     GGML_ASSERT(token_right.find(' ') == std::string_view::npos);
 
-    auto it = pimpl->bpe_ranks.find(std::make_pair(token_left, token_right));
-    if (it == pimpl->bpe_ranks.end()) {
-        return -1;
-    }
-
-    return it->second;
+    return pimpl->bpe_ranks.find(token_left, token_right);
 }
 
 std::vector<std::string> llama_vocab::get_bpe_merges() const {
-    int max_rank = -1;
-    for (const auto & pair : pimpl->bpe_ranks) {
-        max_rank = std::max(max_rank, pair.second);
-    }
-    std::vector<std::string> result(max_rank + 1);
+    const auto & t = pimpl->bpe_ranks;
+    std::vector<std::string> result;
 
-    for (const auto & pair : pimpl->bpe_ranks) {
-        result[pair.second] = std::string(pair.first.first) + " " + std::string(pair.first.second);
+    for (int i = 0; i < (int) t.items.size(); i++) {
+        if (t.find(t.left(i), t.right(i)) != i) { continue; } // an earlier one is equal
+        result.resize(i + 1);
+        result[i] = std::string(t.left(i)) + " " + std::string(t.right(i));
     }
 
     return result;

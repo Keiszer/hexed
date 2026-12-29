@@ -12,7 +12,7 @@
 #define SC3_P3_NWORKERS 7u
 #define QURT_HVX_MODE_128B 0
 struct sc3_p3_job { uint32_t job_kind; }; struct sc3_ctx; struct sc3_p3_worker { struct sc3_ctx *c; uint32_t idx; dma_ring *ring; };
-struct sc3_ctx { struct sc3_ppm ppm; uint64_t pp_ticks[8][SC3_PPM_T_N]; struct sc3_header *hdr; uint32_t pp_awake; uint8_t *s_base, *w_base, *arena_base[4], *vtcm_base; uint64_t s_size; uint32_t vtcm_size, vtcm_rctx, nth, pool_created, last_act_mode; dma_ring *ring; struct sc3_p3_job p3_job;
+struct sc3_ctx { struct sc3_ppm ppm; uint64_t pp_ticks[8][SC3_PPM_T_N]; struct sc3_header *hdr; uint32_t pp_awake, pp_opt; uint8_t *s_base, *w_base, *arena_base[4], *vtcm_base; uint64_t s_size; uint32_t vtcm_size, vtcm_rctx, nth, pool_created, last_act_mode; dma_ring *ring; struct sc3_p3_job p3_job;
     atomic_uint pool_done, pool_gen, pool_active, pool_abort, pool_exited, pool_hvx_locked, guard_refusals, bad_packets, gemv_calls, gemv_bad; atomic_int pool_bad; sem_t pool_go[7]; struct sc3_p3_worker pool_workers[7]; };
 static struct sc3_ctx ctx;
 static atomic_int flushed; /* the data cache since the last block */

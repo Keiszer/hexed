@@ -16,7 +16,8 @@
 #include "sc3_pp_mat.h"
 #include "sc3_kv_rows.h"
 #endif
-#define SC3_PPA_HVX   7u
+#include "sc3_pp_vec.h"
+#define SC3_PPA_HVX   SC3_PP_VEC
 #define SC3_PPA_POS   2048u
 #define SC3_PPA_HEADS 16u
 #define SC3_PPA_LAG   3u
@@ -39,7 +40,7 @@
 #define SC3_PPA_VTCM  0x680A80u
 #endif
 #define SC3_PPA_NEAR_B 32768u /* a thread's own scratch in cached memory: a vector for every tile of a block */
-#define SC3_PPA_WORK(cap) ((uint64_t)(cap) * 34816ull) /* bytes of scratch; the indexer's lists lie right behind it (SC3_PPE_LIST_AT) */
+#define SC3_PPA_WORK(cap, lean) ((uint64_t)(cap) * ((lean) ? 26624ull : 34816ull)) /* bytes of scratch; the indexer's lists lie right behind it (SC3_PPE_LIST_AT) */
 enum { SC3_PPA_Q, SC3_PPA_K, SC3_PPA_V, SC3_PPA_NORM, SC3_PPA_TILES, SC3_PPA_ATT, SC3_PPA_OUT, SC3_PPA_N };
 /* Times of a layer with SC3_PP_PROF, ticks of 19.2 MHz: 0 the whole layer. For the ten steps below the seven vector threads summed: from 1 work, from 11 waiting inside the step
  * (for HMX or a matrix's weights), from 21 waiting for the other threads at its end; from 31 the work of HMX. 41 and 42 waiting for rows in KEYS and VALUES, part of their work;
@@ -53,7 +54,7 @@ struct sc3_ppa {
     const __fp16 *x; __fp16 *y;                     /* [M][2048] */
     uint64_t w[4]; uint32_t mode[4];                /* q with gate, k, v, output */
     const float *q_norm, *k_norm, *rope;            /* [256], [256]; [M][64]: 32 cosines and 32 sines from pos on */
-    float eps, scale; uint8_t *k_cache, *v_cache; uint32_t kinds; /* of both, sc3_kv_rows.h */ uint8_t *work; uint8_t *near; /* near: SC3_PPA_NEAR_B a thread, in cached memory, not in work */
+    float eps, scale; uint8_t *k_cache, *v_cache; uint32_t kinds; /* of both, sc3_kv_rows.h */ uint32_t lean, qs, qh; /* lean, by the caller: qn lies in qg; from one token, one head of qn to the next */ uint8_t *work; uint8_t *near; /* near: SC3_PPA_NEAR_B a thread, in cached memory, not in work */
     uint32_t only_kv; /* 1: the layer ends when keys and values are in the cache, for any position and without a list: Q, attention and OUT are left out, y is not written */
     uint32_t direct;  /* 1: see SC3_PP_DIRECT */
     uint32_t help;    /* 1: the thread of the matrix unit does norms, and parts of the softmax and gate, while it would only wait */

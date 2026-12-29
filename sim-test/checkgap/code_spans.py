@@ -1,4 +1,5 @@
-"""code_spans.py LIB.dis: does every function named behind a piece in sc3_pp_code.inc lie whole in the pieces of its step? Finished library, hexagon-llvm-objdump -d. Then two faults that must be seen: a piece ten lines too short, a piece in the wrong place."""
+"""code_spans.py LIB.dis [CMakeCache.txt]: does every function named behind a piece in sc3_pp_code.inc lie whole in the pieces of its step? Finished library, hexagon-llvm-objdump -d. Then two faults that must be seen: a piece ten lines too short, a piece in the wrong place.
+With the cache of the build only the lists that are in it: none without SC3_PP_SMALL, no one_ lists (single tokens) without SC3_QK_SWITCH, too."""
 import os,re,sys
 sys.argv=[sys.argv[0]]+sys.argv[1:]; H=os.path.dirname(os.path.abspath(__file__)); src=open(H+'/../../candidate/engine/sc2/sc3_session_dsp/sc3_pp_code.inc').read()
 at={}; k=None
@@ -27,6 +28,12 @@ def check(S,say):
             if say and not ok: print(name,f,'%x to %x'%tuple(at[f][0]),'is NOT COVERED')
         if say: print('%s: %d pieces, %.1f KB, %d functions'%(name,len(p),sum(n for _,_,n in p)/8,len(w)))
     return bad
-S=steps(); assert len(S)==4 and all(p and w for p,w in S.values()),S; b=check(S,True)
+have=lambda s:True
+if len(sys.argv)>2:
+    C=dict(re.findall(r'^(SC3_\w+):\w+=(.*)$',open(sys.argv[2]).read(),re.M)); assert 'SC3_PP_SMALL' in C and 'SC3_QK_SWITCH' in C,'not the cache of a library'; on=lambda o:C.get(o,'').upper() in ('1','ON','TRUE','YES')
+    if not on('SC3_PP_SMALL') or on('SC3_PP_SMALL_FIXED'): assert 'sc3_chain_run' in at,'not a disassembly of a library'; print('SPANS PASS: no lists in this build'); sys.exit(0)
+    have=lambda s:on('SC3_QK_SWITCH') or not s.startswith('one_')
+S=steps(); assert len(S) in (4,8) and all(p and w for p,w in S.values()),S
+every=steps; steps=lambda *c:{s:v for s,v in every(*c).items() if have(s)}; S=steps(); b=check(S,True)
 f1=check(steps(lambda s,i,p:(p[0],p[1],p[2]-60) if s=='ex' and i==1 else p),False); f2=check(steps(lambda s,i,p:('sc3_pph_reset',p[1]+90,p[2]) if s=='mix' else p),False)
 print('faults seen:',int(f1>b)+int(f2>b),'of 2'); print('SPANS','FAIL' if b or f1<=b or f2<=b else 'PASS'); sys.exit(bool(b or f1<=b or f2<=b))

@@ -7,4 +7,9 @@ ask() { local want=$1 dsp=$2; shift 2; got=$(HEXED_TEST_DSP=$dsp timeout 10 $P/h
 touch $P/libsc3session-v81.so $P/v79/libsc3session-v79.so; ask main 81:8:8; ask v79 79:6:8; ask main 79:6:8 --engine x.so; ask main 75:6:8
 touch $P/libsc3session-v79.so; ask v79 79:6:8; ask main 81:8:8 # left over from an older package
 rm $P/v79/hexed-engine; ask main 79:6:8 # a package with one program
+# every safe connection taken: the NPU must not be asked (an Odin went down, 2026-12-27). Made-up folders: eight protected connections, then one without; cdsprpcd 1, FSR 4 3, and programs with one each
+L=$(mktemp -d "$O/links.XXXXXX"); for i in 1 2 3 4 5 6 7 8 12; do d="$L/bus/32300000.remoteproc:glink-edge:fastrpc:compute-cb@$i"; mkdir -p "$d"; ln -s x "$d/driver"; [ $i = 12 ] || ln -s x "$d/iommu_group"; done
+mkdir -p "$L"/proc/{11,12}; echo cdsprpcd > "$L/proc/11/comm"; echo fsr4npud > "$L/proc/12/comm"; prog() { mkdir -p "$L/proc/$1/fd"; echo other > "$L/proc/$1/comm"; ln -s /dev/fastrpc-cdsp "$L/proc/$1/fd/7"; }; cp $P/hexed-engine $P/v79/
+full() { got=$(env -u HEXED_TEST_DSP HEXED_TEST_LINKS_ROOT="$L/bus" HEXED_TEST_LINKS_PROC="$L/proc" timeout 10 $P/hexed-engine --npu 2>&1); rc=$?; case "$rc $got" in $2) echo "ok   $1";; *) echo "FAIL $1: rc=$rc $got"; bad=1;; esac; }
+for i in 21 22 23; do prog $i; done; full "seven of eight taken: goes on" "0 main"; prog 24; full "all eight taken: refused" "1 hexed: every safe connection*"
 [ $bad = 0 ] && echo "DSP OTHER PASS" || { echo "DSP OTHER FAIL"; exit 1; }

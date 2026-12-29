@@ -25,7 +25,7 @@ int main(void) {
     static struct sc3_ctx C, *c = &C; H.gdn_n_layers = NL; H.gdn_tab_off = 0; C.hdr = &H; C.w_base = (uint8_t *)T; C.gdn_lazy = C.L; uint32_t hit = 0, singles = 0;
     for (uint32_t run = 0; run < 4000 && bad < 5; run++) { srand(run); uint32_t at = 100, asked = 0, M = 0; const uint32_t drafter = run & 1u, most = 2u + run / 2u % 7u; /* tokens a check: 2 to 8 */
         memset(&c->draft, 0, sizeof c->draft); c->draft_full = 0; for (uint32_t i = 0; i < NL; i++) { c->L[i] = (struct sc3_gdn_lazy){ 0, 1u + i }; state[i] = at; }
-        for (uint32_t step = 0; step < 300; step++) { struct sc3_req req; memset(&req, 0, sizeof req); const int away = 0, seq_ok = 1; const uint32_t was = c->draft.n; uint32_t kind = (uint32_t)rand() % 10u; /* what comes: 0-3 single, 4-7 check, 8 batch, 9 only context */
+        for (uint32_t step = 0; step < 300; step++) { struct sc3_req req; memset(&req, 0, sizeof req); const int away = 0, soon = 0, seq_ok = 1; const uint32_t was = c->draft.n; uint32_t kind = (uint32_t)rand() % 10u; /* what comes: 0-3 single, 4-7 check, 8 batch, 9 only context */
             if (M) { at += rand() % 3 ? M : 1u + (uint32_t)rand() % M; M = 0; } /* the target decides: all stay, or fewer */
             const uint32_t full = was && at == c->draft.pos + was && was == 8u;
 #ifdef SC3_DFLASH2

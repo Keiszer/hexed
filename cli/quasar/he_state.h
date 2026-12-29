@@ -21,7 +21,7 @@ _Static_assert(sizeof(struct hs_head) <= HS_PAGE, "one page");
 #define HS_UP(x) (((uint64_t)(x) + HS_PAGE - 1u) / HS_PAGE * HS_PAGE)
 
 static struct hs_shared { struct hs_head h; char path[PATH_MAX]; uint32_t cmd, single, slot, mark; _Atomic uint32_t done, bad, turn; } *hs; /* seen by all sessions */
-enum { HS_SAVE = 1, HS_LOAD, HS_MARK, HS_BACK, HS_EMPTY, HS_FRESH, HS_NO_ROOM = 6 }; /* cmd; HS_NO_ROOM: an error */
+enum { HS_SAVE = 1, HS_LOAD, HS_MARK, HS_BACK, HS_EMPTY, HS_FRESH, HS_NO_ROOM = 6, HS_LOOK }; /* cmd; HS_NO_ROOM: an error */
 #define HS_SLOTS 2
 #define HS_MARKS 3
 static uint32_t n_go;
@@ -105,6 +105,12 @@ static int hs_mine(int save) {
     if (save && !bad && fsync(fd)) bad = 1;
     (void)posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED); return close(fd) && save ? 1 : bad;
 }
+/* tests: the sum of every piece of the state at t tokens, and how many of its floats are not finite in the GDN states. Rows lie in groups of four, so only whole groups are looked at: what follows may differ */
+static void hs_tell(const char *f, uint32_t t) {
+    struct hs_seg s[12]; for (int l = PL >= 0 ? -1 : 0; l < NL; l++) { FILE *o = fopen(f, "a"); if (!o) return; const int n = hs_segs(l, l >= 0 && is_fa(l) ? t & ~3u : t, s); fprintf(o, "STATE %u layer %d %s", t, l < 0 ? -1 : first_blk + l, l < 0 ? "engram" : is_fa(l) ? "attention" : "gdn");
+        for (int i = 0; i < n; i++) { uint32_t bad = 0; if (l >= 0 && !is_fa(l)) for (uint64_t z = 0; z + 4u <= s[i].n; z += 4u) { uint32_t u; memcpy(&u, s[i].p + z, 4); bad += (u & 0x7F800000u) == 0x7F800000u; } fprintf(o, " %llu:%08x", (unsigned long long)s[i].n, (unsigned)hs_sum(s[i].p, s[i].n, 0)); if (bad) fprintf(o, "(%u-not-finite)", bad); }
+        fputc('\n', o); fclose(o); } /* a line at a time: every session writes into this file */
+}
 /* What cannot be cut back to fewer tokens (GDN states, engram history) and what says how many rows count (the indexer's head and last list): a copy
  * of it in memory, 66 MB for the whole model. HS_MARK takes one, HS_BACK returns to it, HS_EMPTY to the state of a new session, HS_FRESH checks that
  * this is what a new session holds. Rows after the place stay where they are and are written over; the indexer's rows are looked at up to its count. */
@@ -113,6 +119,7 @@ static int hs_step(uint32_t cmd) {
     const int first = PL >= 0 ? -1 : 0; for (int l = first; l < NL; l++) { const int n = hs_segs(l, 0, s); for (int i = 0; i < n; i++) all += s[i].n; }
     uint8_t **const k = &copy[hs->slot][hs->mark]; if (cmd == HS_MARK && !*k && !(*k = malloc(all))) bad = HS_NO_ROOM;
     const int e = hs_sync((uint32_t)g_me, &aux); if (e) bad = e; else if (!bad && cmd == HS_MARK && aux != SC3_SYNC_SETTLED) bad = 3;
+    if (cmd == HS_LOOK) { if (!bad) hs_tell(getenv("HX_STATE_SUMS"), t); return bad; } /* tests */
     if (cmd == HS_BACK && !*k) bad = 1;
     for (int l = first; l < NL && !bad; l++) {
         if (cmd == HS_MARK && l >= 0 && is_fa(l)) { const struct sc3_qsa_state *q = (const void *)(st_at(l) + idx_at[l][0]); if (q->valid != t) { printf("layer %d holds %u rows, not %u\n", first_blk + l, q->valid, t); bad = 4; break; } }
@@ -121,6 +128,7 @@ static int hs_step(uint32_t cmd) {
             else for (uint64_t z = 0; z < s[i].n; z++) if (s[i].p[z]) { printf("layer %d is not empty\n", first_blk + l); bad = 4; break; } }
     }
     if (cmd == HS_BACK || cmd == HS_EMPTY) { const int f = hs_sync((uint32_t)(NS + g_me), &aux); if (!bad) bad = f; } /* as after loading */
+    if (cmd == HS_BACK && !bad && getenv("HX_STATE_SUMS")) hs_tell(getenv("HX_STATE_SUMS"), t); /* tests */
     return bad;
 }
 /* in the other sessions */

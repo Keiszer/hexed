@@ -1,6 +1,6 @@
 #!/bin/bash
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/hexed-env.sh"; need HEXAGON_SDK_ROOT CDSPRPC_DIR LLAMA_BUILD
 # build-quasar.sh OUT ENGINE_BUILD [mock]: quasar_gen against an engine build made with SC3_QWEN4_PLE=1 and SC3_MULTI_PD_EXTVA=1. mock: the CPU stand-in, not the DSP library.
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/hexed-env.sh"; need HEXAGON_SDK_ROOT CDSPRPC_DIR LLAMA_BUILD
 set -euo pipefail; mkdir -p "$1"; O=$(realpath "$1"); B=$(realpath "$2"); cd "$(dirname "$0")/../.."; : "${SDK:=$HEXAGON_SDK_ROOT}" "${RPC:=$CDSPRPC_DIR}" "${G:=$LLAMA_BUILD}"
 [[ $(sha256sum < "$RPC/libcdsprpc.so") == 6523ac7d* ]] || { echo "build: libcdsprpc is not the pinned 1.0.10"; exit 2; }
 # two tokens a request and prompt batches: as the engine was built, unless TWO_TOK or PP_BATCH is given (1, or empty for without)
@@ -18,13 +18,13 @@ for f in json unicode; do cc j-$f.o cli/quasar/vendor-jinja/$f.cpp g++ -std=c++1
 for f in lexer parser runtime string value; do cc j-jinja-$f.o cli/quasar/vendor-jinja/jinja/$f.cpp g++ -std=c++17 -O2 -w "${J[@]}"; done
 for x in "${p[@]}"; do wait "$x"; done
 D=candidate/engine/sc2; . "$HEXED_ROOT/cli/quasar/common-switches.sh"
-F=(); for x in $COMMON SC3_MULTI_ARENA=1 SC3_MULTI_PD_EXTVA=1 SC3_SESSION_YIELD=1 $(printf 'SC3_QWEN4_%s=1 ' GDN GDN_TOKENLOOP GDN_OPT MOE MOE_TOKENLOOP MOE_POOL FA QSA QSA_HVX MIXED LEAN_CACHE HC CHAIN QUASAR PLE) SC3_ALL_FORMATS=1 ${PROF:+SC3_QK_PROF=1} ${QSA:+SC3_QWEN4_QSA_ATTN=1} ${TEST_DEFS:-} ${TWO_TOK:+SC3_TWO_TOK=1} ${PP_BATCH:+SC3_PP_BATCH=1} ${PP_PROF:+SC3_PP_PROF=1} $(has DFLASH2 && echo SC3_DFLASH2=1) $({ [[ ${S_LEAN:-} == 1 ]] || has S_LEAN; } && echo SC3_S_LEAN=1) $({ [[ ${DF2_OWN:-} == 1 ]] || has DF2_OWN; } && echo SC3_DF2_OWN=1); do F+=("-D$x"); done # TWO_TOK=1: allows QUASAR_PAIRS, needs an engine build with SC3_TWO_TOK=1
+F=(); for x in $COMMON SC3_MULTI_ARENA=1 SC3_MULTI_PD_EXTVA=1 SC3_SESSION_YIELD=1 $(printf 'SC3_QWEN4_%s=1 ' GDN GDN_TOKENLOOP GDN_OPT MOE MOE_TOKENLOOP MOE_POOL FA QSA QSA_HVX MIXED LEAN_CACHE HC CHAIN QUASAR PLE) SC3_ALL_FORMATS=1 ${PROF:+SC3_QK_PROF=1} ${QSA:+SC3_QWEN4_QSA_ATTN=1} ${TEST_DEFS:-} ${TWO_TOK:+SC3_TWO_TOK=1} ${PP_BATCH:+SC3_PP_BATCH=1} ${PP_PROF:+SC3_PP_PROF=1} $(has STEPS && echo SC3_STEPS=1) $(has DFLASH2 && echo SC3_DFLASH2=1) $({ [[ ${S_LEAN:-} == 1 ]] || has S_LEAN; } && echo SC3_S_LEAN=1) $({ [[ ${DF2_OWN:-} == 1 ]] || has DF2_OWN; } && echo SC3_DF2_OWN=1); do F+=("-D$x"); done # TWO_TOK=1: allows QUASAR_PAIRS, needs an engine build with SC3_TWO_TOK=1
 I=(-I"$B/dsp" -I$D -Icli/quasar -Icli/ssd-awake -I"$SDK/incs" -I"$SDK/incs/stddef" -I"$G/include"); X=()
 gcc -std=gnu11 -O2 -w -c $D/sc3_repack.c -o "$O/sc3_repack.o"; gcc -std=gnu11 -O2 -w -c $D/sc2_loader.c -o "$O/sc2_loader.o" # the engine build may predate the newer weight types
 OPT="-O3 -march=armv8.2-a -fno-math-errno" UNIT=sc3_quasar_load KEEP="sc3_ql_*" bash $D/build_fmt_host.sh "$O/quasar_load.o" "${F[@]}"
 gcc -std=gnu11 -O2 -Wall -Wextra -c $D/sc3_ple_host.c -o "$O/ple_host.o"
 gcc -std=gnu11 -O2 -Wall -Wextra -Wno-misleading-indentation -c cli/model_info.c -o "$O/model_info.o"
-if [[ ${3:-} == mock ]]; then W=(-w -DMOCK_QUASAR=1); L=("$MOCK_OBJ"); X=(-fopenmp); else W=(-Wall -Wextra -Werror -Wno-unused-parameter); L=("$B/sc3session_iface_stub.o" -L"$RPC" -l:libcdsprpc.so -Wl,-rpath,"${RUN_LIBS:-$RPC}"); cp "$B"/libsc3session-v*.so "$O/"; fi
+if [[ ${3:-} == mock ]]; then W=(-w -DMOCK_QUASAR=1); L=("$MOCK_OBJ"); X=(-fopenmp); else W=(-Wall -Wextra -Werror -Wno-misleading-indentation -Wno-unused-parameter); L=("$B/sc3session_iface_stub.o" -L"$RPC" -l:libcdsprpc.so -Wl,-rpath,"${RUN_LIBS:-$RPC}"); cp "$B"/libsc3session-v*.so "$O/"; fi
 gcc -std=gnu11 -O2 "${W[@]}" "${F[@]}" "${I[@]}" -c cli/quasar/quasar_gen.c -o "$O/quasar_gen.o"
 P=("$O"/{quasar_load,ple_host,he_vocab,he_chat,llama-vocab,unicode,unicode-data,j-json,j-unicode,j-jinja-lexer,j-jinja-parser,j-jinja-runtime,j-jinja-string,j-jinja-value}.o "$O"/{sc3_repack,sc2_loader,model_info}.o "${L[@]}" -L"$G/lib" -Wl,-rpath,"${RUN_LIBS:-$G/lib}" -lggml-cpu -lggml-base -ldl -lpthread -lm)
 # HEXED=1: also hexed-engine, the same program as a process of hexed (he_serve.h). RUN_LIBS: where the programs look for their libraries later, for example $ORIGIN/lib

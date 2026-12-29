@@ -75,11 +75,22 @@ uint32_t sc3_qk_run_slots(uint32_t mode, uint32_t K, uint32_t bytes) {
     if (step == 0u || mode == 702u || (mode == 701u && K > 2048u)) return 0u;
     return bytes / step > 8u ? 8u : bytes / step;
 }
+#ifdef SC3_TWINS
+static uint8_t cut_[SC3_QK_NT + 1u] = { 0, 1, 2, 3, 4, 5, 6, 7, 8 }; /* where each share begins, in parts of cut_[8] */
+void sc3_qk_by_work(const uint8_t *thread) {
+    for (uint32_t s = 0; s < SC3_QK_NT; s++) { uint32_t w = 1u; if (thread) { w = 2u; for (uint32_t o = 0; o < SC3_QK_NT; o++) if (o != s && thread[o] == thread[s]) w = 1u; } cut_[s + 1u] = (uint8_t)(cut_[s] + w); } }
+#endif
 void sc3_qk_run_init(struct sc3_qk_run *q, const struct sc3_qk_job *j, uint32_t tid, uint8_t *a, uint32_t a_bytes, uint8_t *b, uint32_t b_bytes, const uint8_t *act) {
-    const struct plan p = plan_of(j, tid); const uint32_t na = sc3_qk_run_slots(j->mode, j->K, a_bytes), nb = b ? sc3_qk_run_slots(j->mode, j->K, b_bytes) : 0u;
+    struct plan p = plan_of(j, tid); const uint32_t na = sc3_qk_run_slots(j->mode, j->K, a_bytes), nb = b ? sc3_qk_run_slots(j->mode, j->K, b_bytes) : 0u;
+#ifdef SC3_TWINS
+    if (j->cut) { const uint32_t S = (j->R + 31u) / 32u; p.first = S * cut_[tid] / cut_[SC3_QK_NT]; p.n = S * cut_[tid + 1u] / cut_[SC3_QK_NT] - p.first; p.src = j->w + (uint64_t)p.first * p.bytes; }
+#endif
     *q = (struct sc3_qk_run){ .src = p.src, .a = a, .b = b, .act = act, .out = j->out + p.first * 32u, .mode = j->mode, .K = j->K, .bytes = p.bytes, .step = run_step(p.bytes),
                               .na = na, .nb = na + nb > 8u ? 8u - na : nb, .n = p.n, .cap = p.n };
 }
+#ifdef SC3_TWINS
+void sc3_qk_run_part(struct sc3_qk_run *q, const struct sc3_qk_job *j, uint32_t first, uint32_t n) { q->src = j->w + (uint64_t)first * q->bytes; q->out = j->out + first * 32u; q->n = q->cap = n; }
+#endif
 int sc3_qk_run_push(struct sc3_qk_run *q, struct sc3_qk_fifo *f) {
     const uint32_t d = q->na + q->nb;
     for (; q->pushed < q->n && q->pushed < q->cap && q->pushed < q->done + d; q->pushed++) {

@@ -11,7 +11,11 @@ static inline uint32_t le(uint32_t a, uint32_t b) { return a < b ? a : b; }
 #include "sc3_pp_hvx.h"
 #include "sc3_pp_hmx.h"
 #define SYNC() asm volatile("syncht" ::: "memory")
+#if __HEXAGON_ARCH__ < 81 && defined SC3_PP_SMALL /* 64 bytes: with 32 one of the five long loops ends on a line there (sim-test/loop-starts.py, 2026-12-27) */
+#define STEP_PAD() __asm__ __volatile__(".rept 16\n{ nop }\n.endr")
+#else
 #define STEP_PAD() __asm__ __volatile__(".rept 8\n{ nop }\n.endr") /* see step */
+#endif
 #define RELEASE(p) asm volatile("release(%0):at" :: "r"(p) : "memory") /* the compiler makes a plain store of memory_order_release */
 #include "sc3_pp_gate.h"
 #ifdef SC3_PP_INT
@@ -69,6 +73,16 @@ INL void add_stream(float *res, const __fp16 *y, float inj) {
 static int add_pair(const struct sc3_pph *o, uint32_t t, uint32_t n) {
     for (uint32_t k = t; k < t + 2u && k < n; k++) { float *r = o->res + (size_t)k * 8192u; const __fp16 *y = o->y + (size_t)k * 2048u; l2f(r, 128u, 128u, 256u); l2f(y, 128u, 128u, 32u); for (uint32_t s = 0; s < 4u; s++) add_stream(r + s * 2048u, y, o->inj[k * 32u + s]); }
     return 1;
+}
+/* the same for pair q by DMA: a slot has the residuals, y lies where a mix has weights */
+INL __fp16 *add_y(const struct sc3_pph *o, uint32_t tid, uint32_t s) { return (__fp16 *)(o->vtcm + SC3_PPH_ADD_Y(tid * SC3_PPH_SLOTS + s)); }
+static int load_add(const struct sc3_pph *o, dma_ring *r, uint32_t q, uint32_t tid, uint32_t s) {
+    const uint32_t a = 2u * q, m = le(2u, o->M - a); l2f(o->inj + (size_t)a * 32u, 128u, 128u, m);
+    if (!gg_push2d(r, (dma_addr_t)(uintptr_t)add_y(o, tid, s), (dma_addr_t)(uintptr_t)(o->y + (size_t)a * 2048u), 4096u, 4096u, 4096u, m)) return -41;
+    const int rc = move_pair(o, r, 0u, o->M, q, slot(o, tid, s), 0); return rc < 0 ? rc : 1 + rc;
+}
+static __attribute__((noinline)) SC3_LOOP_PLACE void add_slot(const struct sc3_pph *o, uint32_t q, uint32_t tid, uint32_t s) {
+    for (uint32_t k = 0; k < 2u && 2u * q + k < o->M; k++) for (uint32_t i = 0; i < 4u; i++) add_stream(slot(o, tid, s) + (size_t)k * 8192u + i * 2048u, add_y(o, tid, s) + k * 2048u, o->inj[(size_t)(2u * q + k) * 32u + i]);
 }
 /* Both tokens of a pair go side by side: line j of a stream has their channels 32 j to 32 j + 31, the first token's in the even halves, as the activations need them. */
 INL HVX_Vector two_halves(float a, float b) { const __fp16 h[2] = { (__fp16)a, (__fp16)b }; int32_t w; memcpy(&w, h, 4); return Q6_V_vsplat_R(w); }
@@ -157,7 +171,8 @@ static inline uint32_t take(struct sc3_pph *o) { return atomic_fetch_add_explici
 #define SKIP(o) 0
 #endif
 int sc3_pph_reset(struct sc3_pph *o) {
-    if (!o->M || o->M > 8192u || (!o->x && !o->y) || (((uintptr_t)o->res | (uintptr_t)o->inj | (uintptr_t)o->y | (uintptr_t)o->x | (uintptr_t)o->vtcm) & 127u)) return -77;
+    if (!o->M || o->M > 16384u || (!o->x && !o->y) || (((uintptr_t)o->res | (uintptr_t)o->inj | (uintptr_t)o->y | (uintptr_t)o->x | (uintptr_t)o->vtcm) & 127u)) return -77;
+    if (o->x || o->vtcm_size < SC3_PPH_VTCM) o->far = 0u;
     if (o->x && (o->vtcm_size < SC3_PPH_VTCM || (((uintptr_t)o->down | (uintptr_t)o->up | (uintptr_t)o->gamma) & 127u) || !layout_ok(o))) return -77;
 #ifdef SC3_PP_INT
     o->ints = o->x && ints_ok(o) && INT_ON(2u); atomic_store(&o->low, 0u); atomic_store(&o->gates, 0u); atomic_store(&o->nmid, 0u); atomic_store(&o->nemit, 0u);
@@ -180,6 +195,19 @@ uint32_t sc3_pph_kind(const struct sc3_pph *o, uint32_t tid) { const uint32_t p 
 /* The two phases that walk over the residuals. A thread takes pairs in order and works on them in that order, the next one already on its way.
  * No thread can block the others for good: the first unfinished pair is always some thread's current one, and all it waits for comes before it. */
 static int pop_to(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t k) { int rc; while (o->th[tid].popped < k) { if ((rc = pop_one(r, tid))) return rc; o->th[tid].popped++; } return 0; }
+/* ADD by DMA. One pair is worked on while the next one loads and the last one is stored; nobody waits for another thread */
+static int add_far(struct sc3_pph *o, dma_ring *r, uint32_t tid) {
+    __typeof__(&o->th[0]) h = &o->th[tid]; int rc;
+    while (h->held < 2u && !h->end) {
+        const uint32_t q = take(o), s = (h->cur + h->held) % SC3_PPH_SLOTS; if (2u * q >= o->M) { h->end = 1u; break; }
+        if ((rc = pop_to(o, r, tid, h->out[s])) || (rc = load_add(o, r, q, tid, s)) < 0) return rc; /* what the slot held is stored first */
+        h->pushed += (uint32_t)rc; h->in[s] = h->pushed; h->q[s] = q; h->held++;
+    }
+    if (!h->held) return (rc = pop_to(o, r, tid, h->pushed)) ? rc : 2; /* others read the residuals next */
+    const uint32_t s = h->cur; if ((rc = pop_to(o, r, tid, h->in[s]))) return rc;
+    add_slot(o, h->q[s], tid, s); if ((rc = store_pair(o, r, 0u, o->M, h->q[s], tid, s)) < 0) return rc;
+    h->pushed += (uint32_t)rc; h->out[s] = h->pushed; h->cur = (s + 1u) % SC3_PPH_SLOTS; h->held--; return 1;
+}
 static inline int in_use(uint32_t p, uint32_t done) { return p >= 2u && done < p - 1u; } /* the buffer of pass p still holds one that is not multiplied */
 static int pair_step(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t base, uint32_t n, uint32_t np, int down) {
     uint32_t *held = &o->th[tid].held, *cur = &o->th[tid].cur, *in = o->th[tid].in, *out = o->th[tid].out, *pushed = &o->th[tid].pushed; int rc;
@@ -244,7 +272,7 @@ static int one_step(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t np) {
 /* one step of the thread's phase: 2 when it has nothing left there */
 __attribute__((aligned(4096))) /* a fixed place: its long loops stay inside a page, none ends on a 128-byte line (sim-test/loops.py) */
 static int step(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t phase) { STEP_PAD(); /* 32 bytes on, so that no loop ends on a line */
-    if (!o->x) { if (tid == SC3_PPH_HVX) return 2; const uint32_t q = take(o); if (2u * q >= o->M) return 2; return add_pair(o, 2u * q, o->M); }
+    if (!o->x) { if (tid == SC3_PPH_HVX) return 2; if (o->far) return add_far(o, r, tid); const uint32_t q = take(o); if (2u * q >= o->M) return 2; return add_pair(o, 2u * q, o->M); }
 #ifdef SC3_PP_INT
 #ifdef SC3_PP_SMALL
     if (o->few) return tid == SC3_PPH_HVX ? few_unit(o) : few_step(o, r, tid);

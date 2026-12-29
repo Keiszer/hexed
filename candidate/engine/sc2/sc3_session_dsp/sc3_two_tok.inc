@@ -116,8 +116,8 @@ STRIPS2(701, strip2_701(s, act, nb, out, i))
 #include "sc3_iq3_loops2.inc"
 #if __HVX_ARCH__ >= 79
 #include "sc3_iq2_loops2.inc"
-#define IQ2_TWO(m) ((m) >= 765u && (m) <= 768u)
-#define IQ2_CASES(...) case 765u: strips2_765(__VA_ARGS__); break; case 766u: strips2_766(__VA_ARGS__); break; case 767u: strips2_767(__VA_ARGS__); break; case 768u: strips2_768(__VA_ARGS__); break;
+#define IQ2_TWO(m) ((m) >= 765u && (m) <= 769u)
+#define IQ2_CASES(...) case 765u: strips2_765(__VA_ARGS__); break; case 766u: strips2_766(__VA_ARGS__); break; case 767u: strips2_767(__VA_ARGS__); break; case 768u: strips2_768(__VA_ARGS__); break; case 769u: strips2_769(__VA_ARGS__); break;
 #else
 #define IQ2_TWO(m) 0
 #define IQ2_CASES(...)

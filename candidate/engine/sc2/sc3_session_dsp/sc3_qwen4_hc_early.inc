@@ -173,7 +173,9 @@ INL int up8_fast(const struct sc3_hc_job *j, dma_ring *r, uint8_t *vtcm, uint32_
                 a[i] = ADD(a[i], MUL(MUL(Q6_Vsf_equals_Vw(sum[i]), dv), qs));
             }
         }
-        for (uint32_t i = 0; i < UPB; i++) { if (raw) raw[s + i] = a[i]; out[s + i] = MUL(MUL(u[s + i], elem_sigmoid_hvx(a[i])), sc); }
+        for (uint32_t i = 0; i < UPB; i += 4u) { HVX_Vector g[4]; elem_sigmoid4_hvx(a + i, g);
+            #pragma unroll
+            for (uint32_t k = 0; k < 4u; k++) { if (raw) raw[s + i + k] = a[i + k]; out[s + i + k] = MUL(MUL(u[s + i + k], g[k]), sc); } }
     }
     return 0;
 }

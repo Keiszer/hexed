@@ -20,7 +20,7 @@ enum { HX_END = 1, HX_LENGTH, HX_CANCELLED, HX_ERROR }; /* why an answer ended: 
 
 struct hx_head { uint32_t type, bytes; uint64_t request; };
 struct hx_loading { uint32_t done, total; };                             /* any unit */
-struct hx_ready { uint32_t version, vocab, context, slots, batch, pad; };
+struct hx_ready { uint32_t version, vocab, context, slots, batch, aside; }; /* aside: 1 + the tokens of the longest conversation for which there is memory now to put it aside for another one; 0: not known */
 struct hx_reading { uint32_t reused, done, total, pad; };                /* tokens of the prompt, done includes the reused ones */
 struct hx_busy { uint32_t busy_us, span_us; };                            /* how long the NPU worked within the last span; now and then during a request */
 struct hx_done { uint32_t why, prompt, reused, made; double read_ms, answer_ms; }; /* with HX_ERROR a text for the log follows */

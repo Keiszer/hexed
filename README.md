@@ -39,7 +39,7 @@ After the first `~/hexed/hexed here`, which only puts `hexed` on your PATH:
 hexed download --hf QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF --target IQ3_S
 MODEL=~/.local/share/hexed/models/QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF/Swift-Qwen4-35B-A3B-QUASAR-IQ3_S-00001-of-00002.gguf
 
-# 2. a chat and coding agent in the folder of a project; Ctrl+D ends it and the server
+# 2. a chat and coding agent in the folder of a project; Ctrl+D asks what next, including closing the server
 cd ~/projects/my-project
 hexed here -m "$MODEL"
 
@@ -47,12 +47,12 @@ hexed here -m "$MODEL"
 hexed everywhere -m "$MODEL" --port 9000
 ```
 
-`hexed here` needs Pi-Bolt, and it is best with `bubblewrap` and `tmux`. Put the model into the config file, and `hexed here` is
+`hexed here` needs Pi or Pi-Bolt, and it is best with `bubblewrap` and `tmux`. Put the model into the config file, and `hexed here` is
 enough. The whole way, with every check: **[docs/setup.md](docs/setup.md)**.
 
 | Command | What it does |
 |---|---|
-| `hexed here` | Starts a server on this machine only and opens a chat and coding agent (Pi-Bolt) in the terminal. Closing it stops the server. Needs Pi-Bolt installed. |
+| `hexed here` | Starts a server on this machine only and opens a chat and coding agent (Pi or Pi-Bolt) in the terminal. Ctrl+D in it offers a new or earlier session, or closes the server. |
 | `hexed everywhere` | Starts the server for other machines on the network, with an API key. |
 | `hexed simmer` or `tune` | Tries settings on this machine for a given model, context size and cache format, and writes the best ones as a config file. |
 | `hexed scry` or `describe` | Says what a GGUF holds, how much memory it needs and whether the engine can run it. |

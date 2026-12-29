@@ -1,6 +1,8 @@
 #!/bin/bash
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/hexed-env.sh"; need HEXAGON_SDK_ROOT GGML_SRC HEXED_LLAMA_ROOT
 # ppmoe/run.sh: the batched MoE block on a layer of a local Quasar file against the exact result, in the simulator, which cannot multiply on the matrix unit: that step is software. No DSP.
+# LEAN=1: results where the inputs were (SC3_MA_FLAG_PP_LEAN); the sum of the results must be the same as without
+# DEEP=1 (with INT=1): 7 slots a thread for results on their way out (SC3_PP_DEEP)
 # INT=1: with integer products (sc3_pp_moe_int.inc). ROWSI=32: passes of 32 tokens (whole tiles only), so that with 40 tokens the shared expert needs two.
 # REF_DSP=79: the weights as the loader packs them for that NPU with --compact.
 # CASES = "BLOCK:SEED:MIX:TOKENS:ORDER[:FAULT] ..." FAULT: list | slot | where | hidden | gate | turn | oslot | sums | early | share must FAIL (slot and hidden show only at ORDER 4), inf must be refused; tail (old values in rows without a token) changes nothing here, shares.sh catches it.
@@ -11,7 +13,7 @@ import sys
 f=sys.argv[1]; h=open(f).read(); i=h.index('static inline bool gg_push2d('); j=h.index('\n}\n',i)+3
 open(f,'w').write(h[:i]+'bool sim_push2(dma_ring *r, dma_addr_t d, dma_addr_t s, size_t row, size_t ss, size_t ds, size_t n);\n#define gg_push2d sim_push2\nint sim_landed(dma_ring *r, uint32_t k);\n#define SC3_PPM_NEXT(r) ((r)->push_idx)\n#define SC3_PPM_LANDED sim_landed\n'+h[j:])
 P
-export I="-I$S -DSC3_QWEN4_QUASAR=1 -DSC3_ALL_FORMATS=1 -DSC3_QWEN4_MOE_POOL=1 -DSC3_QWEN4_MOE_OPT=1 -DSC3_PPM_SOFT_HMX=1 ${INT:+-DSC3_PP_INT=1} ${ROWSI:+-DSC3_PPM_ROWSI=${ROWSI}u} -I$W/sc2 -I$P -I$W/dsp -I$Q -I$Q/.. -I$SDK/incs -I$SDK/incs/stddef" F="-mcpu=v81 -mv81 -mhvx=v81 -mhmx -fvectorize -fno-zero-initialized-in-bss -G0 -fdata-sections -fpic -mllvm -enable-xqf-gen=true -O2 -fPIC -w"
+export I="${FIVE:+-DSC3_PP_FIVE=1} -I$S -DSC3_QWEN4_QUASAR=1 -DSC3_ALL_FORMATS=1 -DSC3_QWEN4_MOE_POOL=1 -DSC3_QWEN4_MOE_OPT=1 -DSC3_PPM_SOFT_HMX=1 ${INT:+-DSC3_PP_INT=1} ${DEEP:+-DDEEP=1} ${LEAN:+-DLEAN=1} ${ROWSI:+-DSC3_PPM_ROWSI=${ROWSI}u} -I$W/sc2 -I$P -I$W/dsp -I$Q -I$Q/.. -I$SDK/incs -I$SDK/incs/stddef" F="-mcpu=v81 -mv81 -mhvx=v81 -mhmx -fvectorize -fno-zero-initialized-in-bss -G0 -fdata-sections -fpic -mllvm -enable-xqf-gen=true -O2 -fPIC -w"
 sed "s/^int main(/static int ref_main(/" $H/../moeq/moeq_ref.c > ref_body.c; gcc -O2 -w -fopenmp -I $S -I $G/include -I $G/src -I $W/sc2 -o ref $H/ref.c $W/sc2/{sc3_repack,sc2_loader}.c $L/m2/ggml_stubs.c $G/src/ggml-quants.c -lm -lpthread &
 ${X86-/usr/bin/FEX} $B/hexagon-clang $F $I -c gemv_kernels.c -o gk.o & ${X86-/usr/bin/FEX} $B/hexagon-clang $F -fno-lto $I -c $P/sc3_quasar_kern.c -o qk.o & ${X86-/usr/bin/FEX} $B/hexagon-clang $F $I -c $W/dsp/elem_hvx.c -o el.o & ${X86-/usr/bin/FEX} $B/hexagon-clang $F $I -c $P/sc3_moe_route.c -o rt.o & ${X86-/usr/bin/FEX} $B/hexagon-clang $F $I -c $P/sc3_qwen4_moe_pool.c -o pl.o & ${X86-/usr/bin/FEX} $B/hexagon-clang $F -fno-lto $I -c $P/sc3_qwen4_moe_opt.c -o op.o & wait
 for x in ref gk.o qk.o el.o rt.o pl.o op.o; do [ -s $x ] || { echo "build failed: $x"; exit 8; }; done

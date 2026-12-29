@@ -64,7 +64,11 @@ struct sc3_arena {
 #define SC3_N_LAYER       28u
 #define SC3_N_DESC        197u /* 28*7 + 1 head */
 #ifdef SC3_QWEN4_QUASAR
+#ifdef SC3_STEPS
+#define SC3_DESC_SLOTS    513u /* 40 layers with experts use about 260 */
+#else
 #define SC3_DESC_SLOTS    257u /* 20 Qwen4 layers use 215 */
+#endif
 #define SC3_MOE_MAX_LAYERS 20u
 #else
 #define SC3_DESC_SLOTS    SC3_N_DESC
@@ -690,10 +694,37 @@ _Static_assert(sizeof(struct sc3_header) <= 131072u, "header must fit W reserve"
 #define SC3_PP_HAS_SCORES(req)     ((req)->mode >> 17 & 1u)
 /* tests: parts of sc3_pp_small.h from 256 on that are off for this batch */
 #define SC3_PP_FEW_MORE(off)       (((off) >> 8 & 0xFFu) << 18)
-#define SC3_PP_K_FEW 0x7F0000u /* and SC3_FEW_NEAR, SC3_FEW_UNIT_ONCE, SC3_FEW_QUICK, SC3_FEW_STEPS, SC3_FEW_CODE, SC3_FEW_AHEAD, SC3_FEW_GDN_CODE for a draft (sc3_pp_small.h); the other bits from 16 on are refused */
-#define SC3_PP_K_FEW_ON 0x3F0000u /* those that the programs ask for by themselves */
+/* parts of sc3_pp_small.h from 0x1000000 on that this batch asks for; an engine that does not know them refuses the batch */
+#define SC3_PP_ASK(bits)           (((bits) >> 24 & 0x3Fu) << 26)
+/* R of SC3_OP_QWEN4_CHAIN for single tokens, beside the bits of SC3_QK_P_ALL: code asked for ahead (sc3_one.inc), off unless asked for. What was asked for comes back in rsp.reserved[3]: SC3_ONE_DID | pieces by
+ * the main thread | by the threads << 8 | kernels << 16; 0 from an engine without it. A pair with this bit is refused. */
+#define SC3_ONE_CODE 32768u
+#define SC3_ONE_EVEN 65536u /* the experts' slots begin at 16 KB each (sc3_moeo_even), off unless asked for */
+/* Early requests to the next session, for sessions that share their work area and take turns with the fast memory (SC3_MA_FLAG_YIELD); from the 8 Elite session's e3eb6caa. Bits of K of SC3_OP_QWEN4_CHAIN for one
+ * token and of SC3_OP_QWEN4_CHAIN_BATCH for a draft. PASS: a session that is done leaves its tag + 1 at SC3_EARLY_OFF before it gives the fast memory away. WAITS: the request may come while the session before is
+ * still at work: it waits for the fast memory inside the NPU and goes on only if its own tag lies there; else SC3_ST_NOT_READY, nothing changed, ask again when the other one has answered.
+ * Tag: for one token the bits SC3_EARLY_TAG of K, token count << 4 | session. A draft's K has only six bits left (count << 2 | session); its position is the rest. rsp.reserved[4] = SC3_EARLY_DID says that the
+ * engine knows all this: never send either bit with a draft, or WAITS at all, to one that has not said so */
+#define SC3_EARLY_WAITS 0x80000000u
+#define SC3_EARLY_PASS  0x40000000u
+#define SC3_EARLY_TAG   0x3FFFFFFFu
+#define SC3_EARLY_SMALL 0x3F000000u
+#define SC3_EARLY_DID   0x4541524Cu
+#define SC3_EARLY_OFF(h) (SC3_HC_INJ_OFF(h) + 64ull) /* u32; the rest of a line of which 16 bytes are used */
+#define SC3_EARLY_OF(batch, K, pos) ((batch) ? 0x80000000u | ((pos) & 0x1FFFFFFu) << 6 | ((K) >> 24 & 63u) : (K) & SC3_EARLY_TAG)
+/* resid_scale_bits of SC3_OP_QWEN4_CHAIN for one token, engines with SC3_TWINS or SC3_CHAIN_PAIR: not 0: the engram rows (SC3_PLE_IN_OFF) are still on their way from the storage. The step before layer 1 waits until the host has left this
+ * number at SC3_ROWS_OFF, a line that only the host writes, behind the rows; with SC3_ROWS_BAD they could not be read. rsp.reserved[5] = SC3_ROWS_DID says that the engine knows this: never send it to one that has not */
+#define SC3_ROWS_BAD 0x80000000u
+#define SC3_ROWS_DID 0x53574F52u
+#define SC3_ROWS_OFF(h) (SC3_PLE_IN2_OFF(h) + 8192ull) /* u32; free up to SC3_GDN_TL_ACT_OFF */
+#define SC3_ONE_DID  0x1000000u
+#define SC3_PP_K_FEW 0xFF0000u /* and SC3_FEW_UNIT_ONCE, SC3_FEW_QUICK, SC3_FEW_STEPS, SC3_FEW_CODE, SC3_FEW_AHEAD, SC3_FEW_GDN_CODE, SC3_FEW_TIGHT, SC3_FEW_TOPS for a draft (sc3_pp_small.h); the other bits from 16 on are refused */
+#define SC3_PP_K_FEW_ON 0xBF0000u /* those that the programs ask for by themselves */
 #define SC3_OP_QWEN4_DRAFT         21u /* SC3_DFLASH2: token = M + 256 n: the n tokens before pos become the drafter's context (their inner values are at SC3_DF2_TAP_OFF), then it proposes M - 1 tokens
     * behind the known one at pos; M = 0: only context; n + M <= 16. flags = the weight area that holds the file of cli/quasar/df2_pack.c from its beginning. On GEMV_BAD: aux = code */
+#define SC3_OP_QWEN4_TWO_STAGE     22u /* SC3_TWO_STAGE: the output layer in two stages from now on. token = candidates, 32 to 256 in steps of 32, 0: off; flags = the weight area that holds the file of sim-test/head2/make.py from
+    * its beginning, whose first 128 bytes are at SC3_HEAD_LOGITS_OFF, too; pos = bits of a float: how many error sizes the 20th best score has to be above what was left out (sc3_twostage.h). A CHAIN with
+    * output layer or a CHAIN_BATCH with SC3_PP_SCORES then answers with rsp.reserved0 = rows, and at rsp.logits_off a struct sc3_ts_out each; reserved0 = 0: scores of all tokens, as ever */
 #define SC3_OP_POWER               20u /* token = a level of sc3_power.h: the session asks the DSP for that one from now on, e.g. once the model is loaded. aux: a bit per request the DSP refused */
 #define SC3_OP_QWEN4_STATE_SYNC    12u /* lean-cache builds: full D-cache flush before the host touches state arenas. aux SC3_SYNC_SETTLED: postponed updates of the GDN states are written out, too */
 #define SC3_SYNC_SETTLED           0x534E5953u
@@ -733,15 +764,31 @@ _Static_assert(sizeof(struct sc3_header) <= 131072u, "header must fit W reserve"
 #define SC3_MOE_TL_BYTES         4476928u
 /* SC3_PP_BATCH: an area for batches of up to cap prompt tokens after the end of the session: input fp16[cap][2048], output the same, chosen experts u32[cap][8],
  * their weights f32[cap][8], times u64[256] (ticks of the block, passes or 0, then [thread][12]: SC3_PPM_T_* of the MoE block; of a GDN layer the work in its 6 phases, then the waiting in them), work space. The host adds SC3_PP_BYTES(cap) to the session's size. */
-#define SC3_PP_MAX_M              8192u /* the steps' own limits, too: SC3_PPM_MAX_M, SC3_PPX_MAX_M and in the resets of sc3_pp_{hc,fa,gdn,gdn_layer}.c */
+#define SC3_PP_MAX_M              16384u /* the steps' own limits, too: SC3_PPM_MAX_M, SC3_PPX_MAX_M and in the resets of sc3_pp_{hc,fa,gdn,gdn_layer}.c */
 #define SC3_PP_AL(n)              (((uint64_t)(n) + 4095ull) & ~4095ull)
 #define SC3_PP_X_OFF(h)           SC3_PP_AL((uint64_t)(h)->raw_resid_off + 8192ull)
-#define SC3_PP_Y_OFF(h, cap)      (SC3_PP_X_OFF(h) + (uint64_t)(cap) * 4096ull)
-#define SC3_PP_IDS_OFF(h, cap)    (SC3_PP_Y_OFF(h, cap) + (uint64_t)(cap) * 4096ull)
+/* Two ways to a smaller area, flags of the session that the host sets and both sides go by; the results are the same bytes.
+ * SC3_MA_FLAG_PP_LEAN: what is never needed at the same time shares its place, 8,192 bytes a token less. A step has read all its inputs before it stores the first result, so Y is X (up to SC3_PP_LEAN_APART tokens,
+ * drafts, keep a place of their own behind X, for steps that work otherwise); the shared expert's results, the last ones, go where the inputs were; a GDN layer's outputs replace the gates they are made with;
+ * normalized queries replace the queries. That leaves 32,768 bytes a token of work space, which the experts need.
+ * SC3_MA_FLAG_PP_BF16: the engram rows lie there as BF16, as in the table: 4,096 bytes a token less. */
+#define SC3_MA_FLAG_PP_LEAN 65536u  /* bit16 */
+#define SC3_MA_FLAG_PP_BF16 131072u /* bit17 */
+/* Bits 19 and 20, with SC3_MA_FLAG_PP_LEAN: more work space for the choice of rows by levels (SC3_PP_LEVELS), whose notes about a token grow with the text. The space of a lean area does for 8 portions of
+ * 24,576 tokens; e = 1, 2, 3 brings 2, 5 and 8 KB a token of a batch more, for 9, 10 and 11 of them, 262,144 tokens. The host sets it by the context length. Without it such texts still work: smaller
+ * batches, which leave more room for a token, go by levels all the same, the others by the way before it */
+#define SC3_MA_FLAG_PP_LV    1572864u
+#define SC3_PP_LV_OF(ctx)         ((ctx) <= 196608u ? 0u : (ctx) <= 221184u ? 1u << 19 : (ctx) <= 245760u ? 2u << 19 : 3u << 19)
+#define SC3_PP_LV_B(flags)        ((flags) & SC3_MA_FLAG_PP_LV ? ((flags) >> 19 & 3u) * 3072ull - 1024ull : 0ull)
+#define SC3_PP_LEAN_APART         8u
+#define SC3_PP_IS_LEAN(h)         (((h)->ma_flags & SC3_MA_FLAG_PP_LEAN) != 0u)
+#define SC3_PP_ENG_B(flags)       ((flags) & SC3_MA_FLAG_PP_BF16 ? 4096ull : 8192ull) /* a token's engram row */
+#define SC3_PP_Y_OFF(h, cap, M)   (SC3_PP_X_OFF(h) + (!SC3_PP_IS_LEAN(h) ? (uint64_t)(cap) * 4096ull : (M) <= SC3_PP_LEAN_APART && (cap) >= 2u * SC3_PP_LEAN_APART ? SC3_PP_LEAN_APART * 4096ull : 0ull)) /* for a batch of M */
+#define SC3_PP_IDS_OFF(h, cap)    (SC3_PP_X_OFF(h) + (uint64_t)(cap) * (SC3_PP_IS_LEAN(h) ? 4096ull : 8192ull))
 #define SC3_PP_WGT_OFF(h, cap)    (SC3_PP_IDS_OFF(h, cap) + SC3_PP_AL((cap) * 32ull))
 #define SC3_PP_TICKS_OFF(h, cap)  (SC3_PP_WGT_OFF(h, cap) + SC3_PP_AL((cap) * 32ull))
 #define SC3_PP_USE_OFF(h, cap)    (SC3_PP_TICKS_OFF(h, cap) + 2048ull) /* SC3_OP_QWEN4_CHAIN_BATCH: u64[7][4] by stage (as SC3_CHAIN_TICKS_OFF, attention at 3): ticks, HMX at work, seven vector threads at work, steps */
-/* with SC3_PP_SMALL, u32[4], what the engine did with K of a draft's request, for tests: the bits of SC3_PP_K_FEW it went by; how often it took the matrix unit; steps set up the short way, from bit 16 on mixes that found units on their way, from bit 24 on GDN layers whose code was asked for ahead; SC3_PP_DID */
+/* with SC3_PP_SMALL, u32[4], what the engine did with K of a draft's request, for tests: the bits of SC3_PP_K_FEW it went by, and which from 0x1000000 on it knows (SC3_FEW_ASKS), so that a program asks for them only then; how often it took the matrix unit, from bit 16 on the experts' steps that shared the inputs of format 740; steps set up the short way, from bit 8 on GDN layers that used kept largest weights, from bit 16 on mixes that found units on their way, from bit 24 on GDN layers whose code was asked for ahead; SC3_PP_DID */
 #define SC3_PP_DID                0x44494421u
 #define SC3_PP_DID_OFF(h, cap)    (SC3_PP_USE_OFF(h, cap) + 1088ull)
 /* with SC3_PP_PROF, u64[SC3_PP_EDGE_K][SC3_PP_EDGE_N], ticks of a request summed by job: experts of a few tokens, GDN, mix, attention, a matrix (output layer, engram step), indexer, others. 0 how many; 1 since
@@ -756,16 +803,23 @@ _Static_assert(sizeof(struct sc3_header) <= 131072u, "header must fit W reserve"
 #define SC3_PP_STACK_OFF(h, cap)  (SC3_PP_ALONE_OFF(h, cap) + SC3_PP_EDGE_K * SC3_PP_ALONE_N * 4ull)
 #define SC3_PP_ALONE_OFF(h, cap)  (SC3_PP_EDGE_OFF(h, cap) + SC3_PP_EDGE_K * SC3_PP_EDGE_N * 8ull)
 #define SC3_PP_WORK_OFF(h, cap)   (SC3_PP_TICKS_OFF(h, cap) + 4096ull)
-#define SC3_PP_BYTES(cap)         ((uint64_t)(cap) * 45056ull + 2ull * SC3_PP_AL((cap) * 32ull) + 3ull * SC3_PP_AL((cap) * 36ull) + 290816ull)
+#define SC3_PP_BARE(cap, flags)   ((uint64_t)(cap) * ((flags) & SC3_MA_FLAG_PP_LEAN ? 36864ull + SC3_PP_LV_B(flags) : 45056ull) + 2ull * SC3_PP_AL((cap) * 32ull) + 3ull * SC3_PP_AL((cap) * 36ull) + 290816ull)
+#ifdef SC3_PP_PROF /* behind it the pools each token of the batch chose, u16[SC3_PP_PICKS_N][cap][512] by attention layer of the session: the expert step overwrites the lists themselves. For calculations about attention */
+#define SC3_PP_PICKS_N            8u
+#define SC3_PP_PICKS_OFF(h, cap)  (SC3_PP_X_OFF(h) + SC3_PP_BARE(cap, (h)->ma_flags))
+#define SC3_PP_BYTES(cap, flags)  (SC3_PP_BARE(cap, flags) + SC3_PP_AL((uint64_t)(cap) * SC3_PP_PICKS_N * 1024ull))
+#else
+#define SC3_PP_BYTES(cap, flags)  SC3_PP_BARE(cap, flags)
+#endif
 /* for whole layers, after that area: residuals f32[cap][4][2048], engram rows f32[cap][2048], scatter weights f32[cap][32] */
-#define SC3_PP_RES_OFF(h, cap)    (SC3_PP_X_OFF(h) + SC3_PP_BYTES(cap))
+#define SC3_PP_RES_OFF(h, cap)    (SC3_PP_X_OFF(h) + SC3_PP_BYTES(cap, (h)->ma_flags))
 #define SC3_PP_ENG_OFF(h, cap)    (SC3_PP_RES_OFF(h, cap) + (uint64_t)(cap) * 32768ull)
-#define SC3_PP_INJ_OFF(h, cap)    (SC3_PP_ENG_OFF(h, cap) + (uint64_t)(cap) * 8192ull)
-#define SC3_PP_CHAIN_BYTES(cap)   ((uint64_t)(cap) * 40960ull + SC3_PP_AL((uint64_t)(cap) * 128ull))
+#define SC3_PP_INJ_OFF(h, cap)    (SC3_PP_ENG_OFF(h, cap) + (uint64_t)(cap) * SC3_PP_ENG_B((h)->ma_flags))
+#define SC3_PP_CHAIN_BYTES(cap, flags) ((uint64_t)(cap) * (32768ull + SC3_PP_ENG_B(flags)) + SC3_PP_AL((uint64_t)(cap) * 128ull))
 /* 1 if a session of z bytes, base without the area, has the area for some cap, with or without the part for whole layers */
-static inline int sc3_pp_size_ok(uint64_t z, uint64_t base) {
+static inline int sc3_pp_size_ok(uint64_t z, uint64_t base, uint32_t flags) {
     const uint64_t a = SC3_PP_AL(base);
-    for (uint64_t c = 1u; c <= SC3_PP_MAX_M; c++) if (a + SC3_PP_BYTES(c) == z || a + SC3_PP_BYTES(c) + SC3_PP_CHAIN_BYTES(c) == z) return 1;
+    for (uint64_t c = 1u; c <= SC3_PP_MAX_M; c++) if (a + SC3_PP_BYTES(c, flags) == z || a + SC3_PP_BYTES(c, flags) + SC3_PP_CHAIN_BYTES(c, flags) == z) return 1;
     return 0;
 }
 
@@ -773,6 +827,12 @@ static inline int sc3_pp_size_ok(uint64_t z, uint64_t base) {
 #define SC3_PP_NO_TAP 1u /* SC3_DFLASH2, in K of a CHAIN_BATCH: do not keep the inner values of this batch, 2,048 tokens or more of the prompt still follow it. A library that does not know it keeps them */
 #define SC3_PP_NO_RESULT 2u /* in K of a CHAIN_BATCH: nobody asks what comes out of the request's last layer. Of it only what later tokens need is made: keys and values, the indexer's keys, or a GDN state. The residuals then hold nothing of use. A library that does not know it makes everything */
 #define SC3_PP_HELP      4u /* the same place: the thread that drives the matrix unit takes vector work of attention while it would only wait. The same results */
+#define SC3_PP_LEVELS   16u /* the same place: for prompts between 24,576 and 262,144 tokens the choice of rows sorts HMX's scores into 15 levels around the 512th best and takes the first of those in its own level: a few pools with nearly the same score change places */
+#define SC3_PP_DEEP     64u /* the same place: the experts' results leave VTCM through 7 slots a thread instead of 2, see SC3_PPM_DEEP; same bytes */
+#define SC3_PP_QUICK    32u /* the same place: the choice of rows goes by the scores from HMX alone (off by at most 0.016). Without it those near a token's 512th best are scored again as the one-token step does, from memory */
+#define SC3_PP_PICK_INT 128u /* the same place, with SC3_PP_LEVELS and SC3_PP_QUICK: the scores for the choice of rows are products of whole numbers, the pooled keys in 8 bits as the one-token step has them. Rounding differs, so pools with nearly the same score change places */
+#define SC3_PP_ADD_DMA 256u /* the same place: a block's results that no mix takes up (before the engram step, after the last layer) are added to residuals that come and go by DMA. The same bytes */
+#define SC3_PP_ENG_FAST 512u /* the same place, not for a draft: the engram step's vector loops in the DSP's own number format. Other last digits */
 #define SC3_PP_DIRECT    8u /* the same place: attention over lists with whole numbers takes rows in 5 and 4 bits apart while it arranges them, not before. The same results */
 #ifdef SC3_DFLASH2
 /* The drafter's memory (sc3_dflash2.h), the last bytes of a session with SC3_MA_FLAG_DF2, page-aligned: what it reads from the target, fp16[2048][5][2048], the row of position p
@@ -825,7 +885,7 @@ static inline int sc3_pp_size_ok(uint64_t z, uint64_t base) {
 #define SC3_S_LEAN_STAGE    (SC3_S_LEAN_V + 4096u)
 #define SC3_S_LEAN_CUT      (SC3_S_X_OFF - (SC3_S_LEAN_STAGE + 4096u)) /* x_off and what follows lies so much earlier */
 #define SC3_S_IS_LEAN(flags) (((flags) & (SC3_MA_FLAG_S_LEAN | SC3_MA_FLAG_CHAIN)) == (SC3_MA_FLAG_S_LEAN | SC3_MA_FLAG_CHAIN))
-#define SC3_S_LEAN_BLK      | SC3_MA_FLAG_S_LEAN
+#define SC3_S_LEAN_BLK      | SC3_MA_FLAG_S_LEAN | SC3_MA_FLAG_PP_LEAN | SC3_MA_FLAG_PP_BF16 | SC3_MA_FLAG_PP_LV
 _Static_assert(SC3_S_LEAN_K >= 4822912u + SC3_HC_TOK_BYTES + 262144u * 4u && SC3_S_LEAN_K >= SC3_MOE_TL_BYTES && SC3_S_LEAN_K >= 262144u + 2u * 2097152u, "workspaces of a lean session: SC3_HEAD_TOK_OFF for 262,144 tokens, the loops for one layer");
 _Static_assert(SC3_KV_PLANE_BYTES > SC3_S_LEAN_K && !(SC3_S_LEAN_K & 4095u) && !(SC3_S_LEAN_CUT & 127u), "a lean session is smaller");
 #define SC3_S_CUT(h)        (SC3_S_IS_LEAN((h)->ma_flags) ? SC3_S_LEAN_CUT : 0u)
@@ -907,4 +967,29 @@ _Static_assert(sizeof(struct sc3_rsp) == 256, "sc3_rsp must be 256 B");
 #define SC3_STAGE_INCOMPLETE 49 /* Q1-4: init mapped first batch; adder pending */
 #define SC3_STAGE_BUSY       90
 
+#ifdef SC3_STEPS
+#include "sc3_steps.h"
+#else
+#define SC3_STEPS_DECL
+#define SC3_STEPS_CTX
+#define SC3_STEPS_HEAD_JOB
+#define SC3_STEPS_HEAD_T0
+#define SC3_STEPS_HEAD_T1
+#define SC3_STEPS_SHARE
+#define SC3_STEPS_POOL(k)
+#define SC3_STEPS_RANGE
+#define SC3_STEPS_OR(run) run
+#define SC3_STEPS_BATCH
+#define SC3_STEPS_PER(h) 2u
+#define SC3_STEPS_INIT
+#define SC3_STEPS_BLK
+#define SC3_STEPS_NEAR(i)
+#define SC3_STEPS_HEAD_OR(mix) mix
+#define SC3_STEPS_SKIP
+#define SC3_STEPS_ROUTER(i)
+#define SC3_STEPS_K256(K)
+#define SC3_STEPS_ROUTER_EXT(i, d, ext)
+#define SC3_STEPS_VOCAB
+#define SC3_STEPS_KMAX 4096u
+#endif
 #endif /* ENGINE_SC3_SESSION_LAYOUT_H */

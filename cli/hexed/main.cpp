@@ -1,5 +1,6 @@
 #include "commands.h"
 #include "model_file.h"
+#include "own_pi.h"
 #include "sandbox.h"
 #include "server.h"
 #include "sidebar.h"
@@ -172,7 +173,7 @@ static int not_yet(const std::vector<std::string> &) { throw Refusal("this comma
 
 const std::vector<CommandInfo> & commands() {
     static const std::vector<CommandInfo> all = {
-        { "here", nullptr, "here [options] [-- PI_OPTIONS]", "a server for this machine only, with Pi-Bolt as the program to talk to", "Needs Pi-Bolt, which gets settings and sessions of its own; your own Pi is not touched. What follows -- goes to Pi,\nfor example: hexed here -- --continue\nAlt+S in Pi shows the server's figures. Everything ends when Pi ends.\n\nPi runs the commands the model asks for without asking first, so it runs in a sandbox: it sees the folder you start it in,\nits own settings and the websites listed in the config file. Look at its changes before you run them yourself.", HERE, run_here },
+        { "here", nullptr, "here [options] [-- PI_OPTIONS]", "a server for this machine only, with Pi-Bolt or Pi as the program to talk to", "Needs Pi-Bolt or plain Pi, which get settings and sessions of their own; your own ones are not touched. With both installed\nit takes the one you started last; --tui chooses. What follows -- goes to Pi,\nfor example: hexed here -- --continue\nAlt+S in Pi shows the server's figures. Everything ends when Pi ends.\n\nPi runs the commands the model asks for without asking first, so it runs in a sandbox: it sees the folder you start it in,\nits own settings and the websites listed in the config file. Look at its changes before you run them yourself.", HERE, run_here },
         { "everywhere", nullptr, "everywhere [options]", "a server that other machines can reach, protected by a key", "Everyone who can reach this machine can reach the server. The connection is not encrypted.", EVERYWHERE, run_everywhere },
         { "tune", "simmer", "tune MODEL [options]", "finds the best settings for this machine and writes a config file", "", TUNE, not_yet },
         { "describe", "scry", "describe MODEL", "shows what a model file holds and whether it can run", "", SCRY, run_scry },
@@ -187,7 +188,7 @@ const std::vector<CommandInfo> & commands() {
           "  --dry-run             only shows files and sizes\n\n"
           "Every file is checked against the repository's checksum. After an interruption the same command goes on.\n"
           "Nothing that is there is overwritten, and nothing that was fetched is run.", 0, run_summon },
-        { "quantize", "brew", "brew MODEL.gguf (--quant TYPE | --size SIZE) [options]\n  hexed brew DRAFTER.safetensors --for MODEL.gguf [options]", "makes a smaller GGUF from a model, or a drafter's files from its original weights",
+        { "quantize", "brew", "brew MODEL.gguf (--quant TYPE | --size SIZE) [options]\n  hexed brew DRAFTER.safetensors --for MODEL.gguf [options]\n  hexed brew DRAFTER.df2 --quant Q4", "makes a smaller GGUF from a model, or a drafter's files from its original weights",
           "  --quant TYPE               the format, such as Q4_K_M or IQ3_S\n"
           "  --size SIZE                the size to reach, such as 15G; chooses a format for every tensor and takes much longer\n"
           "  --imatrix FILE             importance matrix; one beside the model (imatrix.gguf) is used by itself\n"
@@ -201,6 +202,7 @@ const std::vector<CommandInfo> & commands() {
           "A DFlash2 drafter becomes NAME.df2 and NAME.books. Its config.json defines it and has to lie beside it;\n"
           "of a drafter in several files, name the folder:\n\n"
           "  --for MODEL.gguf           the main model it drafts for; llama.cpp runs it over a few sample texts on the processor\n"
+          "  --quant Q8 | Q4            bits a weight, otherwise Q8; Q4 is about half as large and gets \"-Q4\" in its name\n"
           "  --table FILE               the main model's engram table, if it needs one that is not in its folder\n"
           "  --samples FILE             a text to use instead of the built-in ones; may be given again\n"
           "  --config FILE              the drafter's config.json, if it lies elsewhere\n"
@@ -212,6 +214,8 @@ const std::vector<CommandInfo> & commands() {
         { "stop", "banish", "stop", "ends the running server", "", 0, run_stop },
         { "config", "grimoire", "config [show | list | init | path] [here | everywhere] [--json] [options]", "shows the settings in force, or writes the config file",
           "show   the settings in force and where each one comes from\nlist   every setting with its meaning, limits and value\ninit   writes the usual config file, never over an existing one, with the model of -m FILE and --table FILE or of the last start\npath   where the usual config file is", 0, run_config },
+        { "extensions", "familiars", "extensions", "chooses which extensions of your own Pi \"hexed here\" loads",
+          "Shows a list to switch them on and off. Your own Pi keeps all of them. The menu after Ctrl+D in Pi leads to the same list.\nWithout a terminal it only prints which are on and off.", 0, run_extensions },
         { "help", nullptr, "help [COMMAND]", "this overview, or all about one command", "", 0, run_help },
         { "version", nullptr, "version", "the version of this program", "", 0, run_version },
     };

@@ -5,6 +5,7 @@
  *   ENG_IN     table rows to half precision; the two matrices follow as batches on HMX (sc3_pp_mat.h)
  *   ENG_GATE   gate and norm factor of every token and stream, as sc3_ple_step. Nothing is changed before all of them are known
  *   ENG_APPLY  the convolution and the sum into the residuals; a thread has half a stream, for all tokens in order
+ *   With fast both keep to the DSP's own number format between loads and stores and take the totals of a token's streams together: the same formulas, other last digits
  *   IDX_W      the key matrix to VTCM     IDX_KEY  keys, with the sums of sc3_qsa_opt_proj_worker: the same bytes
  *   IDX_POOL   pools of four keys. While every row is visible that is all
  * With SC3_QWEN4_QSA_BLOCKS also the choice of rows past that, for every token t >= t0 with the sums of the one-token step, so the lists are the same:
@@ -44,6 +45,9 @@ enum { SC3_PPE_ENG_IN, SC3_PPE_ENG_GATE, SC3_PPE_ENG_APPLY, SC3_PPE_IDX_W, SC3_P
 #define SC3_PPE_PICK_HMX 1           /* scores from HMX, sc3_pp_pick.inc; the ways above where its candidates do not fit, and with 0 */
 #endif
 #if SC3_PPE_PICK_HMX
+#ifndef SC3_PPE_MAX_M
+#define SC3_PPE_MAX_M     16384u     /* tokens a batch */
+#endif
 #ifndef SC3_PPE_HP_POOLS
 #define SC3_PPE_HP_POOLS  6144u      /* a portion, those of 24,576 tokens */
 #endif
@@ -57,11 +61,14 @@ enum { SC3_PPE_ENG_IN, SC3_PPE_ENG_GATE, SC3_PPE_ENG_APPLY, SC3_PPE_IDX_W, SC3_P
 #define SC3_PPE_HP_GOT    0x7A0100u  /* a thread: scores of new candidates, gathered; vgather needs both in one page of memory, and the DSP's VTCM is one */
 #endif
 #define SC3_PPE_HP_GOT_B  0x1C00u
+#ifndef SC3_PPE_HP_ROWS
 #define SC3_PPE_HP_ROWS   0x7AE100u  /* a thread: rows for the exact scores of a pair of tokens */
+#endif
 #define SC3_PPE_HP_ROWS_N 64u        /* a token; more come through the cache */
 #define SC3_PPE_HP_VTCM   0x7E6100u
 #define SC3_PPE_HP_CAND   2560u      /* candidates of a token, with their pools */
 #define SC3_PPE_HP_CAND_B 15488u
+#define SC3_PPE_LV_WAYS   11u        /* portions the choice by levels can take: all pools with a number of 16 bits, prompts up to 262,144 tokens */
 #define SC3_PPE_HP_AT(M)  ((uint64_t)(M) * 4096u) /* the candidates, in the work area behind q */
 #ifndef SC3_PPE_HP_AIM
 #define SC3_PPE_HP_AIM    900u       /* pools the first limit should let through, when it comes from one portion of several */
@@ -70,11 +77,14 @@ enum { SC3_PPE_ENG_IN, SC3_PPE_ENG_GATE, SC3_PPE_ENG_APPLY, SC3_PPE_IDX_W, SC3_P
 #define SC3_PPE_HP_BAND   0.02f      /* of the score, and 0.25% of the limit: scored exactly */
 #endif
 #endif
-#define SC3_PPE_LIST_AT(M) ((uint64_t)(M) * 34816ull) /* in the work area, after what attention uses: u32[M][512], until attention has run */
-#define SC3_PPE_LIST_END(M) ((uint64_t)(M) * 36864ull)
+#define SC3_PPE_LIST_AT(M, lean) ((uint64_t)(M) * ((lean) ? 26624ull : 34816ull)) /* in the work area, after what attention uses: u32[M][512], until attention has run */
+#define SC3_PPE_LIST_END(M, lean) (SC3_PPE_LIST_AT(M, lean) + (uint64_t)(M) * 2048ull)
+_Static_assert(4096u + SC3_PPE_HP_CAND_B <= 26624u, "the candidates end before the lists");
 struct sc3_ppe {
     uint8_t *vtcm; uint32_t phase, M; float eps; _Alignas(128) atomic_uint next; _Alignas(128) atomic_int err;
     /* engram step */
+    uint32_t emb16; /* emb is BF16 */
+    uint32_t fast;  /* see above */
     const float *emb; __fp16 *row, *val, *key; /* [M][2048] twice, [M][2048], [M][8192] */
     float *fac;                                /* [M][32]: gate[4], norm[4] */
     const float *nk, *nq, *nc, *conv; float *hist, *res; uint32_t seen;
@@ -83,10 +93,22 @@ struct sc3_ppe {
     const uint16_t *wq; const float *q_norm; float *q; uint32_t *list, t0, base; uint8_t *k8 /* SC3_QWEN4_QSA_Q8: the 8-bit blocks; pools then has the rows */; /* q: [M][512], and [M][512] scores of the list after it; base: the portion's first pool */
 #if SC3_PPE_PICK_HMX
     uint8_t (*cand)[SC3_PPE_HP_CAND_B]; struct { _Alignas(128) atomic_uint at, done, in; } hp[SC3_PPE_HP_RING]; struct { _Alignas(128) uint32_t have, k; } hth[SC3_PPE_NT]; _Alignas(128) atomic_uint scored;
-    uint32_t ways, round; atomic_uint again; uint8_t lost[8192]; /* IDX_HSCORE: portions; 1: only the tokens in lost, again of them, whose first limit was too high */
+    uint32_t levels; /* 1: see SC3_PP_LEVELS */ uint8_t *lv_a, *lv_b; uint32_t lv_in; /* sc3_ppe_lv_room: a pair of tokens has its limits and lv_in portions at lv_a, the others at lv_b */
+    uint32_t ints; float key_unit; /* 1: see SC3_PP_PICK_INT, in round 0 only; what one step of an 8-bit key is worth in the products, for a step of 1 */
+    uint32_t quick; /* 1: see SC3_PP_QUICK */ uint32_t ways, round; atomic_uint again; uint8_t lost[SC3_PPE_MAX_M]; /* IDX_HSCORE: portions; 1: only the tokens in lost, again of them, whose first limit was too high */
 #endif
 };
 #if SC3_PPE_PICK_HMX
+#if (defined(SC3_PP_INT) || defined(SC3_PPM_SOFT_HMX)) && !defined(SC3_PPE_INTS)
+#define SC3_PPE_INTS 1 /* the code for o->ints */
+#endif
+#if SC3_PPE_INTS
+/* The unit of the products for a layer's k_norm, 0 if there is none (then o->ints must be 0). And token t's query as whole numbers behind all queries: 0, or -55 */
+float sc3_ppe_key_unit(const float *k_norm);
+int sc3_ppe_query16(const struct sc3_ppe *o, uint32_t t);
+#endif
+/* Room for the levels of all pairs of o->M tokens with o->ways portions: first in a bytes at pa, what does not fit there in b bytes at pb. 1, or 0: too little, or too many pools */
+int sc3_ppe_lv_room(struct sc3_ppe *o, uint8_t *pa, uint64_t a, uint8_t *pb, uint64_t b);
 void sc3_ppe_score_reset(struct sc3_ppe *o);              /* before IDX_HSCORE and IDX_HMAT */
 int sc3_ppe_score_poll(struct sc3_ppe *o, dma_ring *r, uint32_t tid);  /* IDX_HSCORE, step by step: 1, 0 waiting, 2 done; -65: the candidates of a token do not fit */
 int sc3_ppe_mat_poll(struct sc3_ppe *o, uint32_t tid);    /* IDX_HMAT, the same: raw keys of all tokens, and from t0 on (list set) queries, normed and turned; -55 */

@@ -75,8 +75,10 @@ static std::string stem_of(std::string s) { // without folder, ending, part and 
 
 // A drafter: another program altogether, only the options are read here.
 static std::string file_text(const std::string & path) { FILE * f = fopen(path.c_str(), "rb"); if (!f) throw Refusal("cannot open --samples " + printable(path) + ": " + strerror(errno)); std::string s; char b[65536]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0 && s.size() < (16u << 20)) s.append(b, n); fclose(f); return s; }
-static int run_drafter(const std::string & in, const std::string & model, std::string table, const std::string & config, const std::vector<std::string> & samples, std::string out, int threads, const std::string & rank, bool dry) {
-    DrafterJob j; j.drafter = in; while (j.drafter.size() > 1 && j.drafter.back() == '/') j.drafter.pop_back(); j.config = config.empty() ? "" : expand_home(config); j.threads = threads; j.dry = dry; for (const auto & s : samples) j.samples.push_back(file_text(expand_home(s)));
+static int run_drafter(const std::string & in, const std::string & model, std::string table, const std::string & config, const std::vector<std::string> & samples, std::string out, int threads, const std::string & rank, const std::string & quant, bool dry) {
+    DrafterJob j; if (!quant.empty()) { const std::string q = upper(quant); if (q != "Q4" && q != "Q8") throw Refusal("a drafter takes --quant Q8, which is the default, or Q4, about half as large; not " + printable(quant)); j.four = q == "Q4"; }
+    if (in.size() > 4 && upper(in.substr(in.size() - 4)) == ".DF2" && !(model.empty() && table.empty() && config.empty() && samples.empty() && rank.empty())) throw Refusal("a .df2 file holds all that is needed; --for, --table, --config, --rank and --samples are for making one from the original weights");
+    j.drafter = in; while (j.drafter.size() > 1 && j.drafter.back() == '/') j.drafter.pop_back(); j.config = config.empty() ? "" : expand_home(config); j.threads = threads; j.dry = dry; for (const auto & s : samples) j.samples.push_back(file_text(expand_home(s)));
     if (!rank.empty()) { if (rank != "512" && rank != "1024") throw Refusal("--rank takes 512 or 1024"); j.rank = atoi(rank.c_str()); } if (const char * d = getenv("HEXED_BREW_DUMP")) j.dump = d;
     if (!model.empty()) {
         const std::string m = expand_home(model); static model_info mi; char err[4400]; if (mi_read(m.c_str(), &mi, err, sizeof err)) throw Refusal("--for: " + printable(err)); if (!table.empty()) table = expand_home(table);
@@ -88,7 +90,7 @@ static int run_drafter(const std::string & in, const std::string & model, std::s
             std::smatch s; if (std::regex_match(m, s, std::regex("^(.*)-00001-of-([0-9]{5})\\.gguf$", std::regex::icase))) for (int i = 1; i <= std::stoi(s[2]); i++) { char b[40]; snprintf(b, sizeof b, "-%05d-of-%s.gguf", i, s[2].str().c_str()); if (access((s[1].str() + b).c_str(), R_OK) == 0) j.main_model.push_back(s[1].str() + b); } else j.main_model.push_back(m);
             struct stat a, b; bool there = false; if (stat(table.c_str(), &b)) throw Refusal("cannot open --table " + printable(table) + ": " + strerror(errno)); for (const auto & p : j.main_model) there |= stat(p.c_str(), &a) == 0 && a.st_ino == b.st_ino && a.st_dev == b.st_dev; if (!there) j.main_model.push_back(table); }
     }
-    if (out.empty()) { std::string s = j.drafter; if (s == ".") { char w[4096]; if (getcwd(w, sizeof w)) s = std::string(w) + "/" + std::string(w).substr(std::string(w).rfind('/') + 1); } j.out = std::regex_replace(s, std::regex("\\.safetensors$", std::regex::icase), ""); } else j.out = std::regex_replace(expand_home(out), std::regex("\\.(df2|books)$", std::regex::icase), "");
+    if (out.empty()) { std::string s = j.drafter; if (s == ".") { char w[4096]; if (getcwd(w, sizeof w)) s = std::string(w) + "/" + std::string(w).substr(std::string(w).rfind('/') + 1); } j.out = std::regex_replace(s, std::regex("\\.(safetensors|df2)$", std::regex::icase), "") + (j.four ? "-Q4" : ""); } else j.out = std::regex_replace(expand_home(out), std::regex("\\.(df2|books)$", std::regex::icase), "");
     return brew_drafter(j);
 }
 
@@ -106,8 +108,8 @@ static int run(int argc, char ** argv) {
     const auto whole = [](const std::string & s, const char * name, long low, long high) { char * e; const long v = strtol(s.c_str(), &e, 10); if (*e || v < low || v > high) throw Refusal(std::string(name) + " takes a whole number from " + std::to_string(low) + " to " + std::to_string(high)); return v; };
     cpu_set_t set; const int all = sched_getaffinity(0, sizeof set, &set) ? 4 : CPU_COUNT(&set), nthread = threads.empty() ? all : (int) whole(threads, "--threads", 1, 512);
     if (looks_like_drafter(expand_home(words[0]))) {
-        if (!quant.empty() || !size.empty() || !matrix.empty() || !single.empty() || requant) throw Refusal("--quant, --size, --imatrix, --tensor-type and --allow-requantize are for GGUF models. brew makes a drafter's files from safetensors: hexed brew DRAFTER.safetensors --for MODEL.gguf; whole models it cannot read as safetensors yet", UNSUPPORTED);
-        return run_drafter(expand_home(words[0]), main_model, engram, config, samples, out, nthread, rank, dry);
+        if (!size.empty() || !matrix.empty() || !single.empty() || requant) throw Refusal("--size, --imatrix, --tensor-type and --allow-requantize are for GGUF models. brew makes a drafter's files from safetensors: hexed brew DRAFTER.safetensors --for MODEL.gguf; whole models it cannot read as safetensors yet", UNSUPPORTED);
+        return run_drafter(expand_home(words[0]), main_model, engram, config, samples, out, nthread, rank, quant, dry);
     }
     if (!main_model.empty() || !engram.empty() || !config.empty() || !rank.empty() || !samples.empty()) throw Refusal("--for, --table, --config, --rank and --samples belong to a drafter (a folder or a .safetensors file)");
     if (quant.empty() == size.empty()) throw Refusal("give either --quant TYPE or --size SIZE. To keep a model as it is, no brewing is needed");

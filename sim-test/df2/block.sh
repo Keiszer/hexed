@@ -1,0 +1,4 @@
+#!/bin/bash
+# block.sh: a draft judged as a whole (cli/hexed/block.h, Sampler::judge_all): exact odds of every text, then the real sampler against its own pick; planted faults must FAIL. SIMDIR: scratch. No DSP, about 70 s of one core, two at once
+cd "$(dirname "$0")/../.." || exit 1; S=${SIMDIR:?}/block-t; mkdir -p $S; g++ -std=c++17 -O2 -w -Icli/hexed -o $S/a sim-test/df2/block_test.cpp & g++ -std=c++17 -O2 -w -Icli/hexed -o $S/b sim-test/df2/block_hx.cpp cli/hexed/sampler.cpp & wait
+printf '%s\n' a0 b0 b1 b2 a1 a2 a3 a4 | xargs -P 2 -I{} bash -c 'x={}; echo "$x $(FAULT=${x:1} '$S'/${x:0:1} 2>&1 | tail -n 1)"' > $S/r; cat $S/r; bad=0; [ $(grep -cE '^[ab]0 PASS' $S/r) = 2 ] && [ $(grep -cE '^[ab][1-4] FAIL' $S/r) = 6 ] || bad=1; rm -rf $S; [ $bad = 0 ] && echo "BLOCK PASS" || { echo "BLOCK FAIL"; exit 1; }

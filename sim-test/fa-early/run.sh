@@ -1,6 +1,7 @@
 #!/bin/bash
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/hexed-env.sh"; need HEXAGON_SDK_ROOT QUASAR_DATA
+# PACK: a folder with weights.bin and manifest.tsv that has the layer (blocks 36 to 39 for 39).
 # run.sh BUILD: CASES of LAYER[:FAULT[:TOKENS[:FROM[:FIRST]]]] (FIRST: the token to begin with) through both paths of the full attention, with the real packed matrices. JOBS side by side.
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/hexed-env.sh"; need HEXAGON_SDK_ROOT QUASAR_DATA
 W=$(cd "$(dirname "$0")/../.." && pwd); cd $W; N=$(cd $1 && pwd); S=${SIMDIR:?}; mkdir -p $S; export QEMU_LD_PREFIX=$FEX_MNT W N S
 SDK=$HEXAGON_SDK_ROOT; B=$SDK/tools/HEXAGON_Tools/21.0.04/Tools/bin; Q=$(ls -d $SDK/rtos/qurt/computev81*/include/qurt | head -1); D=$W/candidate/engine; J=$N/dsp/CMakeFiles/sc3session-v81.dir
 I="-I$D/sc2 -I$D/sc2/sc3_session_dsp -I$D/dsp -I$Q -I$Q/.. -I$SDK/incs -I$SDK/incs/stddef"; L="-DSC3_QWEN4_GDN=1 -DSC3_QWEN4_GDN_OPT=1 -DSC3_QWEN4_GDN_OPT2=1 -DSC3_QWEN4_GDN_EARLY=1 -DSC3_ALL_FORMATS=1 -DSC3_P3_OPT=1 -DSC3_P3_W2=1 -DSC3_P3_W5_8T=1 -DSC3_ACTB_B=1 -DSC3_MULTI_ARENA=1 -DSC3_QWEN4_QUASAR=1 -DSC3_QWEN4_HC=1"
@@ -19,7 +20,7 @@ ${X86-/usr/bin/FEX} $B/hexagon-clang $F $L $I -c $D/sc2/sc3_session_dsp/sc3_qwen
 ${X86-/usr/bin/FEX} $B/hexagon-clang $F $L $I -c $D/sc2/sc3_session_dsp/sc3_qwen4_fa_rows.c -o $S/rows.o < /dev/null > $S/rows.log 2>&1 & ${X86-/usr/bin/FEX} $B/hexagon-clang $F $L $I -c $D/sc2/sc3_session_dsp/sc3_qwen4_fa_tiles.c -o $S/tiles.o < /dev/null > $S/tiles.log 2>&1 & ${X86-/usr/bin/FEX} $B/hexagon-clang $F $L $I -c $D/sc2/sc3_session_dsp/sc3_kv_rows.c -o $S/kv.o < /dev/null > $S/kv.log 2>&1 & [ "${SPARSE:-0}" = 1 ] || ${X86-/usr/bin/FEX} $B/hexagon-clang $F $L $I -c $D/sc2/sc3_session_dsp/sc3_qwen4_fa_opt.c -o $S/opt.o < /dev/null > $S/opt.log 2>&1 & wait
 one() { IFS=: read -r l k n0 p0 a0 <<< "$1"; n=l$l-f${k:=0}-t${n0:=1}-p${p0:=$P0}-a${a0:=0}; O=$S/$n; mkdir -p $O; [ -s $S/$l.bin ] || /usr/bin/python3 -I -B - $l $S/$l.bin <<'E2'
 import os, struct, sys
-l, p = sys.argv[1:]; Q = __import__('os').environ['QUASAR_DATA'] + '/'; d = Q + ('b0-19' if int(l) < 20 else 'b20-39'); T = {}
+l, p = sys.argv[1:]; Q = os.environ['QUASAR_DATA'] + '/'; d = os.environ.get('PACK') or Q + ('b0-19' if int(l) < 20 else 'b20-39'); T = {}
 for r in open(d + '/manifest.tsv').read().split('\n')[1:]:
     f = r.split('\t')
     if len(f) > 7: T[f[0]] = f

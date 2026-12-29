@@ -5,7 +5,7 @@ The figures are in [benchmarks.md](benchmarks.md). Every setting here also works
 ## X2 Elite
 
 **Defaults:** context 32,768, prompt batches of 4,096, 8-bit cache, `burst` power mode, no drafting. The faster prompt reading of this
-release (`QUASAR_PREFILL`, 107) is on by itself on both chips; nothing to set.
+release (`QUASAR_PREFILL`) is on by itself on both chips; nothing to set.
 
 **The reading speeds** (1,943 and 2,086 tokens per second) used batches of 4,096, a 4-bit cache, a context of 98,304 and no drafting:
 
@@ -32,8 +32,8 @@ hexed everywhere --host 127.0.0.1 --compact --ctx-size 4096 --ubatch-size 1536 -
   -m ...-IQ2_XXS-00001-of-00002.gguf --table ...-IQ2_XXS-00002-of-00002.gguf
 ```
 
-The measurements set the batch with the test variable `QUASAR_BATCH=1536` and also used `-t 4`; `--ubatch-size` sets the same size and
-takes a smaller one if memory is short, but that option has not been run on the device. Batches of 2,048 did not fit there: only four
+The measurements set the batch with the test variable `QUASAR_BATCH=1536` and also used `-t 4`; `--ubatch-size` sets the same size (a size you set
+is used or refused, never made smaller), but that option has not been run on the device. Batches of 2,048 did not fit there: only four
 NPU connections were free.
 
 ## Memory

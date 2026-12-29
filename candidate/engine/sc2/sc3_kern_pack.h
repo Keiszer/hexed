@@ -114,6 +114,23 @@ static uint8_t pk_757_label(const uint8_t *y) {
     for (int i=0;i<n;i++) r += ((i/27+i/9%3+i/3%3+i%3)&1) == par;
     return (uint8_t)(r | par<<6); }
 static int pk_757_other(uint32_t m, const uint8_t *q, int t, int c) { int p = 0; for (int k=0;k<4;k++) { uint8_t x = pk_six_host(m, q, t, c+k); p ^= x==1 || x==4; } return p; }
+/* 745, one tile of a row, by tables: eight weights at once instead of one. pk_745_p: the 12 bytes for a grid entry in one of the tile's four places, no sign set; pk_745_x: what changes if all are negative; pk_745_s: the bits
+ * of the weights with a sign. Made from six_code_host and pk_put3 themselves. PK_SLOW: the ordinary way (test) */
+#include <pthread.h>
+typedef struct { uint64_t a; uint32_t b; } pk_12;
+static struct { pk_12 p[4][1024], x[4][1024], s[4][256]; } *pk_745; static pthread_once_t pk_745_once = PTHREAD_ONCE_INIT;
+static pk_12 pk_745_put(const uint8_t *code, int g) { /* code[8]: of weights 8 g .. 8 g + 7 */
+    uint8_t w[384] = {0}, v[12]; for (int jj=0;jj<4;jj++) { uint8_t o[8]; for (int k=0;k<8;k++) { const int c = ((k&1)?16:0)+4*(k>>1)+jj; o[k] = c>>3 == g ? code[c&7] : 0; } pk_put3(w+jj, o); }
+    for (int i=0;i<3;i++) memcpy(v+4*i, w+128*i, 4); pk_12 q; memcpy(&q.a, v, 8); memcpy(&q.b, v+8, 4); return q; }
+static void pk_745_make(void) {
+    pk_745 = calloc(1, sizeof *pk_745); if (!pk_745) return;
+    for (int g=0;g<4;g++) { for (int e=0;e<1024;e++) { block_iq2_s z; memset(&z, 0, sizeof z); z.qs[g] = (uint8_t)e; z.qh[0] = (uint8_t)((e>>8)<<(2*g)); uint8_t c[8]; for (int i=0;i<8;i++) c[i] = six_code_host(721, (const uint8_t*)&z, 0, 8*g+i); const pk_12 a = pk_745_put(c, g);
+            z.qs[32+g] = 255; for (int i=0;i<8;i++) c[i] = six_code_host(721, (const uint8_t*)&z, 0, 8*g+i); const pk_12 b = pk_745_put(c, g); pk_745->p[g][e] = a; pk_745->x[g][e] = (pk_12){ a.a^b.a, a.b^b.b }; }
+        for (int e=0;e<256;e++) { uint8_t c[8]; for (int i=0;i<8;i++) c[i] = e>>i&1 ? 7 : 0; pk_745->s[g][e] = pk_745_put(c, g); } } }
+static int pk_745_tile(const block_iq2_s *x, int t, uint8_t *w) { /* 0: no memory for the tables */
+    pthread_once(&pk_745_once, pk_745_make); if (!pk_745) return 0;
+    uint64_t a = 0; uint32_t b = 0; for (int g=0;g<4;g++) { const uint32_t e = x->qs[4*t+g] | (uint32_t)(x->qh[t]>>(2*g)&3)<<8; const pk_12 p = pk_745->p[g][e], d = pk_745->x[g][e], s = pk_745->s[g][x->qs[32+4*t+g]]; a |= p.a ^ (d.a & s.a); b |= p.b ^ (d.b & s.b); }
+    memcpy(w, &a, 4); a >>= 32; memcpy(w+128, &a, 4); memcpy(w+256, &b, 4); return 1; }
 static void pk_pack_host(uint32_t m, const uint8_t *wq, uint64_t blk, uint8_t *strip, uint64_t nblk, uint64_t b, uint32_t j) { /* native block blk -> lane j of 256-block b */
     if (m==753) { const int h = (j<16)?2*(int)j:2*((int)j-16)+1; /* Q8_0: eight 34-byte blocks */
         for (int t=0;t<8;t++) { const uint8_t *q = wq + (blk*8+t)*34; memcpy(strip + nblk*8*1024 + (b*8+t)*64 + 2*h, q, 2);
@@ -159,6 +176,9 @@ static void pk_pack_host(uint32_t m, const uint8_t *wq, uint64_t blk, uint8_t *s
                 if (!full && pk_757_other(m, q, t, 16*c+4*(h^1)) != lab>>6) { fprintf(stderr,"host: IQ2 parity\n"); abort(); }
                 for (int k=0;k<(full?3:2);k++) if (neg[k]) { const int bit = 5*t + (k==2 ? 4 : 2*c+k); W[(16+(bit>>3))*128 + h] |= (uint8_t)(1<<(bit&7)); } }
             continue; }
+#ifndef PK_SLOW
+        if (m==745 && pk_745_tile((const block_iq2_s*)q, t, w)) continue;
+#endif
         for (int jj=0;jj<4;jj++) { uint8_t o[8];
             if (m==747) { w[jj] = ((const uint8_t*)((const block_iq2_xxs*)q)->qs)[8*t+jj]; for (int k=0;k<8;k++) if (six_code_host(722, q, t, 8*jj+k)<3) w[128+jj] |= (uint8_t)(1<<k); continue; }
             if (m==756) { for (int k=0;k<8;k++) { uint8_t c = q6k_get_quant_host((const block_q6_K*)q, 32*t+4*k+jj) ^ 0x20; if (k<6) w[128*k+jj] |= (uint8_t)(c<<2); else for (int i=0;i<3;i++) w[128*(3*(k-6)+i)+jj] |= (c>>(2*i))&3; } continue; }

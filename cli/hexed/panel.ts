@@ -8,6 +8,15 @@ const url = (process.env.HEXED_URL ?? "").replace(/\/v1$/, "");
 const key = process.env.HEXED_API_KEY ?? "";
 const shortcut = process.env.HEXED_PANEL_KEY ?? "alt+s";
 const WIDE = 100;
+// Beside the sidebar: the file says 1 while it has room. Then Alt+S is the sidebar's, and this panel stays away.
+const side = process.env.HEXED_SIDE;
+const room = (): boolean => {
+	try {
+		return !!side && readFileSync(side, "utf8").trim() === "1";
+	} catch {
+		return false;
+	}
+};
 
 const n = (x: unknown): string => (typeof x === "number" ? Math.round(x).toLocaleString("en-US") : "--");
 const speed = (x: unknown): string => (typeof x === "number" && x > 0 ? `${x >= 100 ? n(x) : x.toFixed(1)} tok/s` : "--");
@@ -61,6 +70,7 @@ export default function (pi: ExtensionAPI) {
 			latest = undefined; problem = e instanceof Error && e.message.startsWith("the server") ? e.message : "the server does not answer";
 		}
 		if (!shown) return;
+		if (room()) return hide(ctx);
 		redraw?.();
 		// A narrow terminal has no room beside the conversation: three lines above the input instead.
 		const narrow = (process.stdout.columns ?? 80) < WIDE, r = rows(latest, problem), at = (k: string) => r.find((x) => x[0] === k)?.[1] ?? "--";
@@ -76,6 +86,7 @@ export default function (pi: ExtensionAPI) {
 	function toggle(ctx: ExtensionContext) {
 		if (!ctx.hasUI) return;
 		if (shown) return hide(ctx);
+		if (room()) return ctx.ui.notify("Alt+S shows and hides the figures", "info");
 		shown = true;
 		void ctx.ui.custom<void>(
 			(tui, theme, _keys, done) => {

@@ -76,12 +76,16 @@ static int hx_mark(int s) {
     c->mark[at].at = 0; const int e = hx_step(HS_MARK, s, at, c->n); if (e == HS_NO_ROOM) return 0;
     if (!e) { c->mark[at].at = c->n; c->mark[at].order = ++hx.order; } return e;
 }
+static uint64_t hx_free(void) { return mem_line("MemAvailable:"); }
+#define HX_SPARE (1ull << 30) /* bytes that stay free when a conversation is put aside */
+/* the longest conversation that could be put aside now; told at the start (hx_ready) */
+static uint32_t hx_aside(void) { static struct hs_head h; const uint64_t a = hx_free(); uint32_t lo = 0, hi = g_ctx; while (lo < hi) { const uint32_t m = lo + (hi - lo + 1u) / 2u; hs_layout(&h, m); if (a > h.size + HX_SPARE) lo = m; else hi = m - 1u; } return lo; }
 /* the engine's state becomes that of conversation s with as much of the prompt as possible; hxc[s].n says how much. 0, or a failure */
 static int hx_turn_to(int s, const uint32_t *p, uint32_t n) {
     struct hx_conv *c = hxc + s, *o = hxc + hx.now; int e;
     if (hx.now != s && o->n) { /* put the other one aside, if there is room */
-        struct hs_head *h = &hs->h; hs_layout(h, o->n); uint64_t avail = 0; FILE *m = fopen("/proc/meminfo", "r"); char l[128]; while (m && fgets(l, sizeof l, m)) if (!strncmp(l, "MemAvailable:", 13)) avail = strtoull(l + 13, NULL, 10) << 10; if (m) fclose(m);
-        o->fd = avail > h->size + (1ull << 30) ? memfd_create("hexed conversation", MFD_CLOEXEC) : -1;
+        struct hs_head *h = &hs->h; hs_layout(h, o->n);
+        o->fd = hx_free() > h->size + HX_SPARE ? memfd_create("hexed conversation", MFD_CLOEXEC) : -1;
         if (o->fd >= 0 && !ftruncate(o->fd, (off_t)h->size)) { snprintf(hs->path, sizeof hs->path, "/proc/%d/fd/%d", (int)getpid(), o->fd); if ((e = hx_step(HS_SAVE, hx.now, 0, o->n))) return e; o->head = *h; } else { printf("conversation %d: no room to put %u tokens aside\n", hx.now, o->n); hx_drop(o); }
     }
     uint32_t k = 0; const uint32_t most = c->n < n - 1u ? c->n : n - 1u; while (k < most && c->ids[k] == p[k]) k++; /* the last token is always read: its scores begin the answer */
@@ -125,11 +129,12 @@ static int hx_feed(struct hx_conv *c, uint32_t m, int head) { /* the next m toke
 #ifdef SC3_PP_DRAFT
 /* The last m tokens of a prompt, 3 to 8, as a draft whose tokens are all right: one request in place of a batch and two or three single tokens. The scores behind the last one go where a
  * single token leaves its own; they are rounded as those of a checked draft */
-static int hx_tail(struct hx_conv *c, uint32_t m) {
-    const uint32_t nv = hx.vocab; g_bs->want = 1; g_bs->vocab = nv; g_bs->draft = 1; const int no = batch_in(c->ids + c->n, m, c->n); g_bs->want = g_bs->draft = 0; if (no) return -1;
+static int hx_no_tail; /* the library has refused it: never again */
+static int hx_tail(struct hx_conv *c, uint32_t m) { /* 0; 2 refused, nothing read; -1 failed */
+    const uint32_t nv = hx.vocab; g_bs->want = 1; g_bs->vocab = nv; g_bs->draft = 1; g_tail_try = 1; const int no = batch_in(c->ids + c->n, m, c->n); g_bs->want = g_bs->draft = 0; g_tail_try = 0; if (no) { hx_no_tail = no == 2; return no; }
     c->n += m; HX_DRAFT(dr_read(c->n);)
     const float *v = g_bs->v + (size_t)(m - 1u) * nv; uint32_t top = 0; for (uint32_t i = 1; i < nv; i++) if (v[i] > v[top]) top = i;
-    memcpy(sh->scores, v, (size_t)nv * 4u); memcpy(sh->high, BS_HIGH(m - 1u), sizeof sh->high); sh->top = top; return 0;
+    sh->was.n = 0; memcpy(sh->scores, v, (size_t)nv * 4u); memcpy(sh->high, BS_HIGH(m - 1u), sizeof sh->high); sh->top = top; return 0;
 }
 #endif
 /* tests: HX_DUMP=DIR writes the scores behind a prompt to DIR/REQUEST.row */
@@ -158,26 +163,34 @@ static int hx_generate(uint64_t id, const struct hx_generate *g, const uint32_t 
     uint32_t first = 1; while (first < n && p[first] != p[0]) first++; /* a prompt begins with the sign that begins a turn; where it comes again, the first turn has ended */
     if (first < HX_FIRST) first = 0;
     const uint32_t tail = n > HX_TAIL ? n - HX_TAIL : 0u; sh->want = HX_SUMS || HX_DRAFT(g_dr ||) !g_fast || g->temp > 0 || (g->repeat_last_n > 0 && (g->repeat_penalty != 1 || g->presence_penalty != 0));
+    static int turns = -1; static uint32_t turn; if (turns < 0) turns = getenv("QUASAR_TWO_STAGE_TURNS") != NULL; /* tests: every second answer with the whole output matrix, the first one, too */
+    sh->some = !(turns && turn++ % 2u == 0u) && !HX_SUMS && !getenv("HX_DUMP") && (g->temp <= 0 || (g->top_k > 0 && g->top_k <= 20)) && !(g->repeat_last_n > 0 && (g->repeat_penalty != 1 || g->presence_penalty != 0));
+    if (turns) { const char *f = getenv("QUASAR_TWO_STAGE_LOG"); FILE *o = f ? fopen(f, "a") : NULL; if (o) { fprintf(o, "answer %u: %s\n", turn, sh->some ? "two stages" : "whole matrix"); fclose(o); } }
+#ifdef SC3_PP_DRAFT
+usual: /* also from below, when the library does not take the end in one step */
+#endif
     while (c->n < n - 1u && !(stop = hx_stopped(id))) {
         uint32_t to = n - 1u, m = 1; if (first > c->n && first < to) to = first;
         if (tail > c->n && tail < to) to = tail;
 #ifdef SC3_PP_DRAFT
-        if (g_bs && g_pf() & PF_TAIL && n - c->n <= 8u && n - c->n >= 3u) break; /* the rest in one go */
+        if (g_bs && !hx_no_tail && g_pf() & PF_TAIL && n - c->n <= 8u && n - c->n >= 3u) break; /* the rest in one go */
 #endif
         if (g_batch && to - c->n >= 4u) { m = batch_cut(to - c->n); }
         g_end = n; const int no = hx_feed(c, m, 0); g_end = 0; if (no == 2) continue; /* cut it again, even */
         if (no || ((c->n == first || c->n == tail) && hx_mark(s))) { pre_end(); hx_done(id, d, "the engine failed while reading the prompt"); return 1; }
+        if (c->n == n - 1u && getenv("HX_STATE_SUMS") && hx_step(HS_LOOK, s, 0, c->n)) { pre_end(); hx_done(id, d, "no sums of the state"); return 1; } /* tests: the state before a prompt's last token */
         const struct hx_reading r = { d.reused, c->n, n, 0 }; (void)hx_out( HX_READING, id, &r, sizeof r, NULL, 0); hx_busy(id, &b_at, &b_had);
     }
 #ifdef SC3_PP_DRAFT
-    if (!stop && n - c->n > 1u) { if (hx_tail(c, n - c->n)) { pre_end(); hx_done(id, d, "the engine failed while reading the prompt"); return 1; } }
+    if (!stop && n - c->n > 1u) { const int no = hx_tail(c, n - c->n); if (no == 2) goto usual; if (no) { pre_end(); hx_done(id, d, "the engine failed while reading the prompt"); return 1; } }
     else
 #endif
     if (!stop && hx_feed(c, 1, 1)) { pre_end(); hx_done(id, d, "the engine failed while reading the prompt"); return 1; }
     pre_end(); t1 = us(); d.read_ms = (t1 - t0) / 1e3; d.why = HX_CANCELLED; int bad = 0;
     void *z = sh->want ? hx_sampler_new(g, p) : NULL;
 #ifdef HE_DRAFT
-    if (g_dr && !stop) { /* drafting: a step reads the last token and a few guesses, and brings one to eight tokens */
+    static int alone = -1; static uint32_t answers; if (alone < 0) alone = getenv("QUASAR_DRAFT_TURNS") != NULL; const int with = g_dr && !(alone && answers++ % 4u < 2u); step_with = with; /* tests: two answers without the drafter, then two with it, in one start */
+    if (with && !stop) { /* drafting: a step reads the last token and a few guesses, and brings one to eight tokens */
         uint32_t k[DR_M + 1]; int have = 1; memset(&ds, 0, sizeof ds); dr.z = z; hxp.last = 0; hxp.gone = 0;
         if (HX_SUMS) { fprintf(stderr, "SUM %llu %u 0 %016llx\n", (unsigned long long)id, c->n, (unsigned long long)hs_sum(sh->scores, (size_t)hx.vocab * 4u, 0)); /* tests (test/serve_draft.py): the scores behind the prompt */
             hx_dump(id); }
@@ -185,15 +198,15 @@ static int hx_generate(uint64_t id, const struct hx_generate *g, const uint32_t 
         while (!bad) { /* k: chosen, not sent; all but the last are read already */
             int m = 0, eog = 0, full = 0; const uint32_t at = c->n; for (; m < have && !full; m++) { if (he_vocab_is_eog(he.v, k[m])) { eog = 1; break; } d.made++; full = d.made >= g->most || at + (uint32_t)m >= g_ctx; }
             /* the state holds the tokens before the last one that was sent, or all of them before an end of the text */
-            const uint32_t stay = eog ? (uint32_t)m : (uint32_t)m - 1u; memcpy(c->ids + c->n, k, (size_t)stay * 4u); c->n += stay;
+            const uint32_t stay = eog || !m ? (uint32_t)m : (uint32_t)m - 1u; memcpy(c->ids + c->n, k, (size_t)stay * 4u); c->n += stay;
             if (m && hx_pace(id, k, (uint32_t)m)) { hx.end = 1; break; }
             if (eog || full) { d.why = eog ? HX_END : HX_LENGTH; break; }
             if (hx_stopped(id)) break;
-            const uint32_t known = k[m - 1]; if ((have = dr_step(c->ids, c->n, known, k)) < 0) { bad = 1; break; }
+            const uint32_t known = k[m - 1]; if ((have = dr_step(c->ids, c->n, known, k)) < 1) { bad = 1; break; }
             c->ids[c->n++] = known; hx_busy(id, &b_at, &b_had);
         }
-        hx_pace_flush(); dr.z = NULL; stop = 1;
-        if (ds.steps) printf("drafting: %.2f tokens a step, %.2f drafted, %.0f%% kept; a step %.1f ms: draft %.1f, check %.1f, choosing %.2f\n", (double)d.made / ds.steps, (double)ds.drafted / ds.steps, 100. * ds.kept / (ds.drafted + !ds.drafted), ds.all / 1e3 / ds.steps, ds.draft / 1e3 / ds.steps, ds.check / 1e3 / ds.steps, ds.pick / 1e3 / ds.steps);
+        hx_pace_flush(); double as[2] = { 0, 0 }; if (z) hx_sampler_kept(z, as); dr.z = NULL; stop = 1; /* as: what judging drafts as a whole keeps, and one by one */
+        if (ds.steps) printf("drafting: %.2f tokens a step (%+.3f by judging drafts as a whole), %.2f drafted, %.0f%% kept; a step %.1f ms: draft %.1f, check %.1f, choosing %.2f; rule %d\n", (double)d.made / ds.steps, (as[0] - as[1]) / ds.steps, (double)ds.drafted / ds.steps, 100. * ds.kept / (ds.drafted + !ds.drafted), ds.all / 1e3 / ds.steps, ds.draft / 1e3 / ds.steps, ds.check / 1e3 / ds.steps, ds.pick / 1e3 / ds.steps, dc_rule);
     }
 #endif
     if (HX_SUMS && !stop) hx_dump(id);
@@ -210,7 +223,7 @@ static int hx_generate(uint64_t id, const struct hx_generate *g, const uint32_t 
     }
     hx_sampler_free(z); d.answer_ms = (us() - t1) / 1e3; ssd_idle(); if (bad) d.why = HX_ERROR;
     printf("request %llu: conversation %d, prompt %u (kept %u) in %.1f ms, answer %u in %.1f ms, end %u\n", (unsigned long long)id, s, n, d.reused, d.read_ms, d.made, d.answer_ms, d.why);
-    (void)hx_done(id, d, bad ? "the engine failed while answering" : NULL);
+    step_lines(); (void)hx_done(id, d, bad ? "the engine failed while answering" : NULL);
     if (!bad && ftello(he.log) > (4 << 20)) { fflush(stdout); if (!ftruncate(fileno(he.log), 0)) (void)lseek(fileno(he.log), 0, SEEK_SET); } /* a server runs for a long time */
     return bad;
 }
@@ -218,7 +231,7 @@ static int hx_serve(uint32_t vocab) { /* after all sessions have loaded. 0, or 1
     hx.vocab = vocab; hx_load_end(); if (g_stop) return 0;
     for (int i = 0; i < hx.slots; i++) { hxc[i].fd = -1; hxc[i].ids = malloc(((size_t)g_ctx + 1u) * 4u); if (!hxc[i].ids) return 1; }
     if (hs_run(HS_FRESH)) { printf("the state is not empty at the start\n"); return 1; } /* HS_EMPTY relies on it */
-    const struct hx_ready r = { HX_VERSION, vocab, g_ctx, (uint32_t)hx.slots, g_batch, 0 }; if (hx_out( HX_READY, 0, &r, sizeof r, NULL, 0)) return 0;
+    const struct hx_ready r = { HX_VERSION, vocab, g_ctx, (uint32_t)hx.slots, g_batch, hx_aside() + 1u }; if (hx_out( HX_READY, 0, &r, sizeof r, NULL, 0)) return 0;
     ssd_idle(); int rc = 0;
     while (!rc && !hx.end && !g_stop) {
         struct pollfd p = { hx.fd, POLLIN, 0 }; const int k = poll(&p, 1, 500); if (k <= 0) { if (peer_gone()) { printf("another session stopped\n"); rc = 1; } continue; }

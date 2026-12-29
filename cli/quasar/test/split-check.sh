@@ -28,4 +28,18 @@ if grep -q QUASAR_S_LEAN $Q; then # 64 MB less in every session
     export QUASAR_TEST_LINKS=4; pick "four connections, whole work area" $O/low.gguf 14500000000 "5 connections to the NPU needed"
     export QUASAR_S_LEAN=1; pick "four connections, lean work area" $O/low.gguf 14500000000 "4 DSP sessions" "smallest kernels"; unset QUASAR_TEST_LINKS
     pick "lean: one part less" $M 25000000000 "7 DSP sessions" "batch of 4096"; fi
+unset QUASAR_S_LEAN
+python3 -I cli/quasar/test/fake_quant.py $M $O/few.gguf 11200000000 IQ2_XXS Q2_K
+# connections, not memory, are what is short. A batch that was asked for is taken or refused; without one the largest that fits, never none
+few() { local n=$1 c=$2 b=$3 w; shift 3; local e; e=$(QUASAR_TEST_LINKS=4 QUASAR_GEN_TEST_FREE=20000000000 ${b:+env QUASAR_BATCH=$b} timeout 60 $Q --model $O/few.gguf --table $TB --engine $Q --context $c --compact --cache-type-k q4_0 --cache-type-v q4_0 --prompt-ids $I --log /nowhere/x 2>&1 >/dev/null)
+    for w in "$@"; do case "$w" in !*) [[ $e != *"${w#!}"* ]];; *) [[ $e == *"$w"* ]];; esac || { echo "FAIL $n: '$w' in: ${e:0:700}"; bad=1; return; }; done; echo "ok   $n"; }
+few "four connections, chosen" 32768 "" "only 4 safe NPU connections are free" "4 DSP sessions" "in batches of" "!little memory"
+few "four connections, asked for and fits" 32768 256 "4 DSP sessions" "batch of 256" "cannot write there"
+few "four connections, asked for and too large" 32768 768 "batches of 768 tokens do not fit beside a context of 32768" "it takes 5 connections" "What fits: a batch of" "with batches of 768" "!DSP sessions;"
+# the longest context that goes without a batch: no batch beside it, so no start unless single tokens are asked for
+bare() { [[ $(QUASAR_TEST_LINKS=4 QUASAR_GEN_TEST_FREE=20000000000 QUASAR_BATCH=0 timeout 60 $Q --model $O/few.gguf --table $TB --engine $Q --context $1 --compact --cache-type-k q4_0 --cache-type-v q4_0 --prompt-ids $I --log /nowhere/x 2>&1 >/dev/null) == *"4 DSP sessions"* ]]; }
+c=32768; h=65536; while ((h - c > 256)); do m=$(((c + h) / 512 * 256)); if bare $m; then c=$m; else h=$m; fi; done
+few "four connections, $c tokens, no batch fits" $c "" "no prompt batch fits beside a context of $c" "with batches of 512" "-b 0" "!DSP sessions;"
+few "four connections, $c tokens, one at a time asked for" $c 0 "4 DSP sessions" "!in batches of"
+few "four connections, too much even without batches" 100000 "" "connections to the NPU needed" "!-b 0"
 echo "SPLIT CHECK $([ $bad == 0 ] && echo PASS || echo FAIL)"; exit $bad

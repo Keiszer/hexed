@@ -39,9 +39,15 @@ int main(void) {
 #ifdef ONLY_ADD
     o.x = 0;
 #endif
+#ifdef FAR
+    o.far = 1;
+#endif
     if (sc3_pph_reset(&o)) { printf("FAIL reset\n"); return 1; }
+#ifdef FAR
+    if (!o.far) { printf("FAIL not by DMA\n"); return 1; }
+#endif
     uint32_t done = 0, idle = 0; int rc = 0;
-    while (done != 255u && rc >= 0) { int moved = 0; for (unsigned t = 0; t < 8 && rc >= 0; t++) { if (done >> t & 1) continue; const uint32_t k = sc3_pph_kind(&o, t); const unsigned long long a = hexagon_sim_read_pcycles(), s1 = soft; rc = sc3_pph_poll(&o, rg + t, t); if (t < 7) busy[k] += hexagon_sim_read_pcycles() - a - (soft - s1); if (rc == 2) done |= 1u << t; moved |= rc != 0; }
+    while (done != (2u << SC3_PP_VEC) - 1u && rc >= 0) { int moved = 0; for (unsigned t = 0; t <= SC3_PP_VEC && rc >= 0; t++) { if (done >> t & 1) continue; const uint32_t k = sc3_pph_kind(&o, t); const unsigned long long a = hexagon_sim_read_pcycles(), s1 = soft; rc = sc3_pph_poll(&o, rg + t, t); if (t < SC3_PP_VEC) busy[k] += hexagon_sim_read_pcycles() - a - (soft - s1); if (rc == 2) done |= 1u << t; moved |= rc != 0; }
         idle = moved ? 0 : idle + 1; if (idle > 40) { printf("FAIL no thread can go on\n"); return 1; } }
 #ifdef BADX
     printf("rc %d\n%s\n", rc, rc == -55 ? "PASS" : "FAIL"); return rc != -55;

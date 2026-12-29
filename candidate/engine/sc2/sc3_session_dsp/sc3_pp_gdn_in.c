@@ -46,6 +46,9 @@ void sc3_ppl_ba_side(const struct sc3_pxf *p, uint32_t k, uint32_t tid) {
 #endif
 /* BF16 rows -> tiles of fp16: vector v of tile k of strip s holds columns 32 k + 2 v and + 1 of its 32 rows */
 int sc3_ppl_tiles(const struct sc3_ppl *o, uint32_t tid) {
+#ifdef SC3_ALIGN128
+    __asm__ __volatile__(".rept 16\n{ nop }\n.endr"); /* 64 bytes: without them a long loop ends in a bad place (sim-test/loop-starts.py); 32 vanish in the compiler's own alignment further on */
+#endif
     if (tid == 0u) { for (uint32_t h = 0; h < 32u; h++) if (!(o->a[h] < 0.0f)) return -56;
         gate_table(o->vtcm + SC3_PPL_CV_GATE); } /* for the convolution in IN */
 #ifdef SC3_PP_SMALL
@@ -106,7 +109,7 @@ INL HVX_Vector squares(const HVX_Vector y[2]) { const HVX_VectorPair a = Q6_Wqf3
 INL HVX_Vector scales(HVX_Vector m, float eps) { const HVX_Vector r = rsqrt(ADD(m, fl(eps))); return Q6_Vhf_vcvt_VsfVsf(r, r); }
 /* Channels by heads of 128: 16 of q, 16 of k, 32 of v. Every thread has its own heads, for all tokens, in place; h[i] are the inputs 3 - i tokens ago. */
 void sc3_ppl_conv(const struct sc3_ppl *o, uint32_t tid) {
-    const uint32_t h0 = 64u * tid / SC3_PPL_HVX, h1 = 64u * (tid + 1u) / SC3_PPL_HVX, n = (h1 - h0) * 2u; HVX_Vector (*w)[20] = (HVX_Vector (*)[20])(o->vtcm + tid * SC3_PPL_CONV_B), (*p)[20] = w + 4; /* VTCM is free in this phase; the threads have 16 KB of stack */ const float *rg = o->ring + h0 * 128u, *cw = o->conv + h0 * 128u;
+    const uint32_t h0 = 64u * tid / SC3_PPL_HVX, h1 = 64u * (tid + 1u) / SC3_PPL_HVX, n = (h1 - h0) * 2u; _Static_assert(SC3_PPL_CONV_N <= 40u, "results of a token"); HVX_Vector (*w)[SC3_PPL_CONV_N] = (HVX_Vector (*)[SC3_PPL_CONV_N])(o->vtcm + tid * SC3_PPL_CONV_B), (*p)[SC3_PPL_CONV_N] = w + 4; /* VTCM is free in this phase; the threads have 16 KB of stack */ const float *rg = o->ring + h0 * 128u, *cw = o->conv + h0 * 128u;
     for (uint32_t i = 0; i < n; i++) { for (uint32_t k = 0; k < 4u; k++) { const HVX_Vector *c = (const HVX_Vector *)(cw + k * 8192u) + 2u * i; w[k][i] = pack(c[0], c[1]); } for (uint32_t k = 0; k < 3u; k++) { const HVX_Vector *c = (const HVX_Vector *)(rg + k * 8192u) + 2u * i; p[k][i] = pack(c[0], c[1]); } }
     const HVX_Vector *gt = w[7]; HVX_Vector *st = w[7] + 3, *q2 = st + 40; gate_table((uint8_t *)w[7]); const HVX_Vector t2 = Q6_Vh_vsub_VhVh(Q6_V_vzero(), gt[2]);
     const uint32_t nq = h0 >= 32u ? 0u : 2u * (le(h1, 32u) - h0); /* vectors of q and k */
@@ -228,6 +231,58 @@ void sc3_ppl_coef(const struct sc3_ppl *o, uint32_t tid) {
         for (uint32_t t = 0; t < 32u; t++) a[t] = t < n ? elem_exp2_hvx(MUL(softplus(ADD(Q6_V_hi_W(wide(x[t])), dt)), sa)) : Q6_V_vzero();
         turn(d, a); }
 }
+void sc3_pp_to_hf_pair(__fp16 *y, const float *x) { const HVX_Vector *s = (const HVX_Vector *)x; *(HVX_Vector *)y = pack(s[0], s[1]); }
 void sc3_pp_to_hf(__fp16 *y, const float *x) { HVX_Vector *d = (HVX_Vector *)y; const HVX_Vector *s = (const HVX_Vector *)x; for (uint32_t i = 0; i < 32u; i++) d[i] = pack(s[2u * i], s[2u * i + 1u]); }
 void sc3_pp_to_sf(float *y, const __fp16 *x) { HVX_Vector *d = (HVX_Vector *)y; const HVX_Vector *s = (const HVX_Vector *)x; for (uint32_t i = 0; i < 32u; i++) { const HVX_VectorPair w = wide(s[i]); d[2u * i] = Q6_V_lo_W(w); d[2u * i + 1u] = Q6_V_hi_W(w); } }
 void sc3_ppl_flush(void) { qurt_mem_cache_clean((qurt_addr_t)0, 0, QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL, QURT_MEM_DCACHE); }
+#ifdef SC3_STEPS
+/* ---- layers of other sizes: sc3_pp_gdn_any.h ---- */
+#include "sc3_pp_gdn_any.h"
+int sc3_ppd_reset(struct sc3_ppd *o) {
+    const uint32_t C = (2u * SC3_PPD_Q + o->V) * 128u; if (!o->M || o->M > 8192u || !o->V || o->V > SC3_PPD_MAX_V || !o->vtcm || ((uintptr_t)o->vtcm & 127u)) return -77;
+    if (o->what == SC3_PPD_CONV) { if (!o->x || !o->taps || !o->ring || o->xs < C || o->xs % 64u || !(o->eps > 0.0f) || (((uintptr_t)o->x | (uintptr_t)o->taps | (uintptr_t)o->ring) & 127u)) return -77; gate_table(o->vtcm); }
+    else if (o->what == SC3_PPD_COEF) { if (!o->ba || !o->dt || !o->a || !o->beta || !o->d || o->bs % 64u || o->bs < 2u * o->V || (((uintptr_t)o->ba | (uintptr_t)o->dt | (uintptr_t)o->a | (uintptr_t)o->beta | (uintptr_t)o->d) & 127u)) return -77;
+        for (uint32_t h = 0; h < o->V; h++) if (!(o->a[h] < 0.0f)) return -56; }
+    else if (o->what == SC3_PPD_GATE) { if (!o->x || !o->z || o->xs < o->V * 128u || o->zs < o->V * 128u || (o->xs | o->zs) % 64u || (((uintptr_t)o->x | (uintptr_t)o->z) & 127u)) return -77; }
+    else return -77;
+    atomic_store(&o->next, 0u); return 0;
+}
+/* eight heads of a token */
+static void any_gate(const struct sc3_ppd *o, uint32_t t, uint32_t e) {
+    HVX_Vector *x = (HVX_Vector *)(o->x + (size_t)t * o->xs); const HVX_Vector *z = (const HVX_Vector *)(o->z + (size_t)t * o->zs); const uint32_t a = 16u * e, b = le(a + 16u, 2u * o->V);
+    if (t + 1u < o->M) { l2f((const uint8_t *)(x + a) + o->xs * 2u, 128u, 128u, b - a); l2f((const uint8_t *)(z + a) + o->zs * 2u, 128u, 128u, b - a); }
+    for (uint32_t i = a; i < b; i++) x[i] = times(x[i], z[i]);
+}
+/* one head, all tokens */
+static void any_conv(const struct sc3_ppd *o, uint32_t h) {
+    const uint32_t C = (2u * SC3_PPD_Q + o->V) * 128u, unit = h < 2u * SC3_PPD_Q; HVX_Vector w[4][2], p[3][2]; const HVX_Vector *gt = (const HVX_Vector *)o->vtcm; const HVX_Vector t2 = Q6_Vh_vsub_VhVh(Q6_V_vzero(), gt[2]);
+    for (uint32_t i = 0; i < 2u; i++) { for (uint32_t k = 0; k < 4u; k++) { const HVX_Vector *c = (const HVX_Vector *)(o->taps + (size_t)k * C + h * 128u) + 2u * i; w[k][i] = pack(c[0], c[1]); }
+        for (uint32_t k = 0; k < 3u; k++) { const HVX_Vector *c = (const HVX_Vector *)(o->ring + (size_t)k * C + h * 128u) + 2u * i; p[k][i] = pack(c[0], c[1]); } }
+    uint32_t a = 0, b = 1, c = 2; /* oldest to newest */
+    for (uint32_t t = 0; t < o->M; t++) { HVX_Vector *y = (HVX_Vector *)(o->x + (size_t)t * o->xs + h * 128u);
+        if (t % 16u == 0u && t + 16u < o->M) l2f(y + 16u * (o->xs / 64u), 256u, o->xs * 2u, le(16u, o->M - t - 16u));
+        const HVX_Vector x0 = y[0], x1 = y[1], z[2] = { taps(p[a][0], p[b][0], p[c][0], x0, w[0][0], w[1][0], w[2][0], w[3][0]), taps(p[a][1], p[b][1], p[c][1], x1, w[0][1], w[1][1], w[2][1], w[3][1]) }; HVX_Vector s[2];
+        silu(s, z, gt, t2); p[a][0] = x0; p[a][1] = x1;
+        if (unit) { HVX_Vector q = squares(s); for (uint32_t r = 64u; r >= 4u; r /= 2u) q = ADD(q, Q6_V_vror_VR(q, r)); q = scales(q, o->eps); s[0] = times(s[0], q); s[1] = times(s[1], q); }
+        y[0] = s[0]; y[1] = s[1]; { const uint32_t q = a; a = b; b = c; c = q; } }
+    const uint32_t od[3] = { a, b, c }; for (uint32_t k = 0; k < 3u; k++) for (uint32_t i = 0; i < 2u; i++) { const HVX_VectorPair q = wide(p[od[k]][i]); HVX_Vector *d = (HVX_Vector *)(o->ring + (size_t)k * C + h * 128u) + 2u * i; d[0] = Q6_V_lo_W(q); d[1] = Q6_V_hi_W(q); }
+}
+/* 32 tokens of the 32 heads of a block */
+static void any_coef(const struct sc3_ppd *o, uint32_t c, uint32_t block) {
+    const uint32_t nc = (o->M + 31u) / 32u, n = le(32u, o->M - 32u * c), h = 32u * block; const HVX_Vector dt = ((const HVX_Vector *)o->dt)[block], sa = MUL(((const HVX_Vector *)o->a)[block], fl(1.4426950409f)); HVX_Vector a[32];
+    HVX_Vector *b = (HVX_Vector *)o->beta + 32u * ((size_t)block * nc + c), *d = (HVX_Vector *)o->d + 32u * ((size_t)block * nc + c); const __fp16 *x = o->ba + (size_t)c * 32u * o->bs;
+#define ROW(t, at) Q6_V_lo_W(wide(*(const HVX_UVector *)(x + (size_t)(t) * o->bs + (at))))
+    for (uint32_t t = 0; t < 32u; t++) a[t] = t < n ? elem_sigmoid_hvx(ROW(t, h)) : Q6_V_vzero();
+    turn(b, a);
+    for (uint32_t t = 0; t < 32u; t++) a[t] = t < n ? elem_exp2_hvx(MUL(softplus(ADD(ROW(t, o->V + h), dt)), sa)) : Q6_V_vzero();
+    turn(d, a);
+#undef ROW
+}
+int sc3_ppd_poll(struct sc3_ppd *o, uint32_t tid) {
+    if (tid >= SC3_PPL_HVX) return 2;
+    const uint32_t k = atomic_fetch_add_explicit(&o->next, 1u, memory_order_relaxed), nc = (o->M + 31u) / 32u;
+    if (o->what == SC3_PPD_CONV) { if (k >= 2u * SC3_PPD_Q + o->V) return 2; any_conv(o, k); return 1; }
+    if (o->what == SC3_PPD_GATE) { const uint32_t e = (o->V + 7u) / 8u; if (k >= o->M * e) return 2; any_gate(o, k / e, k % e); return 1; }
+    if (k >= nc * SC3_PPD_ROUNDS(o->V)) return 2; any_coef(o, k % nc, k / nc); return 1;
+}
+#endif

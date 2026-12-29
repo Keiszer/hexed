@@ -8,6 +8,6 @@ soft = cut('static int p_soft(', '\n}\n') + '\n}\n'; rest = s[s.index('static in
 body = places + cut('/* ---- the stream ---- */', 'static int hmx_phase(') + rest
 i = body.index('static uint32_t blk_of('); body = body[:i] + '#include "ctl_parts.h"\n' + body[i:]; j = body.index('/* what has arrived; then'); body = body[:j] + soft + '#include "ctl_phases.h"\n' + body[j:]
 F = {'free': ('get(&o->freed) + SLOTS)', 'get(&o->freed) + SLOTS + 1u)'), 'here': ('== s + 1u; }', '!= 0u; }'), 'params': ('<= get(&o->secs) + 1u)', '<= get(&o->secs) + 2u)'),
-     'stored': ('return !o->th[tid].store;', 'return 1;'), 'group': ('low / per * SC3_DF2_GROUP; if', '(low + 8u) / per * SC3_DF2_GROUP; if'), 'overlay': ('le(l + 2u, SC3_DF2_RUN)', 'le(l + 3u, SC3_DF2_RUN)'), 'unit': ('if (get(&o->prog[t]) <= s) return 0;', 'if (t != 3u && get(&o->prog[t]) <= s) return 0;'), 'vectors': ('if (get(&o->hmx) + (k == SC3_DF2P_SELECT) < s', 'if (get(&o->hmx) + 1u < s')}
+     'stored': ('return !o->th[tid].store;', 'return 1;'), 'group': ('low / per * gr; if', '(low + 8u) / per * gr; if'), 'overlay': ('le(l + 2u, SC3_DF2_RUN)', 'le(l + 3u, SC3_DF2_RUN)'), 'unit': ('if (get(&o->prog[t]) <= s) return 0;', 'if (t != 3u && get(&o->prog[t]) <= s) return 0;'), 'vectors': ('if (get(&o->hmx) + (k == SC3_DF2P_SELECT) < s', 'if (get(&o->hmx) + 1u < s')}
 if len(sys.argv) > 2: a, b = F[sys.argv[2]]; assert body.count(a) == 1, (sys.argv[2], body.count(a)); body = body.replace(a, b)
 open(sys.argv[1], 'w').write(body)

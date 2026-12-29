@@ -53,6 +53,13 @@ def code(r): return r[0], r[1]['error']['code'] if isinstance(r[1], dict) and 'e
 TOOL = [{'type': 'function', 'function': {'name': 'run', 'description': 'runs', 'parameters': {'type': 'object', 'properties': {'cmd': {'type': 'string'}, 'n': {'type': 'integer'}}}}}]
 CALL = '<tool_call>\n<function=run>\n<parameter=cmd>\nls "x"\n</parameter>\n<parameter=n>\n3\n</parameter>\n</function>\n</tool_call>'
 
+def memory(p): # what the start says when there is too little memory to keep a second conversation
+    said = lambda: [l for l in open(p.d+'/out').read().split('\n') if 'conversation' in l and 'note' in l]
+    def go(aside, **k): p.start(fake={'aside': aside}, **k); time.sleep(.5*W); n = said(); p.stop(); return n
+    n = go(1); p.check('no memory for a second conversation is said once at the start', len(n) == 1 and 'too little free memory' in n[0], n)
+    n = go(2351); p.check('or up to which length one is kept', len(n) == 1 and 'more than about 2300 tokens' in n[0], n)
+    p.check('nothing is said with enough memory', go(4097) == [], said()); p.check('nor by an engine that does not know', go(0) == [], said())
+    p.check('nor if only one conversation is wanted', go(1, conf={'server': {'conversations': 1}}) == [], said())
 def api(p):
     t = p.start('--temp', '0.5', '--seed', '9'); p.check('key file', p.key and len(p.key) == 64 and os.stat(p.d+'/home/.config/hexed/api-key').st_mode & 0o777 == 0o600 and p.key not in t, t); p.check('the engine does not get the key', 'environment: no' in open(p.d+'/home/.local/state/hexed/hexed.log').read())
     r = p.ask('/v1/models'); p.check('models', r[0] == 200 and r[1]['data'][0]['id'] == 'm' and r[1]['data'][0]['context_window'] == 4096, r); p.check('model', p.ask('/v1/models/m')[1]['id'] == 'm' and code(p.ask('/v1/models/x')) == (404, 'model_not_found'))
@@ -200,7 +207,7 @@ def remembers(p): # a deployed folder keeps its settings itself; a start without
     r = subprocess.run([d+'/hexed', 'config', 'init'], capture_output=True, text=True, env=p.env()); c = read(X); p.check('config init takes the model of the last start', r.returncode == 0 and c['here']['args']['model'] == os.path.realpath(M), r, c); os.unlink(X); os.unlink(L); r = subprocess.run([d+'/hexed', 'config', 'init'], capture_output=True, text=True, env=p.env()); c = read(X); p.check('or leaves it to be filled in', r.returncode == 0 and c['here']['args']['model'] == '' and c['everywhere']['args']['table'] == '' and show()['model'][0] is None, c, show()); t = go(); p.check('and says where', 'no model to load' in t and X in t, t)
     os.chmod(d+'/configs', 0o777); r = subprocess.run([d+'/hexed', 'config', 'path'], capture_output=True, text=True, env=p.env()); p.check('a folder that others can write to is not used', '.config/hexed' in r.stdout, r)
 
-parts = {f.__name__: f for f in (api, stream, queue, crash, safety, life, remembers)}; names = sys.argv[3:] or list(parts)
+parts = {f.__name__: f for f in (api, stream, queue, crash, safety, life, remembers, memory)}; names = sys.argv[3:] or list(parts)
 def run(n):
     p = Part(n); t = time.time()
     try: parts[n](p)

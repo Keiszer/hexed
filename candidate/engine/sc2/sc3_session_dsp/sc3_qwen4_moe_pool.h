@@ -75,6 +75,9 @@ struct sc3_moep_job {
     const uint8_t *router_at;    /* the router's strips are already queued, router_t bytes apart by thread; or NULL */
     uint32_t router_t;
 #endif
+#ifdef SC3_QWEN4_MOE_STREAM
+    struct sc3_moep_slots { uint32_t slot, depth, at, sh, on; } lay; /* a thread's slots, by sc3_moeo_reset: bytes between two shares, how many, where the shared ones begin, bytes between those two; 1: this layer goes by whole shares */
+#endif
 };
 /* Prepare both act images of x. Caller holds HVX. 0 or negative. */
 int sc3_moep_begin(struct sc3_moep_job *j);

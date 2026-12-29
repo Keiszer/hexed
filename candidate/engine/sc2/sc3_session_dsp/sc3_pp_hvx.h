@@ -26,10 +26,22 @@ INL HVX_Vector times(HVX_Vector a, HVX_Vector b) { return Q6_Vhf_equals_Wqf32(HM
 /* 64 halves in order -> 32 + 32 floats in order, and back */
 INL HVX_VectorPair wide(HVX_Vector h) { const HVX_VectorPair w = Q6_Wsf_vcvt_Vhf(h); return Q6_W_vshuff_VVR(Q6_V_hi_W(w), Q6_V_lo_W(w), -4); }
 INL HVX_Vector pack(HVX_Vector a, HVX_Vector b) { const HVX_VectorPair w = Q6_W_vdeal_VVR(b, a, -4); return Q6_Vhf_vcvt_VsfVsf(Q6_V_lo_W(w), Q6_V_hi_W(w)); }
-INL void flip32(HVX_Vector *a) { /* 32 x 32 words, transposed */
-    HVX_Vector b[32]; HVX_Vector *s = a, *d = b;
-    for (int n = 0; n < 5; n++) { for (int i = 0; i < 16; i++) { const HVX_VectorPair w = Q6_W_vshuff_VVR(s[i + 16], s[i], -4); d[2 * i] = Q6_V_lo_W(w); d[2 * i + 1] = Q6_V_hi_W(w); } HVX_Vector *t = s; s = d; d = t; }
-    for (int i = 0; i < 32; i++) a[i] = b[i];
+INL void flip32(HVX_Vector *a) { /* 32 x 32 words, transposed: five times rows i and i + 16 woven to 2 i and 2 i + 1, three of them at once in registers for rows that differ in their upper three bits, then the other two */
+    HVX_Vector b[32];
+#define WEAVE(n) do { HVX_Vector y_[n]; _Pragma("unroll") for (uint32_t i_ = 0; i_ < (n) / 2u; i_++) { const HVX_VectorPair w_ = Q6_W_vshuff_VVR(x[i_ + (n) / 2u], x[i_], -4); y_[2u * i_] = Q6_V_lo_W(w_); y_[2u * i_ + 1u] = Q6_V_hi_W(w_); } _Pragma("unroll") for (uint32_t i_ = 0; i_ < (n); i_++) x[i_] = y_[i_]; } while (0)
+    for (uint32_t g = 0; g < 4u; g++) { HVX_Vector x[8];
+        #pragma unroll
+        for (uint32_t k = 0; k < 8u; k++) x[k] = a[4u * k + g];
+        WEAVE(8u); WEAVE(8u); WEAVE(8u);
+        #pragma unroll
+        for (uint32_t k = 0; k < 8u; k++) b[8u * g + k] = x[k]; }
+    for (uint32_t g = 0; g < 8u; g++) { HVX_Vector x[4];
+        #pragma unroll
+        for (uint32_t k = 0; k < 4u; k++) x[k] = b[8u * k + g];
+        WEAVE(4u); WEAVE(4u);
+        #pragma unroll
+        for (uint32_t k = 0; k < 4u; k++) a[4u * g + k] = x[k]; }
+#undef WEAVE
 }
 /* n / (1 + exp(-g)) for half precision, as in the MoE block */
 INL HVX_Vector over_gate(HVX_Vector n, HVX_Vector g) {

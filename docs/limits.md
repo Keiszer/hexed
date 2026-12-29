@@ -8,6 +8,10 @@ hexed is experimental. **Save your work before you use it.**
   some of these cases, not in all; in one, an NPU program was just starting.
 - On a Snapdragon 8 Elite (Odin 3 Portal) a fault in this area can stop the whole device. **Never load a model there with `v0.1.0-pre.1`.**
 
+- **On the Odin 3 Portal, never start a second hexed beside a running one** (`hexed-engine --npu` counts, too): it can stop the whole device.
+
+- On the Odin 3 Portal a `--power-mode` below `burst` does not hold while writing: the NPU goes to its full clock. It holds while reading prompts.
+
 ## What does not run
 
 - Snapdragon X, first generation (Hexagon v73), Snapdragon 8 Gen 2 and 8 Gen 3, Windows, Android.
@@ -35,3 +39,7 @@ hexed is experimental. **Save your work before you use it.**
 
 Long sessions, sleep while hexed runs, games beside it, long contexts on the 8 Elite, drafting above about 10,000 tokens of context in
 accuracy tests, other Linux distributions than the two used.
+
+## `hexed here`
+
+- An extension of your own Pi that needs a program outside the sandbox can fail there; `hexed here -- -p "..."` then ends with an error. Switch it off with `hexed extensions`.

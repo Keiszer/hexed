@@ -14,12 +14,13 @@
  * to, one token at a time. */
 #include <stdatomic.h>
 #include "sc3_quasar_kern.h"
-#define SC3_PPM_HVX   7u
+#include "sc3_pp_vec.h"
+#define SC3_PPM_HVX   SC3_PP_VEC
 #define SC3_PPM_ROWS  256u  /* tokens per pass */
 #define SC3_PPM_TOPK  8u
 #define SC3_PPM_K     2048u
 #define SC3_PPM_H     512u
-#define SC3_PPM_MAX_M 8192u
+#define SC3_PPM_MAX_M 16384u
 #define SC3_PPM_MAX_E 256u
 #define SC3_PPM_ENT   (SC3_PPM_TOPK + 1u) /* results per token: the experts by rank, then the shared expert */
 #define SC3_PPM_NF    6u    /* decoded chunks */
@@ -64,6 +65,15 @@
 _Static_assert(SC3_PPM_ROWSI % 32u == 0u && SC3_PPM_BK + SC3_PPM_NFI * 4096u <= 2u * SC3_PPM_ACT_B && SC3_PPM_F16 + SC3_PPM_NFI * SC3_PPM_INT_B <= SC3_PPM_RAW && SC3_PPM_XQ + 14u * 16384u <= SC3_PPM_RAW, "batched MoE map, integers");
 #endif
 _Static_assert(SC3_PPM_VTCM <= 0x800000u && 7u * 2u * SC3_PPM_SUMS * SC3_PPM_SUM_B <= SC3_PPM_VTCM && SC3_PPM_LOG + 2u * SC3_PPM_LOG_B <= SC3_PPM_GV && (SC3_PPM_RAW_B & 127u) == 0u, "batched MoE map");
+/* A thread's transfers end in the order they were asked for, so a few rows of results wait for the stored chunk before them, and with 2 slots the thread waits, too. With integers a pass
+ * has at most 224 tokens, which leaves the last 8 KB of every 64 KB of G, U, HID and OUT empty: 28 pieces. With them (deep) a thread has SC3_PPM_DEEP slots of 8 rows */
+#ifdef SC3_PP_INT
+#define SC3_PPM_DEEP   7u
+#define SC3_PPM_DEEP_R 8u
+_Static_assert(SC3_PPM_ROWSI <= 224u && SC3_PPM_U == SC3_PPM_G + 0x40000u && SC3_PPM_HID == SC3_PPM_U + 0x40000u && SC3_PPM_OUT == SC3_PPM_HID + 0x40000u && SC3_PPM_OUT_B == 0x40000u && 3u * SC3_PPM_DEEP_R <= SC3_PPM_SLOTS * SC3_PPM_SLOT_R, "slots in the gaps");
+#else
+#define SC3_PPM_DEEP   SC3_PPM_SLOTS
+#endif
 enum { SC3_PPM_GATE, SC3_PPM_UP, SC3_PPM_DOWN };
 #define SC3_PPM_PROBS_B(M) ((M) > 4096u ? 2u * (M) : 8192u)
 struct sc3_ppm_pass { uint32_t e, first, n, set; }; /* set: experts begun before this pass; passes of the same one follow each other */
@@ -72,6 +82,8 @@ struct sc3_ppm {
     /* set by the caller; pointers 128-aligned */
     uint8_t *vtcm;
     uint32_t M, n_exp;                    /* tokens, experts */
+    uint32_t lean;                        /* 1: the shared expert's results replace x */
+    uint32_t deep;                        /* 1: see SC3_PP_DEEP */
     uint32_t mode[2][3], router_mode;     /* [0] experts, [1] shared expert */
     uint64_t base[2][3], stride[3], router; /* addresses of the weights; stride: from one expert to the next */
     const float *gate_vec;                /* [2048], the shared expert's gate */
@@ -91,7 +103,7 @@ struct sc3_ppm {
     struct { dma_ring *r; uint32_t k; } load[SC3_PPM_NRAW]; /* the transfer of the chunk that ask names: any thread may look whether it is done */
     atomic_int err;
     struct sc3_ppm_ctr prog[SC3_PPM_HVX], hmx, raw[SC3_PPM_NRAW], ask[SC3_PPM_NRAW], rw, land[2], sort[3]; /* sort: threads that have counted their tokens, the plan is there, threads that have placed theirs; land: threads whose inputs are there, over all passes of a buffer */
-    struct { _Alignas(128) uint32_t seq, sub, pushed, popped, in[2], wq, slot, out[SC3_PPM_SLOTS];
+    struct { _Alignas(128) uint32_t seq, sub, pushed, popped, in[2], wq, slot, out[SC3_PPM_DEEP];
 #ifdef SC3_PP_PROF
         uint32_t why; uint64_t dma; /* why a decoding step waits: SC3_PPM_WHY_*; ticks spent waiting for transfers inside steps */
 #endif

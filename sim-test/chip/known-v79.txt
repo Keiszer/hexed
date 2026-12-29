@@ -1,4 +1,4 @@
-# Functions that a library may ask for on the NPU of a Snapdragon 8 Elite (cDSP, unsigned process), as found on an AYN Odin 3 Portal on 2026-12-26.
+# Functions that a library may ask for on the NPU of a Snapdragon 8 Elite (cDSP, unsigned process), as found on an AYN Odin 3 Portal on 2026-12-26; memmove: a library that asks for it ran there on 2026-12-27.
 # Only names this engine uses or has used. qurt_sem_down_timed and compute_resource_attr_init_v2 are NOT there.
 HAP_debug
 HAP_debug_v2
@@ -54,6 +54,8 @@ log1p
 lrintf
 memalign
 memcpy
+memcmp
+memmove
 memset
 qurt_futex_wait
 qurt_futex_wake

@@ -19,11 +19,19 @@
 #define SC3_MOEA_TOPK   32u
 #define SC3_MOEA_NEXP   512u /* the answer area holds the ids 2048 bytes after the logits */
 #define SC3_MOEA_WIDTH  4096u
+#ifdef SC3_STEPS
+#define SC3_MOEA_FFN    8192u /* the most an expert may be wide */
+#define SC3_MOEA_STREAM 8192u /* and the residual */
+#else
+#define SC3_MOEA_FFN    SC3_MOEA_WIDTH
+#define SC3_MOEA_STREAM SC3_MOEA_WIDTH
+#endif
 #define SC3_MOEA_VTCM   0x800000u /* what a session acquires; startup checks run before it has it */
 /* matrices of a layer, in the order of struct sc3_moe_layer */
 enum { SC3_MOEA_ROUTER = 0, SC3_MOEA_GATE, SC3_MOEA_UP, SC3_MOEA_DOWN, SC3_MOEA_SH_GATE, SC3_MOEA_SH_UP, SC3_MOEA_SH_DOWN };
 /* phases; every thread finishes one before any starts the next */
-enum { SC3_MOEA_PH_ROUTER0 = 16, SC3_MOEA_PH_ROUTER, SC3_MOEA_PH_STAGE, SC3_MOEA_PH_GU, SC3_MOEA_PH_SWIGLU, SC3_MOEA_PH_DOWN, SC3_MOEA_PH_CANCEL };
+enum { SC3_MOEA_PH_ROUTER0 = 16, SC3_MOEA_PH_ROUTER, SC3_MOEA_PH_STAGE, SC3_MOEA_PH_GU, SC3_MOEA_PH_SWIGLU, SC3_MOEA_PH_DOWN, SC3_MOEA_PH_CANCEL, SC3_MOEA_PH_ALL };
+/* PH_ALL (SC3_STEPS): STAGE to DOWN in one go, without a shared expert. The first weights load while the inputs are staged, down's while the products are formed; the threads meet three times inside. The same results. Before it: sc3_moea_all */
 /* why a layer is refused */
 enum { SC3_MOEA_OK = 0, SC3_MOEA_E_EXPERTS, SC3_MOEA_E_USED, SC3_MOEA_E_WIDTH, SC3_MOEA_E_FFN, SC3_MOEA_E_SHARED, SC3_MOEA_E_FORMAT, SC3_MOEA_E_ROUTER, SC3_MOEA_E_FIT };
 
@@ -45,6 +53,10 @@ struct sc3_moea {
     float wgt[SC3_MOEA_TOPK];
     const float *x, *gate_vec;      /* [D]; gate_vec NULL: the shared expert counts fully */
     float *logits, *out;            /* [n_experts rounded up to 32], [D]; 128-byte aligned */
+#ifdef SC3_STEPS
+    uint32_t act; /* of the gate, SC3_ACT_*; 0: SiLU */
+    atomic_int err; atomic_uint met[3]; uint64_t t[4]; /* the first error; threads that arrived at each meeting; when the last thread was through STAGE, GU, SWIGLU, DOWN, in ticks */
+#endif
     float dot, g;                   /* g: set by the caller between GU and DOWN */
 };
 /* 0 and the map, or SC3_MOEA_E_*. */
@@ -52,4 +64,16 @@ int sc3_moea_plan(const struct sc3_moea_size *z, uint32_t vtcm_size, struct sc3_
 /* One thread's share of j->phase. Caller holds HVX. 0 or negative; the thread's transfers are finished either way, except
  * after ROUTER0: once all threads returned 0 from it they run ROUTER, otherwise CANCEL. */
 int sc3_moea_worker(struct sc3_moea *j, dma_ring *r, uint32_t tid);
+#ifdef SC3_STEPS
+static inline void sc3_moea_all(struct sc3_moea *j) { j->phase = SC3_MOEA_PH_ALL; atomic_store(&j->next, 0u); atomic_store(&j->err, 0); for (int i = 0; i < 3; i++) atomic_store(&j->met[i], 0u); }
+/* Up to SC3_MATS matrices times the same x in one go (queries, keys, values and gates): the threads stream all their strips one after another instead of meeting after every matrix. The same results as sc3_qk_start and sc3_qk_finish */
+#define SC3_MATS 6u
+struct sc3_mats {
+    uint8_t *vtcm; const float *x; uint32_t K, n;                                       /* the caller's; x [K] and every out 128-byte aligned */
+    struct { uint64_t w; float *out; uint32_t mode, R, act; } m[SC3_MATS];              /* R a multiple of 32; act: the plan's, the staged x, one for equal formats */
+    uint32_t slot, depth, slot_t; atomic_uint met; atomic_int err;
+};
+int sc3_mats_plan(struct sc3_mats *o, uint32_t vtcm_size); /* 0, or -77: not in one go. Before every use */
+int sc3_mats_worker(struct sc3_mats *o, dma_ring *r, uint32_t tid); /* as sc3_moea_worker */
+#endif
 #endif

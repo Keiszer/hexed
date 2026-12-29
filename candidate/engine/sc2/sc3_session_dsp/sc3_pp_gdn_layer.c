@@ -20,7 +20,7 @@ static uint32_t few(struct sc3_ppl *o, uint32_t p) {
     if (o->M > SC3_PPG_FEW || !FEW_ON(SC3_FEW_MATRIX) || (in && !FEW_ON(SC3_FEW_BA)) || sc3_pxf_reset(f, &o->u.mat, in ? SC3_PPL_CV : SC3_PPG_SCL)) return 0u;
     f->arg = o;
     if (in) { f->nu = 96u; f->ps = 2u; f->ntake = 64u; f->take = sc3_ppl_conv_few; f->nahead = SC3_PPL_AHEAD; f->ahead = sc3_ppl_conv_ahead;
-        f->nside = 2u * o->M; f->side = sc3_ppl_ba_side; f->side_w = (uint64_t)(uintptr_t)o->ba; f->side_v = o->vtcm + SC3_PPL_BW; f->side_b = 262144u; }
+        f->nside = 2u * o->M; f->side = sc3_ppl_ba_side; f->side_w = (uint64_t)(uintptr_t)o->ba; f->side_v = o->vtcm + SC3_PPL_BW; f->side_b = 262144u; f->top = o->in_top; f->top_have = o->in_top_have; }
     else if ((o->carry_on = o->carry && sc3_pxf_gap(f, SC3_PPL_NEXT_AT, SC3_PPL_NEXT_AT + SC3_PPL_NEXT_U * SC3_PPL_NEXT_B))) f->after = next_load;
 #ifdef SC3_PP_PROF
     f->pf = o->pf; f->pw = in ? SC3_PPL_D_WIN : SC3_PPL_D_WOUT; f->pd = (in ? SC3_PPL_D_INW : SC3_PPL_D_OUTW) + 1u; /* waiting for transfers: as "before activations", which does not wait here */
@@ -64,13 +64,13 @@ static int prepare(struct sc3_ppl *o, uint32_t p) {
         if ((o->few_in = few(o, SC3_PPL_IN))) { o->inl = 0u; return 0; }
 #endif
         o->inl = m->nt == 4u; o->last = m->np & 1u; if (o->inl) { m->out = sc3_ppl_conv_out; m->nout = 64u; m->arg = o; } return 0; }
-    case SC3_PPL_OUT: { const int rc = matrix(o, o->gated, 4096u, o->y, 2048u, o->out_w, o->out_mode, 0u); if (rc) return rc; o->u.mat.dma = 1u; sc3_ppx_long(&o->u.mat);
+    case SC3_PPL_OUT: { const int rc = matrix(o, o->gated, 4096u, o->y, 2048u, o->out_w, o->out_mode, 0u); if (rc) return rc; o->u.mat.xs = o->gs; o->u.mat.dma = 1u; sc3_ppx_long(&o->u.mat);
 #ifdef SC3_PXF
         o->few_out = few(o, SC3_PPL_OUT); if (o->early.on) early_take(o);
 #endif
         return 0; } /* the state step stored them by DMA */
     case SC3_PPL_STATE: { struct sc3_ppg *s = &o->u.st; s->vtcm = o->vtcm; s->M = o->M; s->heads = 32u; s->state = o->state; s->q = o->qkvz; s->k = o->qkvz + 2048u; s->v = o->qkvz + 4096u; s->z = o->qkvz + 8192u; s->qs = 12288u; s->near = o->near;
-        s->beta = o->beta; s->d = o->d; s->norm = o->norm; s->eps = o->eps; s->out = o->gated; s->os = 4096u;
+        s->beta = o->beta; s->d = o->d; s->norm = o->norm; s->eps = o->eps; s->out = o->gated; s->os = o->gs;
 #ifdef SC3_PP_PROF
         s->pf = o->pf;
 #endif
@@ -89,9 +89,9 @@ static int prepare(struct sc3_ppl *o, uint32_t p) {
 #define HAS_HISTORY(o) 0
 #endif
 int sc3_ppl_reset(struct sc3_ppl *o) {
-    if (!o->M || o->M > 8192u || o->vtcm_size < SC3_PPL_END || ((uintptr_t)o->x | (uintptr_t)o->y | (uintptr_t)o->work | (uintptr_t)o->ring | (uintptr_t)o->state | (uintptr_t)o->conv | (uintptr_t)o->norm | (uintptr_t)o->ba) & 127u) return -77;
+    if (!o->M || o->M > 16384u || o->vtcm_size < SC3_PPL_END || ((uintptr_t)o->x | (uintptr_t)o->y | (uintptr_t)o->work | (uintptr_t)o->ring | (uintptr_t)o->state | (uintptr_t)o->conv | (uintptr_t)o->norm | (uintptr_t)o->ba) & 127u) return -77;
     uint8_t *w = o->work; const size_t M = o->M, C = (M + 31u) & ~(size_t)31u;
-    o->qkvz = (__fp16 *)w; w += M * 24576u; o->bav = (__fp16 *)w; w += M * 128u; o->beta = (float *)w; w += C * 128u; o->d = (float *)w; w += C * 128u; o->near = w; w += 7u * SC3_PPG_NEAR_B; o->gated = (__fp16 *)w;
+    o->qkvz = (__fp16 *)w; w += M * 24576u; o->bav = (__fp16 *)w; w += M * 128u; o->beta = (float *)w; w += C * 128u; o->d = (float *)w; w += C * 128u; o->near = w; w += 7u * SC3_PPG_NEAR_B; o->gated = (__fp16 *)w; o->gs = 4096u; if (o->lean && !SC3_PPG_SMALL(o->M)) { o->gated = o->qkvz + 8192u; o->gs = 12288u; }
     /* what a later phase would refuse is refused now, before history and state change */
 #ifdef SC3_PXF
     o->early.on = 0u;

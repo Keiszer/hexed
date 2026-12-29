@@ -106,11 +106,12 @@ static void sc3_fak_store(const struct sc3_ctx *c, const struct sc3_fa_keep *K, 
         sc3_fak_clean(to, 1152u); }
 }
 /* A block of rows in 5 or 4 bits, only where the tiles are not used (a text's first tokens, a list out of order): 0 brings it closer, 1 makes whole groups of it in the slot; not before this token's
- * rows are stored. A list consists of groups, the last may be unfinished. */
+ * rows are stored. A list consists of groups, the last may be unfinished. Places behind the last group repeat it: they get no weight, but their scales are looked at. Without a place sc3_fa_rows_block
+ * would take rows of 288 bytes there, and in this cache those are codes of rows an earlier conversation left: read as a scale, one in 256 is not finite, and the token was refused (-55, found 2026-12-27). */
 static int sc3_fae_whole(const struct sc3_ctx *c, struct sc3_fa_loads *R, uint8_t *slot, uint32_t b, uint32_t s, uint32_t n, uint32_t now) {
     const uint32_t *r = R->sel ? R->sel + b * 32u : NULL;
     for (uint32_t m = 0; m < 2u; m++) { const uint32_t t = m ? SC3_KV_V(c->fa_kv) : SC3_KV_K(c->fa_kv), gb = sc3_kv_group(t); const uint8_t *src = (m ? c->fa_v_cache : c->fa_k_cache) + R->kv * (size_t)sc3_kv_plane(t, c->fa_seq_max); uint8_t *d = slot + m * (SC3_FAE_LOAD_B / 2u);
-        for (uint32_t g = 0; g < 8u; g++) { R->at[s][m][g] = NULL; if (4u * g >= n) continue; const uint32_t p = r ? r[4u * g] : b * 32u + 4u * g; if (p % 4u) return -44;
+        for (uint32_t g = 0; g < 8u; g++) { R->at[s][m][g] = NULL; if (4u * g >= n) { if (now) R->at[s][m][g] = R->at[s][m][g - 1u]; continue; } const uint32_t p = r ? r[4u * g] : b * 32u + 4u * g; if (p % 4u) return -44;
             const uint8_t *f = src + (size_t)(p / 4u) * gb; if (now) { sc3_kv_full(t, f, d + g * 1152u, 1u); R->at[s][m][g] = d + g * 1152u; } else Q6_l2fetch_AP((void *)(uintptr_t)f, ((uint64_t)gb << 32) | (gb << 16) | 1u); } }
     return 0;
 }

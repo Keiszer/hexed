@@ -131,8 +131,8 @@ static void qmloop(const struct sc3_req *r) {
 #ifdef SC3_PP_BATCH
 /* A batch of prompt tokens. MOCK_BUG 55: one result is off; 56: small batches differ in the last bit; 57: infinity is accepted; 58: a wrong expert; 59: only NaN is accepted */
 static void qbatch(const struct sc3_req *r) {
-    if (r->token >= H->moe_n_layers || r->flags || r->R > SC3_PP_MAX_M || !r->pos || r->pos > r->R || SC3_PP_X_OFF(H) + SC3_PP_BYTES(r->R) > H->s_size) { R.status = SC3_ST_BAD_ARG; return; }
-    uint8_t *s = B[SARENA]; const __fp16 *X = (const __fp16 *)(s + SC3_PP_X_OFF(H)); __fp16 *Y = (__fp16 *)(s + SC3_PP_Y_OFF(H, r->R)); uint32_t *I = (uint32_t *)(s + SC3_PP_IDS_OFF(H, r->R)); float *W = (float *)(s + SC3_PP_WGT_OFF(H, r->R)); uint64_t *tk = (uint64_t *)(s + SC3_PP_TICKS_OFF(H, r->R));
+    if (r->token >= H->moe_n_layers || r->flags || r->R > SC3_PP_MAX_M || !r->pos || r->pos > r->R || SC3_PP_X_OFF(H) + SC3_PP_BYTES(r->R, H->ma_flags) > H->s_size) { R.status = SC3_ST_BAD_ARG; return; }
+    uint8_t *s = B[SARENA]; const __fp16 *X = (const __fp16 *)(s + SC3_PP_X_OFF(H)); __fp16 *Y = (__fp16 *)(s + SC3_PP_Y_OFF(H, r->R, r->pos)); uint32_t *I = (uint32_t *)(s + SC3_PP_IDS_OFF(H, r->R)); float *W = (float *)(s + SC3_PP_WGT_OFF(H, r->R)); uint64_t *tk = (uint64_t *)(s + SC3_PP_TICKS_OFF(H, r->R));
     const struct sc3_moe_layer *m = (const struct sc3_moe_layer *)(B[0] + H->moe_tab_off) + r->token; static struct memo { __fp16 x[2048], y[2048]; uint32_t id[8]; float w[8]; int set; } *mm[8]; if (!mm[r->token]) mm[r->token] = calloc(SC3_PP_MAX_M, sizeof **mm);
     for (size_t i = 0; i < (size_t)r->pos * 2048; i++) if (!isfinite((float)X[i]) && bug != 57 && !(bug == 59 && isnan((float)X[i]))) { R.status = SC3_ST_GEMV_BAD; R.aux = 55; return; }
     for (uint32_t t = 0; t < r->pos; t++) { struct memo *e = mm[r->token] + t; if (!e->set || memcmp(e->x, X + t * 2048u, 4096)) { double x[2048], lg[256]; float y[2048]; for (int i = 0; i < 2048; i++) x[i] = (float)X[t * 2048u + (uint32_t)i]; qmoe(r->token, x, y); for (int i = 0; i < 2048; i++) e->y[i] = (__fp16)y[i]; memcpy(e->x, X + t * 2048u, 4096); e->set = 1;
@@ -144,9 +144,9 @@ static void qbatch(const struct sc3_req *r) {
 #ifdef SC3_PP_BATCH
 /* a GDN layer for a batch: one token after the other. MOCK_BUG 60: a result is off; 61: the state is off; 62: infinities accepted; 63: a repeat differs; 64: a refusal changes the state */
 static void qgbatch(const struct sc3_req *r) {
-    if (r->token >= H->gdn_n_layers || r->flags || r->R > SC3_PP_MAX_M || !r->pos || r->pos > r->R || SC3_PP_X_OFF(H) + SC3_PP_BYTES(r->R) > Z[SARENA]) { R.status = SC3_ST_BAD_ARG; return; }
+    if (r->token >= H->gdn_n_layers || r->flags || r->R > SC3_PP_MAX_M || !r->pos || r->pos > r->R || SC3_PP_X_OFF(H) + SC3_PP_BYTES(r->R, H->ma_flags) > Z[SARENA]) { R.status = SC3_ST_BAD_ARG; return; }
     const struct sc3_gdn_layer *g = (const struct sc3_gdn_layer *)(B[0] + H->gdn_tab_off) + r->token; float *St = (float *)(B[g->state_arena] + g->state_off); static int n; n++;
-    const __fp16 *X = (const __fp16 *)(B[SARENA] + SC3_PP_X_OFF(H)); __fp16 *Y = (__fp16 *)(B[SARENA] + SC3_PP_Y_OFF(H, r->R)); double x[2048]; float y[2048];
+    const __fp16 *X = (const __fp16 *)(B[SARENA] + SC3_PP_X_OFF(H)); __fp16 *Y = (__fp16 *)(B[SARENA] + SC3_PP_Y_OFF(H, r->R, r->pos)); double x[2048]; float y[2048];
     for (uint32_t i = 0; i < r->pos * 2048u; i++) if (!isfinite((float)X[i])) { if (bug == 64) St[5] += 1; if (bug == 62) return; R.status = SC3_ST_GEMV_BAD; R.aux = 55; return; }
     for (uint32_t t = 0; t < r->pos; t++) { for (int i = 0; i < 2048; i++) x[i] = X[t * 2048u + i]; qgdn(r->token, x, y); if (bug == 60 && t == 30) for (int i = 0; i < 2048; i++) y[i] *= 1.2f; if (bug == 63 && n % 2) y[4] *= 1.01f; for (int i = 0; i < 2048; i++) Y[t * 2048u + i] = (__fp16)y[i]; }
     if (bug == 61) for (int i = 0; i < 524288; i++) St[i] *= 1.1f;

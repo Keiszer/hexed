@@ -1,4 +1,4 @@
-/* llama.cpp's scores after every token, on the CPU only: MODEL TABLE IDS OUT BATCH THREADS. Same file format as quasar_gen --scores.
+/* llama.cpp's scores after every token, on the CPU only: MODEL TABLE IDS OUT BATCH THREADS; TABLE -: the model is one file. Same file format as quasar_gen --scores.
  * TOP_K=n in the environment: how many rows llama.cpp's sparse attention may read (the file's indexer.top_k); 4 x the pool count reads them all.
  * FROM=n in the environment: write only the scores from position n on, as QUASAR_SCORES_FROM does. */
 #include "llama.h"
@@ -13,7 +13,7 @@ int main(int c, char ** a) {
     llama_log_set([](ggml_log_level l, const char * t, void *) { if (l == GGML_LOG_LEVEL_ERROR) fputs(t, stderr); }, nullptr); llama_backend_init();
     ggml_backend_dev_t none[1] = { nullptr }; auto mp = llama_model_default_params(); mp.n_gpu_layers = 0; mp.devices = none; if (getenv("PLAIN")) mp.use_extra_bufts = false; /* the unpacked kernels */
     llama_model_kv_override kv[2] = {}; if (getenv("TOP_K")) { snprintf(kv[0].key, sizeof kv[0].key, "qwen4exp.attention.indexer.top_k"); kv[0].tag = LLAMA_KV_OVERRIDE_TYPE_INT; kv[0].val_i64 = atoi(getenv("TOP_K")); mp.kv_overrides = kv; }
-    const char * two[2] = { a[1], a[2] }; llama_model * m = llama_model_load_from_splits(two, 2, mp); if (!m) return 1;
+    const char * two[2] = { a[1], a[2] }; llama_model * m = llama_model_load_from_splits(two, strcmp(a[2], "-") ? 2 : 1, mp); if (!m) return 1;
     std::vector<llama_token> ids; for (char * p = a[3]; *p;) { ids.push_back((llama_token) strtol(p, &p, 10)); if (*p == ',') p++; }
     const int n = (int) ids.size(), b = atoi(a[5]), th = atoi(a[6]), nv = llama_vocab_n_tokens(llama_model_get_vocab(m));
     auto cp = llama_context_default_params(); cp.n_ctx = (uint32_t) std::max(n, 1024); cp.n_batch = cp.n_ubatch = (uint32_t) std::max(b, 32); cp.n_threads = cp.n_threads_batch = th; cp.offload_kqv = false; cp.op_offload = false; for (int i = 0; i < 2; i++) if (const char * k = getenv(i ? "KV_V" : "KV_K")) { int t = 0; while (t < GGML_TYPE_COUNT && (!ggml_type_name((ggml_type) t) || strcmp(ggml_type_name((ggml_type) t), k))) t++; if (t == GGML_TYPE_COUNT) return 2; (i ? cp.type_v : cp.type_k) = (ggml_type) t; if (ggml_is_quantized((ggml_type) t)) cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED; } /* keys and values by ggml name, such as q8_0; default f16 */ llama_context * x = llama_init_from_model(m, cp); if (!x) return 1;

@@ -7,6 +7,8 @@
 #include <stdint.h>
 #define HE_BLOCK 64u
 #define HE_BLOCKS(n) (((n) + HE_BLOCK - 1u) / HE_BLOCK)
+/* What an output layer in two stages left in a row (he_twostage.h, ts_row): so many blocks of 32, all other places hold TS_NONE. n = 0: something else; everyone who writes a row in another way sets that. Shared by the sessions like the row */
+struct ts_was { uint32_t n, vocab; uint16_t strip[256]; };
 /* from half floats: v[n] and high[HE_BLOCKS(n)] */
 static inline void he_row_half(float *v, const __fp16 *p, uint32_t n, float *high) {
     uint32_t i = 0; for (; i + HE_BLOCK <= n; i += HE_BLOCK) { float32x4_t m = vdupq_n_f32(-INFINITY); uint16x8_t w = vdupq_n_u16(0);

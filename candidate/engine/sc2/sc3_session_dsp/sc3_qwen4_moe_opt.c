@@ -44,7 +44,13 @@ int sc3_moeo_ok(const struct sc3_moep_job *j, uint32_t vtcm_size) {
     return j->q && j->mode[SC3_MOEQ_ROUTER] == 701u && SC3_MOEO_VTCM <= vtcm_size &&
            64u * sc3_qk_tile_bytes(j->mode[SC3_MOEQ_SH_GATE]) <= SC3_MOEO_SH_SLOT && 64u * sc3_qk_tile_bytes(j->mode[SC3_MOEQ_SH_UP]) <= SC3_MOEO_SH_SLOT;
 }
+#ifdef SC3_QWEN4_MOE_STREAM
+static struct sc3_moep_slots slots_of(const struct sc3_moep_job *j);
+#endif
 void sc3_moeo_reset(struct sc3_moeo *o) {
+#ifdef SC3_QWEN4_MOE_STREAM
+    o->j->lay = slots_of(o->j);
+#endif
     atomic_store_explicit(&o->err, 0, memory_order_relaxed);
     atomic_store_explicit(&o->routed, 0u, memory_order_relaxed);
     atomic_store_explicit(&o->j->next, 0u, memory_order_relaxed);
@@ -111,26 +117,30 @@ static float gate_dot(const struct sc3_moep_job *j) {
 #ifdef SC3_QWEN4_MOE_STREAM
 /* bytes of a thread's share (two strips, or eight of down) of the largest matrix of an expert, and how many fit in its memory */
 static inline uint32_t share_b(const struct sc3_moep_job *j, uint32_t role) { return 128u * sc3_qk_tile_bytes(j->mode[role]); }
-static inline uint32_t share_slot(const struct sc3_moep_job *j) {
-    uint32_t n = share_b(j, SC3_MOEQ_GATE); const uint32_t u = share_b(j, SC3_MOEQ_UP), d = share_b(j, SC3_MOEQ_DOWN);
-    if (u > n) n = u; if (d > n) n = d; return (n + 127u) & ~127u;
-}
 /* A thread's slots: the experts' shares in turn from the start, and at the end the shared gate's and up's, then the shared down where the gate was. What lies behind
  * SC3_MOEO_SH is not used this way: the mix before may load the router's strips there. */
 #define SHARED_AT (SC3_MOEQ_SLOT_T - 4u * SC3_MOEO_SH_SLOT)
 _Static_assert(SC3_MOEQ_SLOT_T >= 0x80000u, "whole shares need the slots of SC3_ALL_FORMATS");
-static inline uint8_t *shared_share(const struct sc3_moep_job *j, uint32_t tid, uint32_t up) { return j->vtcm + tid * SC3_MOEQ_SLOT_T + SHARED_AT + up * 2u * SC3_MOEO_SH_SLOT; }
-static inline uint32_t share_depth(const struct sc3_moep_job *j) { const uint32_t d = SHARED_AT / share_slot(j); return d > 8u ? 8u : d; }
-static inline int stream(const struct sc3_moep_job *j) { return share_depth(j) >= 3u && share_b(j, SC3_MOEQ_SH_DOWN) <= 4u * SC3_MOEO_SH_SLOT; }
+uint32_t sc3_moeo_even; /* 1: every slot begins at 16 KB, in layers that keep three slots that way: 3 instead of 4 with 750, 751, 761 and 762 (SC3_ONE_EVEN). Set between two requests only */
+__attribute__((noinline)) static struct sc3_moep_slots slots_of(const struct sc3_moep_job *j) {
+    uint32_t n = share_b(j, SC3_MOEQ_GATE); const uint32_t u = share_b(j, SC3_MOEQ_UP), d = share_b(j, SC3_MOEQ_DOWN); if (u > n) n = u; if (d > n) n = d; if (!n) return (struct sc3_moep_slots){ 0u, 0u, 0u, 0u, 0u };
+    struct sc3_moep_slots l = { (n + 127u) & ~127u, 0u, SHARED_AT, 2u * SC3_MOEO_SH_SLOT, 0u }; l.depth = l.at / l.slot; if (l.depth > 8u) l.depth = 8u;
+    if (sc3_moeo_even) { const uint32_t g = share_b(j, SC3_MOEQ_SH_GATE), v = share_b(j, SC3_MOEQ_SH_UP), h = ((g > v ? g : v) + 16383u) & ~16383u, e = (n + 16383u) & ~16383u;
+        if (2u * h < SC3_MOEQ_SLOT_T && share_b(j, SC3_MOEQ_SH_DOWN) <= 2u * h) { const uint32_t at = SC3_MOEQ_SLOT_T - 2u * h; uint32_t k = at / e; if (k > 8u) k = 8u; if (k >= 3u || k >= l.depth) l = (struct sc3_moep_slots){ e, k, at, h, 0u }; } }
+    l.on = l.depth >= 3u && share_b(j, SC3_MOEQ_SH_DOWN) <= 2u * l.sh; return l;
+}
+static inline uint8_t *shared_share(const struct sc3_moep_job *j, uint32_t tid, uint32_t up) { return j->vtcm + tid * SC3_MOEQ_SLOT_T + j->lay.at + up * j->lay.sh; }
+static inline uint32_t share_depth(const struct sc3_moep_job *j) { return j->lay.depth; }
+static inline int stream(const struct sc3_moep_job *j) { return (int)j->lay.on; }
 #ifdef SC3_QWEN4_AHEAD
-int sc3_moeo_stream_ok(const struct sc3_moep_job *j, uint32_t vtcm_size) { return sc3_moeo_ok(j, vtcm_size) && stream(j); }
+int sc3_moeo_stream_ok(const struct sc3_moep_job *j, uint32_t vtcm_size) { return sc3_moeo_ok(j, vtcm_size) && slots_of(j).on; } /* before the reset, too */
 static inline const uint8_t *router_strip(const struct sc3_moep_job *j, uint32_t tid) { return j->router_at ? j->router_at + tid * j->router_t : slot(j, tid, 0); }
 #else
 static inline const uint8_t *router_strip(const struct sc3_moep_job *j, uint32_t tid) { return slot(j, tid, 0); }
 #endif
 #define NSHARE (3u * SC3_MOEP_TOPK + 1u) /* gate and up of the experts, their down, the shared down */
 static inline uint8_t *share_at(const struct sc3_moep_job *j, uint32_t tid, uint32_t i) {
-    return i + 1u == NSHARE ? shared_share(j, tid, 0u) : j->vtcm + tid * SC3_MOEQ_SLOT_T + i % share_depth(j) * share_slot(j);
+    return j->vtcm + tid * SC3_MOEQ_SLOT_T + (i + 1u == NSHARE ? j->lay.at : i % j->lay.depth * j->lay.slot);
 }
 static int push_share(const struct sc3_moep_job *j, dma_ring *r, uint32_t tid, uint32_t i) {
     if (i >= NSHARE) return 0;
@@ -386,6 +396,99 @@ static int down_stream(struct sc3_moeo *o, dma_ring *r, uint32_t tid) {
     for (uint32_t q = 0; q < 8u; q++) { dn[q] = w[q]; mo[q] = mac_qf(acc[q], w[q], g); }
     return 0;
 }
+#ifdef SC3_MOEO_BY_WORK
+/* Shares by work, see sc3_moeo_by_work. A share's pieces in the order in which they come: gate and up of its 64 rows of an expert, expert by expert, then its strips of down, up to eight a piece, and those of the shared down */
+static struct { uint8_t on, n[SC3_MOEP_NTH], gu[SC3_MOEP_NTH], lo[SC3_MOEP_NTH], rows[SC3_MOEP_NTH]; struct { uint8_t role, e, at, n; } p[SC3_MOEP_NTH][SC3_MOEO_ITEMS]; } ev;
+#define EV_DOWN 16u /* strips of down that a share can have */
+int sc3_moeo_by_work(const uint8_t *thread) {
+    uint32_t load[SC3_MOEP_NTH] = { 0 }, own[SC3_MOEP_NTH] = { 0 }, k[SC3_MOEP_NTH] = { 0 }, nt = 0; ev.on = 0; if (!thread) return 0;
+    for (uint32_t s = 0; s < SC3_MOEP_NTH; s++) { if (thread[s] >= SC3_MOEP_NTH) return -1; load[thread[s]]++; if (thread[s] >= nt) nt = thread[s] + 1u; } /* the shared expert's gate and up stay as they are: about half a piece a share */
+    uint32_t with[SC3_MOEP_NTH]; for (uint32_t t = 0; t < nt; t++) { with[t] = load[t]; if (!load[t]) return -1; }
+    for (uint32_t e = 0; e < SC3_MOEP_TOPK; e++) for (uint32_t at = 0; at < SC3_MOEP_NTH; at++) {
+        uint32_t t = 0, s = SC3_MOEP_NTH; for (uint32_t i = 1; i < nt; i++) if (load[i] < load[t]) t = i;
+        for (uint32_t i = 0; i < SC3_MOEP_NTH; i++) if (thread[i] == t && (s == SC3_MOEP_NTH || own[i] < own[s])) s = i;
+        load[t] += 2u; own[s]++; if (k[s] + 2u > SC3_MOEO_ITEMS) return -1;
+        for (uint32_t up = 0; up < 2u; up++) { ev.p[s][k[s]].role = up ? SC3_MOEQ_UP : SC3_MOEQ_GATE; ev.p[s][k[s]].e = (uint8_t)e; ev.p[s][k[s]].at = (uint8_t)(2u * at); ev.p[s][k[s]++].n = 2u; }
+    }
+    uint32_t lo = 0, seen[SC3_MOEP_NTH] = { 0 };
+    for (uint32_t s = 0; s < SC3_MOEP_NTH; s++) { /* 64 strips of down */
+        const uint32_t t = thread[s], all = 64u * (t + 1u) / nt - 64u * t / nt, i = seen[t]++, n = all * (i + 1u) / with[t] - all * i / with[t], c = n > 8u ? 2u : 1u;
+        if (!n || n > EV_DOWN || k[s] + (SC3_MOEP_TOPK + 1u) * c > SC3_MOEO_ITEMS) return -1;
+        ev.gu[s] = (uint8_t)k[s]; ev.lo[s] = (uint8_t)lo; ev.rows[s] = (uint8_t)n;
+        for (uint32_t e = 0; e <= SC3_MOEP_TOPK; e++) for (uint32_t q = 0; q < c; q++) { const uint32_t a = n * q / c, b = n * (q + 1u) / c;
+            ev.p[s][k[s]].role = e == SC3_MOEP_TOPK ? SC3_MOEQ_SH_DOWN : SC3_MOEQ_DOWN; ev.p[s][k[s]].e = (uint8_t)e; ev.p[s][k[s]].at = (uint8_t)(lo + a); ev.p[s][k[s]++].n = (uint8_t)(b - a); }
+        ev.n[s] = (uint8_t)k[s]; lo += n;
+    }
+    if (lo != 64u) return -1;
+    ev.on = 1; return 0;
+}
+/* the shared down of a share lies in one piece where the shared gate and up were: up to EV_DOWN strips have to fit there. With F16 and the like they do not: equal shares then */
+static inline int ev_fits(const struct sc3_moep_job *j) { return ev.on && EV_DOWN * 16u * sc3_qk_tile_bytes(j->mode[SC3_MOEQ_SH_DOWN]) <= 2u * j->lay.sh; }
+static inline uint32_t ev_strip(const struct sc3_moep_job *j, uint32_t tid, uint32_t i) { return (i < ev.gu[tid] ? 64u : 16u) * sc3_qk_tile_bytes(j->mode[ev.p[tid][i].role]); }
+static inline uint8_t *ev_at(const struct sc3_moep_job *j, uint32_t tid, uint32_t i) {
+    if (ev.p[tid][i].role == SC3_MOEQ_SH_DOWN) return shared_share(j, tid, 0u) + (ev.p[tid][i].at - ev.lo[tid]) * ev_strip(j, tid, i); /* where the shared gate and up were: room for 16 strips */
+    return j->vtcm + tid * SC3_MOEQ_SLOT_T + i % j->lay.depth * j->lay.slot;
+}
+static int ev_next(struct sc3_moeo *o, dma_ring *r, uint32_t tid, uint32_t i) { /* next_share for these pieces */
+    if (i >= ev.n[tid]) return 0;
+    const struct sc3_moep_job *j = o->j; const int more = o->more && i + 1u < ev.n[tid] && dry(r); const uint32_t e = ev.p[tid][i].e, role = ev.p[tid][i].role, b = ev_strip(j, tid, i);
+    const uint64_t from = role == SC3_MOEQ_GATE ? j->gate[e] : role == SC3_MOEQ_UP ? j->up[e] : role == SC3_MOEQ_DOWN ? j->down[e] : j->sh_down;
+    if (push(r, ev_at(j, tid, i), from + (uint64_t)ev.p[tid][i].at * b, ev.p[tid][i].n * b)) return -41;
+    return more ? more_before(o, r, tid, i + 1u) : 0;
+}
+static __attribute__((noinline)) int gate_up_even(struct sc3_moeo *o, dma_ring *r, uint32_t tid) { /* gate_up_stream for these pieces */
+    struct sc3_moep_job *j = o->j; const uint32_t depth = share_depth(j); uint32_t pushed = 0, f = 0; int rc;
+    for (uint32_t s = 0; ; s++) {
+        if (f == 0) f = atomic_load_explicit(&o->routed, memory_order_acquire);
+        if (f == 1u && pushed == 0) for (; pushed < depth; pushed++) if ((rc = ev_next(o, r, tid, pushed)) != 0) return rc;
+        if (f == 0u && o->more && dry(r) && (rc = more_before(o, r, tid, 0u)) != 0) return rc;
+        if (s == 2u) break;
+        const uint32_t role = s ? SC3_MOEQ_SH_UP : SC3_MOEQ_SH_GATE;
+        if (gg_pop_timeout(r, DMA_US) <= 0) return -41;
+        KERN(tid, SC3_MOEO_GU, sc3_qk_strips(j->mode[role], shared_share(j, tid, s), act_x(j, role), SC3_MOEP_D, 2u, (HVX_Vector *)(gu(j, SC3_MOEP_TOPK, s) + tid * 64u)));
+    }
+    if ((rc = own_rows(o, tid, SC3_MOEP_TOPK)) != 0) return rc;
+    if (f == 0) {
+        const uint64_t t0 = qurt_timer_get_ticks(); ROUNDS
+        while ((f = atomic_load_explicit(&o->routed, memory_order_acquire)) == 0) {
+            if (o->more && dry(r) && (rc = more_before(o, r, tid, 0u)) != 0) return rc;
+            if (SC3_YIELD(), TOO_LATE(t0, DMA_US)) return -38;
+        }
+    }
+    if (f != 1u) return 0;
+    for (; pushed < depth; pushed++) if ((rc = ev_next(o, r, tid, pushed)) != 0) return rc;
+    for (uint32_t i = 0; i < ev.gu[tid]; i++) {
+        const uint32_t role = ev.p[tid][i].role, up = role == SC3_MOEQ_UP, e = ev.p[tid][i].e, at = ev.p[tid][i].at;
+        if ((rc = wait_share(o, r, tid, i)) != 0) return rc;
+        KERN(tid, SC3_MOEO_GU, sc3_qk_strips(j->mode[role], ev_at(j, tid, i), act_x(j, role), SC3_MOEP_D, 2u, (HVX_Vector *)(gu(j, e, up) + at * 32u)));
+        if ((rc = ev_next(o, r, tid, i + depth)) != 0) return rc;
+        if (up && (rc = own_rows(o, at >> 1, e)) != 0) return rc; /* by rows, not by share: whoever finishes a block's fourth part rounds it */
+    }
+    return 0;
+}
+static __attribute__((noinline)) int down_even(struct sc3_moeo *o, dma_ring *r, uint32_t tid) { /* down_stream for these pieces */
+    struct sc3_moep_job *j = o->j; const uint32_t depth = share_depth(j), lo = ev.lo[tid], rows = ev.rows[tid]; HVX_Vector acc[EV_DOWN], w[EV_DOWN];
+    for (uint32_t q = 0; q < rows; q++) acc[q] = Q6_V_vzero();
+    for (uint32_t i = ev.gu[tid]; i < ev.n[tid]; i++) {
+        const uint32_t e = ev.p[tid][i].e, sh = e == SC3_MOEP_TOPK, a = ev.p[tid][i].at - lo, n = ev.p[tid][i].n;
+        if (atomic_load_explicit(&o->ready[e], memory_order_acquire) != 2u) {
+            const uint64_t t0 = qurt_timer_get_ticks(); ROUNDS
+            while (atomic_load_explicit(&o->ready[e], memory_order_acquire) != 2u) {
+                if (atomic_load_explicit(&o->err, memory_order_relaxed)) return 0;
+                if (SC3_YIELD(), TOO_LATE(t0, DMA_US)) return -38;
+            }
+        }
+        int rc = wait_share(o, r, tid, i); if (rc) return rc;
+        KERN(tid, SC3_MOEO_DOWN, sc3_qk_strips(j->mode[ev.p[tid][i].role], ev_at(j, tid, i), act_h(j, e), SC3_MOEP_FF, n, w + a));
+        if (!sh) { const HVX_Vector wgt = splat_sf(j->wgt[e]); for (uint32_t q = a; q < a + n; q++) acc[q] = mac_qf(acc[q], w[q], wgt); }
+        if ((rc = ev_next(o, r, tid, i + depth)) != 0) return rc;
+        if (o->then && i + depth + 1u >= ev.n[tid]) { rc = o->then(o->then_arg, r, tid); if (rc) return rc; }
+    }
+    const HVX_Vector g = splat_sf(j->g); HVX_Vector *dn = (HVX_Vector *)(j->down_out + lo * 32u), *mo = (HVX_Vector *)(j->moe_out + lo * 32u);
+    for (uint32_t q = 0; q < rows; q++) { dn[q] = w[q]; mo[q] = mac_qf(acc[q], w[q], g); }
+    return 0;
+}
+#endif
 #endif
 static int swiglu(struct sc3_moep_job *j) {
     float hid[SC3_MOEP_FF] __attribute__((aligned(128)));
@@ -449,9 +552,17 @@ int sc3_moeo_step(struct sc3_moeo *o, dma_ring *r, uint32_t tid, uint32_t step) 
         return 0;
     case SC3_MOEO_EXP:    return exp_share(o, tid);
 #ifdef SC3_QWEN4_MOE_STREAM
+#ifdef SC3_MOEO_BY_WORK
+    case SC3_MOEO_GU:     return stream(j) ? ev_fits(j) ? gate_up_even(o, r, tid) : gate_up_stream(o, r, tid) : gate_up(o, r, tid);
+#else
     case SC3_MOEO_GU:     return stream(j) ? gate_up_stream(o, r, tid) : gate_up(o, r, tid);
+#endif
     case SC3_MOEO_SWIGLU: return stream(j) ? 0 : swiglu(j);
+#ifdef SC3_MOEO_BY_WORK
+    case SC3_MOEO_DOWN:   return stream(j) ? ev_fits(j) ? down_even(o, r, tid) : down_stream(o, r, tid) : down(j, r, tid);
+#else
     case SC3_MOEO_DOWN:   return stream(j) ? down_stream(o, r, tid) : down(j, r, tid);
+#endif
 #else
     case SC3_MOEO_GU:     return gate_up(o, r, tid);
     case SC3_MOEO_SWIGLU: return swiglu(j);

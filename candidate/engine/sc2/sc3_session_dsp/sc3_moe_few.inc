@@ -42,10 +42,26 @@ static int carry_map(struct sc3_moef *o, uint32_t unit, uint32_t units) {
     b += SC3_MOEP_NTH * o->shd_b;
     o->need = a > b ? a : b; return o->o_gu + nr * 4096u <= SC3_MOEF_CARRY_AT && o->need <= o->vtcm_size;
 }
+/* The map without carry. tight: the results of gate and up at the place of down's (sc3_moe_few.h). 1: it fits */
+static int plain_map(struct sc3_moef *o, uint32_t unit, uint32_t tight) {
+    const uint32_t nr = o->M * (SC3_MOEP_TOPK + 1u), router = o->M * 0x40000u, xb = o->M * o->nx * o->act_x_b, db = SC3_MOEP_NTH * o->shd_b, gu = nr * 4096u, own = tight ? 0u : gu; uint32_t low, b;
+    o->tight = tight; o->o_xf = SC3_MOEP_NTH * DEPTH * o->slot_b; o->o_lg = o->o_xf + o->M * 8192u; o->o_x = o->o_shd = o->o_lg + o->M * 1024u;
+#ifdef SC3_MOEU
+    if (unit) { /* 128 KB of inputs, 32 KB of hidden values; the results: 32 strips of gate and up, later 64 of down over x, which nobody needs then */
+        const uint32_t pairs = 9u * 131072u; o->u_ax = UP(o->o_x + xb, 65536u); o->u_ah = o->u_ax + 131072u; o->u_out = o->u_ah + 32768u; o->u_bank = o->u_out + 131072u; o->u_scl = o->u_bank + 16384u;
+        o->o_gu = o->u_scl + 8192u; o->o_r = o->o_h = o->u_pair = UP(o->o_gu + own, 65536u); low = o->o_r + pairs; o->o_sh = o->o_r + (router > pairs ? router : pairs); o->o_dn = o->o_h + nr * o->act_h_b;
+        o->u_raw = UP(o->o_dn + SC3_MOEP_NTH * nr * 1024u, 4096u); o->u_dpair = UP(o->u_raw + SC3_MOEP_NTH * o->shd_b, 65536u); b = o->u_dpair + 0x100000u;
+    } else
+#endif
+    { o->o_gu = o->o_x + (xb > db ? xb : db); o->o_r = o->o_h = low = o->o_gu + own; o->o_sh = o->o_r + router; o->o_dn = o->o_h + nr * o->act_h_b; b = o->o_dn + SC3_MOEP_NTH * nr * 1024u; }
+    const uint32_t a = o->o_sh + SC3_MOEP_NTH * 2u * o->sh_b; o->need = a > b ? a : b;
+    if (tight) { o->o_gu = o->o_dn; if (o->o_gu < low || o->o_gu + gu > o->o_sh) return 0; } /* between what else lives in SC3_MOEO_GU: the pairs and the shared gate and up */
+    return o->need <= o->vtcm_size;
+}
 int sc3_moef_ok(struct sc3_moef *o) {
     if (!o->M || o->M > SC3_MOEF_M || !o->n_exp || o->n_exp > 256u || o->mode[SC3_MOEQ_ROUTER] != 701u) return 0;
     if (((uintptr_t)o->vtcm | (uintptr_t)o->gate_vec | (uintptr_t)o->x | (uintptr_t)o->y) & 127u) return 0;
-    o->slot_b = 32768u; /* a thread's part of the router takes all of its slots */ o->sh_b = o->shd_b = o->act_x_b = o->act_h_b = o->nx = 0u;
+    o->tight = 0u; o->slot_b = 32768u; /* a thread's part of the router takes all of its slots */ o->sh_b = o->shd_b = o->act_x_b = o->act_h_b = o->nx = 0u;
 #ifdef SC3_MOEU
     o->unit = FEW_ON(SC3_FEW_EXPERTS2) && o->M >= SC3_MOEU_LEAST && o->mode[SC3_MOEQ_SH_GATE] == 753u && o->mode[SC3_MOEQ_SH_UP] == 753u && o->mode[SC3_MOEQ_SH_DOWN] == 753u;
 #endif
@@ -68,34 +84,15 @@ int sc3_moef_ok(struct sc3_moef *o) {
 #endif
     if (o->carry) for (o->carry_u = SC3_MOEF_CARRY_U; o->carry_u >= 16u; o->carry_u -= 8u) if (carry_map(o, unit, o->carry_u)) return 1;
     o->carry = 0u; o->carry_u = 0u;
-    const uint32_t nr = o->M * (SC3_MOEP_TOPK + 1u), xb = o->M * o->nx * o->act_x_b, db = SC3_MOEP_NTH * o->shd_b;
-    o->o_xf = SC3_MOEP_NTH * DEPTH * o->slot_b; o->o_lg = o->o_xf + o->M * 8192u; o->o_x = o->o_shd = o->o_lg + o->M * 1024u;
-#ifdef SC3_MOEU
-    if (o->unit) { /* 128 KB of inputs, 32 KB of hidden values; the results: 32 strips of gate and up, later 64 of down over x, which nobody needs then */
-#define ROUND(a, b) (((a) + (b) - 1u) & ~((b) - 1u))
-        const uint32_t router = o->M * 0x40000u, pairs = 9u * 131072u; o->u_ax = ROUND(o->o_x + xb, 65536u); o->u_ah = o->u_ax + 131072u; o->u_out = o->u_ah + 32768u; o->u_bank = o->u_out + 131072u; o->u_scl = o->u_bank + 16384u;
-        o->o_gu = o->u_scl + 8192u; o->o_r = o->o_h = o->u_pair = ROUND(o->o_gu + nr * 4096u, 65536u); o->o_sh = o->o_r + (router > pairs ? router : pairs); o->o_dn = o->o_h + nr * o->act_h_b;
-        o->u_raw = ROUND(o->o_dn + SC3_MOEP_NTH * nr * 1024u, 4096u); o->u_dpair = ROUND(o->u_raw + SC3_MOEP_NTH * o->shd_b, 65536u);
-        const uint32_t a = o->o_sh + SC3_MOEP_NTH * 2u * o->sh_b, b = o->u_dpair + 0x100000u; o->need = a > b ? a : b; return o->need <= o->vtcm_size; }
-#endif
-    o->o_gu = o->o_x + (xb > db ? xb : db);
-    o->o_r = o->o_h = o->o_gu + nr * 4096u; o->o_sh = o->o_r + o->M * 0x40000u; o->o_dn = o->o_h + nr * o->act_h_b;
-    const uint32_t a = o->o_sh + SC3_MOEP_NTH * 2u * o->sh_b, b = o->o_dn + SC3_MOEP_NTH * nr * 1024u; o->need = a > b ? a : b;
-    return o->need <= o->vtcm_size;
+    if (plain_map(o, unit, 0u)) return 1;
+    return FEW_ASKED(SC3_FEW_TIGHT) && plain_map(o, unit, 1u);
 }
-#if defined SC3_QK_SWITCH && defined SC3_QK_SCALAR && defined SC3_ALL_FORMATS
-#define NEAR(o, role) ((o)->near && sc3_qk_near((o)->mode[role]))
-#else
-#define NEAR(o, role) 0
-#define sc3_qk_near_put(act, near, b0, b1) (void)0
-#define sc3_qk_strips_near(mode, w, act, near, K, n, out, users) (void)0
-#endif
 #define CODE_MOST 9u /* sc3_qk_act for gate, up, down, then the kernels for one token and for two */
 static uint32_t code_list(const struct sc3_moef *o, const void *at[CODE_MOST], uint32_t n[CODE_MOST]) {
     uint32_t k = 0;
 #ifdef SC3_QK_SWITCH
     for (uint32_t i = 0; i < CODE_MOST; i++) {
-        const void *p = NULL; const uint32_t l = sc3_qk_code(o->mode[SC3_MOEQ_GATE + (i < 3u ? i : (i - 3u) >> 1)], i < 3u ? 0u : 1u + ((i - 3u) & 1u) + (NEAR(o, SC3_MOEQ_GATE + ((i - 3u) >> 1)) ? 2u : 0u), &p); uint32_t j = 0; while (j < k && at[j] != p) j++;
+        const void *p = NULL; const uint32_t l = sc3_qk_code(o->mode[SC3_MOEQ_GATE + (i < 3u ? i : (i - 3u) >> 1)], i < 3u ? 0u : 1u + ((i - 3u) & 1u), &p); uint32_t j = 0; while (j < k && at[j] != p) j++;
         if (l && j == k) { at[k] = p; n[k++] = l; }
     }
 #else
@@ -120,22 +117,11 @@ void sc3_moef_reset(struct sc3_moef *o) {
 #endif
     for (uint32_t k = 0; k < SC3_MOEO_NSTEP; k++) { atomic_store_explicit(&o->sync.arrived[k], 0u, memory_order_relaxed); atomic_store_explicit(&o->sync.open[k], 0u, memory_order_relaxed); o->sync.stop[k] = 0; }
 }
-static inline uint8_t *near_x(const struct sc3_moef *o, uint32_t t) { return o->near + t * SC3_MOEP_D; } /* token t's inputs of gate and up */
-static inline uint8_t *near_h(const struct sc3_moef *o, uint32_t e) { return o->near + SC3_MOEF_NEAR_H + e * SC3_MOEP_FF; } /* and of down, results e < SHF(o) */
 /* one share for all results that need it: inputs in, outputs out, both by list */
 static void strips_few(uint32_t mode, const uint8_t *w, const uint8_t *const *act, HVX_Vector *const *out, uint32_t users, uint32_t K, uint32_t n) {
     uint32_t i = 0;
     if (sc3_qk_two_ok(mode)) for (; i + 2u <= users; i += 2u) sc3_qk_strips2(mode, w, act + i, K, n, out + i);
     for (; i < users; i++) sc3_qk_strips(mode, w, act[i], K, n, out[i]);
-}
-/* a thread's share of expert e's gate or up (k), and of its down */
-static void gu_piece(const struct sc3_moef *o, uint32_t e, uint32_t k, const uint8_t *w, const uint8_t *const *act, HVX_Vector *const *out) {
-    if (NEAR(o, SC3_MOEQ_GATE + k)) { const uint8_t *nr[SC3_MOEF_M]; for (uint32_t u = 0; u < o->users[e]; u++) nr[u] = near_x(o, o->user[e][u] / SC3_MOEP_TOPK); sc3_qk_strips_near(o->mode[SC3_MOEQ_GATE + k], w, act, nr, SC3_MOEP_D, 2u, out, o->users[e]); return; }
-    strips_few(o->mode[SC3_MOEQ_GATE + k], w, act, out, o->users[e], SC3_MOEP_D, 2u);
-}
-static void dn_piece(const struct sc3_moef *o, uint32_t e, const uint8_t *w, const uint8_t *const *act, HVX_Vector *const *out) {
-    if (NEAR(o, SC3_MOEQ_DOWN)) { const uint8_t *nr[SC3_MOEF_M]; for (uint32_t u = 0; u < o->users[e]; u++) nr[u] = near_h(o, o->user[e][u]); sc3_qk_strips_near(o->mode[SC3_MOEQ_DOWN], w, act, nr, SC3_MOEP_FF, 8u, out, o->users[e]); return; }
-    strips_few(o->mode[SC3_MOEQ_DOWN], w, act, out, o->users[e], SC3_MOEP_FF, 8u);
 }
 /* the thread's transfers behind the shared gate and up: the experts' gate and up, the experts' down, the shared down */
 static int push_few(const struct sc3_moef *o, dma_ring *r, uint32_t tid, uint32_t i) {
@@ -166,7 +152,6 @@ static int stage_few(struct sc3_moef *o, dma_ring *r, uint32_t tid) {
         for (uint32_t i = 0; i < 4u; i++) { const HVX_VectorPair w = Q6_Wsf_vcvt_Vhf(h[i]), p = Q6_W_vshuff_VVR(Q6_V_hi_W(w), Q6_V_lo_W(w), -4); f[2u * i] = near_[2u * i] = Q6_V_lo_W(p); f[2u * i + 1u] = near_[2u * i + 1u] = Q6_V_hi_W(p); }
         rc = sc3_qk_act(701u, xn, act_rf(o, t), tid, tid + 1u);
         for (uint32_t k = SC3_MOEQ_GATE, done = 0u; k <= SC3_MOEQ_SH_UP && rc == 0; k++) if (k != SC3_MOEQ_DOWN && o->at_x[k] == done) { rc = sc3_qk_act(o->mode[k], xn, act_xf(o, k, t), tid, tid + 1u); done++; }
-        for (uint32_t k = SC3_MOEQ_GATE; k <= SC3_MOEQ_UP && rc == 0; k++) if (NEAR(o, k)) { sc3_qk_near_put(act_xf(o, k, t), near_x(o, t), tid, tid + 1u); break; } /* one format, so one input for both */
     }
 #ifdef SC3_MOEU
     if (o->unit && tid < o->M && rc == 0) rc = sc3_moeu_x(o, tid);
@@ -213,7 +198,7 @@ static int gate_up_few(struct sc3_moef *o, dma_ring *r, uint32_t tid) {
         const uint32_t k = i & 1u, e = i >> 1;
         for (uint32_t u = 0; u < o->users[e]; u++) { act[u] = act_xf(o, SC3_MOEQ_GATE + k, o->user[e][u] / SC3_MOEP_TOPK); out[u] = (HVX_Vector *)(guf(o, o->user[e][u], k) + tid * 64u); }
         if (POPF(o, r, tid) <= 0) return -41;
-        KERN(o, tid, 0u, i, o->users[e], gu_piece(o, e, k, slotf(o, tid, i), act, out));
+        KERN(o, tid, 0u, i, o->users[e], strips_few(o->mode[SC3_MOEQ_GATE + k], slotf(o, tid, i), act, out, o->users[e], SC3_MOEP_D, 2u));
         if (push_few(o, r, tid, i + DEPTH)) return -41;
     }
     return 0;
@@ -234,7 +219,6 @@ static int swiglu_few(struct sc3_moef *o) {
         if ((k -= o->M) >= 2u * (SHF(o) + o->M)) return 0;
         const uint32_t e = k >> 1, b = k & 1u, at = b * 256u; const HVX_Vector *g = (const HVX_Vector *)(guf(o, e, 0) + at), *u = (const HVX_Vector *)(guf(o, e, 1) + at); for (uint32_t v = 0; v < 8u; v += 4u) swiglu4(g + v, u + v, (HVX_Vector *)(hid + at) + v);
         const int rc = sc3_qk_act(o->mode[e >= SHF(o) ? SC3_MOEQ_SH_DOWN : SC3_MOEQ_DOWN], hid, act_hf(o, e), b, b + 1u); if (rc) return rc;
-        if (e < SHF(o) && NEAR(o, SC3_MOEQ_DOWN)) sc3_qk_near_put(act_hf(o, e), near_h(o, e), b, b + 1u);
     }
 }
 /* each token's sum in its own order */
@@ -251,7 +235,7 @@ static int down_few(struct sc3_moef *o, dma_ring *r, uint32_t tid) {
         const uint32_t s = i == o->ne, n = s ? o->M : o->users[i]; if (i == DEPTH && carry_pop(o, r, tid)) return -41;
         for (uint32_t u = 0; u < n; u++) { const uint32_t e = s ? SHF(o) + u : o->user[i][u]; act[u] = act_hf(o, e); out[u] = dnf(o, tid, e); }
         if (POPF(o, r, tid) <= 0) return -41;
-        if (s) strips_few(o->mode[SC3_MOEQ_SH_DOWN], slot_of(o, tid, 2u * o->ne + i), act, out, n, SC3_MOEP_FF, 8u); else dn_piece(o, i, slot_of(o, tid, 2u * o->ne + i), act, out);
+        strips_few(o->mode[s ? SC3_MOEQ_SH_DOWN : SC3_MOEQ_DOWN], slot_of(o, tid, 2u * o->ne + i), act, out, n, SC3_MOEP_FF, 8u);
         if (push_few(o, r, tid, 2u * o->ne + i + DEPTH)) return -41;
     }
     if (carry_pop(o, r, tid)) return -41;
@@ -280,7 +264,7 @@ static int poll_gu(struct sc3_moef *o, dma_ring *r, uint32_t tid) {
     if (o->ut[tid][0].first && o->ut[tid][0].i < 2u * o->ne) { const uint32_t i = o->ut[tid][0].i++, k = i & 1u, e = i >> 1;
         for (uint32_t u = 0; u < o->users[e]; u++) { act[u] = act_xf(o, SC3_MOEQ_GATE + k, o->user[e][u] / SC3_MOEP_TOPK); out[u] = (HVX_Vector *)(guf(o, o->user[e][u], k) + tid * 64u); }
         if (POPF(o, r, tid) <= 0) return -41;
-        KERN(o, tid, 0u, i, o->users[e], gu_piece(o, e, k, slotf(o, tid, i), act, out));
+        KERN(o, tid, 0u, i, o->users[e], strips_few(o->mode[SC3_MOEQ_GATE + k], slotf(o, tid, i), act, out, o->users[e], SC3_MOEP_D, 2u));
         return push_few(o, r, tid, i + DEPTH) ? -41 : 1; }
     return o->ut[tid][0].first && (tid < 4u ? o->ut[tid][0].helped : tid < 7u || atomic_load_explicit(&o->us[0].done, memory_order_relaxed)) ? 2 : 0;
 }
@@ -293,7 +277,7 @@ static int poll_down(struct sc3_moef *o, dma_ring *r, uint32_t tid) {
     if (i < o->ne) { o->ut[tid][1].i++; if (i == DEPTH && carry_pop(o, r, tid)) return -41;
         for (uint32_t u = 0; u < o->users[i]; u++) { const uint32_t e = o->user[i][u]; act[u] = act_hf(o, e); out[u] = dnf(o, tid, e); }
         if (POPF(o, r, tid) <= 0) return -41;
-        KERN(o, tid, 1u, i, o->users[i], dn_piece(o, i, slotf(o, tid, 2u * o->ne + i), act, out));
+        KERN(o, tid, 1u, i, o->users[i], strips_few(o->mode[SC3_MOEQ_DOWN], slotf(o, tid, 2u * o->ne + i), act, out, o->users[i], SC3_MOEP_FF, 8u));
         return push_few(o, r, tid, 2u * o->ne + i + DEPTH) ? -41 : 1; }
     if (carry_pop(o, r, tid)) return -41;
     if (!SEEN(&o->us[1].done)) return 0;
@@ -307,6 +291,7 @@ static int unit_step(struct sc3_moef *o, dma_ring *r, uint32_t tid, uint32_t ste
     while ((rc = sc3_moef_poll(o, r, tid, step)) < 2 && rc >= 0) {
         if (rc == 1) { t0 = 0u; n = 0u; continue; }
         if (atomic_load_explicit(&o->sync.err, memory_order_relaxed)) return 0; /* told at the meeting point */
+        SC3_YIELD(); /* the piece it waits for may be the other share's of this thread */
         if ((++n & 1023u) == 0u) { const uint64_t t = qurt_timer_get_ticks(); if (!t0) t0 = t; else if (QURT_TIMER_TIMETICK_TO_US(t - t0) > DMA_US) return -38; }
     }
     return rc < 0 ? rc : 0;

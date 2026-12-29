@@ -1,4 +1,5 @@
 #include "sc3_gdn.h"
+#include "elem_hvx4.h"
 #include <string.h>
 #include <math.h>
 
@@ -150,24 +151,21 @@ void sc3_gdn_conv_silu_worker(float *conv_ring, const float *qkv_in, const float
     const float *w2 = conv_w + 2u * 8192u;
     const float *w3 = conv_w + 3u * 8192u;
 
-    for (uint32_t c = c0; c < c1; c += 32u) {
-        HVX_Vector x0 = gdn_vload(r0 + c);
-        HVX_Vector x1 = gdn_vload(r1 + c);
-        HVX_Vector x2 = gdn_vload(r2 + c);
-        HVX_Vector x3 = gdn_vload(qkv_in + c);
-
-        HVX_Vector acc = Q6_Vsf_vmpy_VsfVsf(x0, gdn_vload(w0 + c));
-        acc = Q6_Vsf_vadd_VsfVsf(acc, Q6_Vsf_vmpy_VsfVsf(x1, gdn_vload(w1 + c)));
-        acc = Q6_Vsf_vadd_VsfVsf(acc, Q6_Vsf_vmpy_VsfVsf(x2, gdn_vload(w2 + c)));
-        acc = Q6_Vsf_vadd_VsfVsf(acc, Q6_Vsf_vmpy_VsfVsf(x3, gdn_vload(w3 + c)));
-
-        /* Shared-SiLU epilogue (Q3-1 owned per contract §6.3) */
-        gdn_vstore(conv_out + c, sc3_gdn_silu_hvx(acc));
-
-        /* Ring store-back: shift oldest tap out, store last 3 rows */
-        gdn_vstore(r0 + c, x1);
-        gdn_vstore(r1 + c, x2);
-        gdn_vstore(r2 + c, x3);
+    /* four vectors at a time: c1 - c0 is a multiple of 128 for up to 64 threads */
+    for (uint32_t c = c0; c < c1; c += 128u) {
+        HVX_Vector acc[4], g[4];
+        #pragma unroll
+        for (uint32_t i = 0; i < 4u; i++) { const uint32_t v = c + 32u * i;
+            const HVX_Vector x0 = gdn_vload(r0 + v), x1 = gdn_vload(r1 + v), x2 = gdn_vload(r2 + v), x3 = gdn_vload(qkv_in + v);
+            HVX_Vector a = Q6_Vsf_vmpy_VsfVsf(x0, gdn_vload(w0 + v));
+            a = Q6_Vsf_vadd_VsfVsf(a, Q6_Vsf_vmpy_VsfVsf(x1, gdn_vload(w1 + v)));
+            a = Q6_Vsf_vadd_VsfVsf(a, Q6_Vsf_vmpy_VsfVsf(x2, gdn_vload(w2 + v)));
+            acc[i] = Q6_Vsf_vadd_VsfVsf(a, Q6_Vsf_vmpy_VsfVsf(x3, gdn_vload(w3 + v)));
+            /* Ring store-back: shift oldest tap out, store last 3 rows */
+            gdn_vstore(r0 + v, x1); gdn_vstore(r1 + v, x2); gdn_vstore(r2 + v, x3); }
+        elem_sigmoid4_hvx(acc, g); /* the shared SiLU of sc3_gdn.h */
+        #pragma unroll
+        for (uint32_t i = 0; i < 4u; i++) gdn_vstore(conv_out + c + 32u * i, Q6_Vsf_vmpy_VsfVsf(acc[i], g[i]));
     }
 }
 
@@ -289,9 +287,11 @@ void sc3_gdn_gated_rmsnorm_worker(const float *step_out, const float *z_in,
         HVX_Vector o2 = Q6_Vsf_vmpy_VsfVsf(Q6_Vsf_vmpy_VsfVsf(gdn_vload(oh + 64), vinv), gn2);
         HVX_Vector o3 = Q6_Vsf_vmpy_VsfVsf(Q6_Vsf_vmpy_VsfVsf(gdn_vload(oh + 96), vinv), gn3);
 
-        gdn_vstore(gh + 0,  Q6_Vsf_vmpy_VsfVsf(o0, elem_sigmoid_hvx(gdn_vload(zh + 0))));
-        gdn_vstore(gh + 32, Q6_Vsf_vmpy_VsfVsf(o1, elem_sigmoid_hvx(gdn_vload(zh + 32))));
-        gdn_vstore(gh + 64, Q6_Vsf_vmpy_VsfVsf(o2, elem_sigmoid_hvx(gdn_vload(zh + 64))));
-        gdn_vstore(gh + 96, Q6_Vsf_vmpy_VsfVsf(o3, elem_sigmoid_hvx(gdn_vload(zh + 96))));
+        asm("" : "+v"(o0), "+v"(o1), "+v"(o2), "+v"(o3)); /* floats from here on: beside four sigmoids not all of them find a register, and a qf32 on the stack loses bits (v79, sim-test/twins/spills.py --all) */
+        const HVX_Vector z[4] = { gdn_vload(zh + 0), gdn_vload(zh + 32), gdn_vload(zh + 64), gdn_vload(zh + 96) }; HVX_Vector g[4]; elem_sigmoid4_hvx(z, g);
+        gdn_vstore(gh + 0,  Q6_Vsf_vmpy_VsfVsf(o0, g[0]));
+        gdn_vstore(gh + 32, Q6_Vsf_vmpy_VsfVsf(o1, g[1]));
+        gdn_vstore(gh + 64, Q6_Vsf_vmpy_VsfVsf(o2, g[2]));
+        gdn_vstore(gh + 96, Q6_Vsf_vmpy_VsfVsf(o3, g[3]));
     }
 }

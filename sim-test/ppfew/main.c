@@ -28,6 +28,16 @@ void sc3_gdn_lazy_fold(HVX_Vector *M, struct sc3_gdn_lazy *z, uint32_t h, uint32
 #define AT SC3_PPL_NEXT_AT
 #define NB (SC3_PPL_NEXT_U * SC3_PPL_NEXT_B)
 static uint8_t next_[NB] A; /* the first units of the next mix's matrix: every line another number */ static uint32_t ahead_moves;
+#ifndef TOPS
+#define TOPS 0
+#endif
+#if TOPS /* the largest weights kept from layer to layer, by the session's own code */
+static uint8_t tops_mem[384 * 128] __attribute__((aligned(4096)));
+#define memalign(a, n) ((n) == sizeof tops_mem ? tops_mem : NULL)
+struct sc3_ctx { struct { uint8_t *at; uint64_t w; uint32_t gen, ok; } tops[2]; uint32_t tops_none, tops_used, arena_gen; }; static struct sc3_ctx ctx;
+#include "sc3_pp_tops.inc"
+static uint8_t in_[384 * 69632] A; static uint32_t in_n; /* the input matrix, which another model may replace */
+#endif
 static uint8_t vt[VT + 128] __attribute__((aligned(1 << 20))), rm[8][32768] A, work[2][WORK] A; static float ring[2][3 * 8192] A, state[2][32 * 128 * 128] A; static __fp16 x[8 * 2048] A, y[2][8 * 2048 + 64] A; static dma_ring *R[8]; static struct sc3_ppl o;
 static struct { uint8_t *d; uint64_t s; uint32_t n, ss, ds, c, polls; } P[8][256]; static unsigned long long soft, cyc[2][SC3_PPL_N][2]; static uint32_t moves, most;
 static int rid(dma_ring *r) { for (int i = 0; i < 8; i++) if (R[i] == r) return i; printf("FAIL unknown ring\n"); exit(3); }
@@ -60,12 +70,19 @@ void hmx_int(uint8_t *out, const uint8_t *act, const uint8_t *w, const uint8_t *
 static int pick(int q, uint32_t n, int last, int moved) { switch (q) { case 0: return n % 8; case 1: return 7 - n % 8; case 2: return rnd() % 8; case 3: return n % 50 == 49 ? 7 : rnd() % 7; case 4: { const int t = rnd() % 8; return t == 2 && rnd() % 40 ? 3 : t; } case 5: return moved && rnd() % 30 ? last : rnd() % 8; default: return moved && last == 7 ? 7 : last == 7 ? (int)(rnd() % 7) : 7; } }
 static uint32_t early_n, left_over; static int layer(int k, uint32_t M, int q) { /* k 0: the old way, 1: the new one. Eight threads until all have finished */
     const uint32_t *h = (const uint32_t *)kase; const uint8_t *p = kase + 128; MM = M; k_ = k && !(OFF & SC3_FEW_BA) && !OLD_IN; sc3_few_off = k ? OFF : OFF | SC3_FEW_MATRIX; memset(&o, 0, sizeof o); if (k && ((OFF) & SC3_FEW_QUICK)) memset((uint8_t *)&o + offsetof(struct sc3_ppl, u), 0xA5, sizeof o - offsetof(struct sc3_ppl, u)); /* what the engine does not clear then */ fill(vt, k ? 0xA5 : 0x7E, VT); memset(work[k], 0x7E, WORK); memset(y[k], 0x7E, sizeof y[k]); flushes = 0;
-    o.vtcm = vt; o.vtcm_size = VT; o.M = M; o.x = x; o.y = y[k]; o.in_mode = h[0]; o.out_mode = h[1]; o.in_w = (uintptr_t)p; p += (384 * h[2] + 127) & ~127u; o.out_w = (uintptr_t)p; p += (64 * h[3] + 127) & ~127u; o.ba = (const uint16_t *)p; p += 262144; o.conv = (const float *)p; p += 131072; o.dt = (const float *)p; o.a = o.dt + 32; p += 256; o.norm = (const float *)p; p += 512;
+    o.vtcm = vt; o.vtcm_size = VT; o.M = M; o.x = x; o.y = y[k]; o.in_mode = h[0]; o.out_mode = h[1]; o.in_w = (uintptr_t)p;
+#if TOPS
+    o.in_w = (uintptr_t)in_;
+#endif
+    p += (384 * h[2] + 127) & ~127u; o.out_w = (uintptr_t)p; p += (64 * h[3] + 127) & ~127u; o.ba = (const uint16_t *)p; p += 262144; o.conv = (const float *)p; p += 131072; o.dt = (const float *)p; o.a = o.dt + 32; p += 256; o.norm = (const float *)p; p += 512;
     memcpy(ring[k], p, sizeof ring[k]); p += sizeof ring[k]; copy(state[k], p, sizeof state[k]); o.ring = ring[k]; o.state = state[k]; o.work = work[k]; o.eps = 1e-6f;
 #if DRAFT
     memset(&lists[k], 0x5A, sizeof lists[k]); past_.n = PAST; o.past = &past_; o.next = &lists[k];
 #endif
     o.carry = k && AHEAD ? (uintptr_t)next_ : 0u; ahead_moves = 0; const uint32_t want = k && AHEAD && !(OFF & SC3_FEW_MATRIX) && !OLD_OUT;
+#if TOPS
+    uint32_t tops_have = 0; if (k) { o.in_top = sc3_tops_of(&ctx, 1u, o.in_mode, o.in_w, &o.in_top_have); tops_have = o.in_top_have; if (!!o.in_top != (h[0] == 752u)) { printf("FAIL which formats are kept\n"); exit(1); } }
+#endif
     int rc = sc3_ppl_reset(&o); if (rc) { printf("FAIL reset %d\n", rc); exit(1); } if (o.few_in != (k && !(OFF & (SC3_FEW_BA | SC3_FEW_MATRIX)) && !OLD_IN) || o.few_out != (k && !(OFF & SC3_FEW_MATRIX) && !OLD_OUT)) { printf("FAIL the wrong way: %u %u\n", o.few_in, o.few_out); exit(1); }
 #if DRAFT
     if (o.early.on != (k && !(OFF & (SC3_FEW_MATRIX | SC3_FEW_OUT_EARLY)) && !OLD_OUT)) { printf("FAIL the early strips: %lu\n", o.early.on); exit(1); }
@@ -74,17 +91,30 @@ static uint32_t early_n, left_over; static int layer(int k, uint32_t M, int q) {
 #endif
     if (want && !o.carry_on) { printf("FAIL nothing is loaded for the next mix\n"); exit(1); }
     uint32_t done = 0, idle = 0; int last = 7, moved = 0;
-    for (uint32_t n = 0; done != 255u; n++) { const int t = pick(q, n, last, moved); if (done >> t & 1) { moved = 0; last = t; if (++idle > 100000) break; continue; } turn = last = t; const uint32_t ph = atomic_load(&o.phase); const unsigned long long a = hexagon_sim_read_pcycles(), s = soft; rc = sc3_ppl_poll(&o, R[t], t); if (rc == 1) { cyc[k][ph][t == 7] += hexagon_sim_read_pcycles() - a - (soft - s); } if (rc < 0) return rc; if (rc == 2) done |= 1u << t; moved = rc == 1; idle = rc ? 0 : idle + 1; if (idle > 100000) break; }
+    for (uint32_t n = 0; done != 255u; n++) { const int t = pick(q, n, last, moved); if (done >> t & 1) { moved = 0; last = t; if (++idle > 100000) break; continue; } turn = last = t; const uint32_t ph = atomic_load(&o.phase); const unsigned long long a = hexagon_sim_read_pcycles(), s = soft; rc = sc3_ppl_poll(&o, R[t], t); if (rc == 1) { cyc[k][ph][t == 7] += hexagon_sim_read_pcycles() - a - (soft - s); } if (rc < 0) {
+#if TOPS
+        if (o.in_top) sc3_tops_done(&ctx, 1u, o.in_w, tops_have, 0u);
+#endif
+        return rc; } if (rc == 2) done |= 1u << t; moved = rc == 1; idle = rc ? 0 : idle + 1; if (idle > 100000) break; }
     if (done != 255u) { printf("FAIL no thread can go on\n"); exit(1); } if (want) { /* the next mix waits for them; how many are still on their way */
         if (ahead_moves != SC3_PPL_NEXT_U) { printf("FAIL %lu units of the next mix\n", ahead_moves); exit(1); }
         for (int i = 0; i < 8; i++) { uint32_t n = (R[i]->push_idx - R[i]->pop_idx) & R[i]->idx_mask; if (n != (i == 7 ? 0u : SC3_PPL_NEXT_U / 7u)) { printf("FAIL thread %d leaves %lu transfers\n", i, n); exit(1); } while (n--) { left_over += P[i][R[i]->pop_idx].c != 0; sim_pop(R[i], 0); } }
         if (memcmp(vt + AT, next_, NB)) { printf("FAIL the next mix finds something else\n"); exit(1); } }
     for (int i = 0; i < 8; i++) if (R[i]->push_idx != R[i]->pop_idx) { printf("FAIL transfers left\n"); exit(1); }
+#if TOPS
+    if (k && o.in_top) sc3_tops_done(&ctx, 1u, o.in_w, tops_have, o.few_in);
+#endif
     if (k) early_n = atomic_load(&o.early.strip);
     return 0; }
 static int fails; static void same(const char *n, const void *a, const void *b, size_t bytes, uint32_t M, int q) { const uint8_t *p = a, *r = b; if (!memcmp(a, b, bytes)) return; for (size_t i = 0; i < bytes; i++) if (p[i] != r[i]) { printf("FAIL %s, %u tokens, order %d: byte %lu is %02x, not %02x\n", n, M, q, (unsigned long)i, r[i], p[i]); fails++; return; } }
 int main(void) { SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; for (int i = 0; i < 8; i++) R[i] = gg_ring_init(rm[i], 256); const uint32_t *h = (const uint32_t *)kase; const uint8_t *in = kase + 128 + ((384 * h[2] + 127) & ~127u) + ((64 * h[3] + 127) & ~127u) + 262144 + 131072 + 256 + 512 + sizeof ring[0] + sizeof state[0]; memcpy(x, in, sizeof x);
     static const int todo[][2] = { TODO }; for (uint32_t i = 0; i < NB / 4; i++) ((uint32_t *)next_)[i] = i * 2654435761u >> 1; 
+#if TOPS
+    /* first a check that is refused in the middle: its numbers must not count. Then all, once more after another model has come to the same place */
+    in_n = h[2]; if (h[2] * 384u > sizeof in_) { printf("FAIL the matrix does not fit\n"); return 1; } copy(in_, kase + 128, 384u * in_n);
+    { uint16_t *u = (uint16_t *)x; const uint16_t v = u[2048 + 77]; u[2048 + 77] = 0x7E00; const int rc = layer(1, 2, 2); u[2048 + 77] = v; if (rc != -55 || ctx.tops_used || ctx.tops[1].ok) { printf("FAIL a refused check: %d, %lu\n", rc, ctx.tops[1].ok); return 1; } for (int i = 0; i < 8; i++) { R[i]->pop_idx = R[i]->push_idx; } }
+    for (int model = 0; model < 2; model++) { const uint32_t used0 = ctx.tops_used; if (model) { for (uint32_t s = 0; s < 384u; s++) copy(in_ + s * in_n, kase + 128 + (383u - s) * in_n, in_n); ctx.arena_gen++; }
+#endif
     for (unsigned i = 0; i < sizeof todo / sizeof todo[0]; i++) { const uint32_t M = todo[i][0]; const int q = todo[i][1]; if (i == 0 || M != (uint32_t)todo[i - 1][0]) { rs = 1; const int rc = layer(0, M, 0); if (rc) { printf("FAIL the old way: %d\n", rc); return 1; } }
         rs = 77 + i; const int rc = layer(1, M, q), f0 = fails; if (rc) { printf("FAIL %u tokens, order %d: %d\n", M, q, rc); return 1; }
         { const size_t n = M, at = (size_t)((uint8_t *)o.bav - work[1]); same("q, k, v, z", work[0], work[1], n * 24576, M, q); same("beta and alpha", work[0] + at, work[1] + at, n * 128, M, q); const size_t b = (uint8_t *)o.beta - work[1], g = (uint8_t *)o.gated - work[1]; same("beta and decay", work[0] + b, work[1] + b, 8192, M, q); same("outputs of the state step", work[0] + g, work[1] + g, n * 8192, M, q); }
@@ -94,6 +124,9 @@ int main(void) { SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; for (int i = 0; i < 8
 #endif
         for (int j = 0; j < 128; j++) if (vt[VT + j]) { printf("FAIL wrote past VTCM\n"); fails++; break; }
         double sum = 0; for (uint32_t j = 0; j < M * 2048; j++) sum += (double)y[1][j] * y[1][j]; if (!(sum > 0 && sum < 1e12)) { printf("FAIL the results mean nothing\n"); fails++; } printf("%u tokens, order %d: %s\n", M, q, fails == f0 ? "same" : "DIFFERENT"); }
+#if TOPS
+        if (ctx.tops_used - used0 != (h[0] == 752u ? sizeof todo / sizeof todo[0] - 1u : 0u)) { printf("FAIL kept weights used %lu times\n", ctx.tops_used - used0); fails++; } }
+#endif
     { uint16_t *u = (uint16_t *)x; const uint32_t M = 5; const uint16_t v = u[4 * 2048 + 77]; u[4 * 2048 + 77] = 0x7E00; const int rc = layer(1, M, 2); if (rc != -55 && !(OLD_IN)) { printf("FAIL a value that is no number: %d\n", rc); fails++; } const float *r0 = (const float *)(in - sizeof state[0] - sizeof ring[0]); if (memcmp(ring[1], r0, sizeof ring[1])) { printf("FAIL history changed by a refused batch\n"); fails++; } u[4 * 2048 + 77] = v; }
     if (AHEAD) printf("units still on their way at the end, all runs: %lu\n", left_over);
     printf("transfers at most %lu a ring; cycles of all threads, old and new: opening %llu %llu, input matrix %llu %llu, convolution phase %llu %llu, output matrix %llu %llu\n%s\n", most, cyc[0][0][0], cyc[1][0][0] + cyc[1][0][1], cyc[0][1][0], cyc[1][1][0] + cyc[1][1][1], cyc[0][2][0], cyc[1][2][0], cyc[0][4][0], cyc[1][4][0] + cyc[1][4][1], fails ? "FAIL" : "PASS"); return fails != 0; }

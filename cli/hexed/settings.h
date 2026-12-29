@@ -70,10 +70,14 @@ struct Config {
 // Order, first wins: flag, shell variable, "env" of the file, "models" entry, the command's section, "args", built-in value.
 // positional_model: a word without a dash is taken as the model.
 Config read_config(Command command, const std::vector<std::string> & args, bool positional_model = false);
+// "predict" that nobody set is half of the context. Again after every change of "ctx-size".
+inline constexpr const char * HALF = "built-in: half of ctx-size";
+void half_the_context(Config & c);
 
 // The folder hexed lies in, if it is a deployed one that keeps its settings itself (it has a folder "configs" of yours); otherwise empty.
 const std::string & deployed_folder();
 std::string default_config_path();
+std::string state_file(const std::string & name); // what hexed remembers: beside the config of a deployed folder, otherwise in ~/.local/state/hexed
 // What a new config file says about the model, for both commands. engram: the model needs a table, or no model is known.
 struct Seed { std::string model, table; bool engram = true; long long context = 32768; };
 std::string default_config_text(const Seed & seed = {});

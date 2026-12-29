@@ -35,6 +35,9 @@ static int sc3_hc_early_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) {
     if (rc == 0) for (uint32_t k = 0; k < 3u; k++) { c->hc_pf[tid][k] = (uint32_t)(j->pf_at[tid][k] - at); at = j->pf_at[tid][k]; }
 #endif
     SC3_HC_LAP(3);
+#ifdef SC3_ONE
+    sc3_one_ask(tid);
+#endif
     rc = sc3_hc_early_meet(c, 1u, rc);
 #ifdef SC3_QK_PROF
     at = sc3_pf_cycles();

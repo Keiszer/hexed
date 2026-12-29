@@ -367,6 +367,9 @@ uint32_t sc3_few_off; /* sc3_pp_small.h */
 #else
 #define SC3_PP_KIND0 48u
 #endif
+#ifdef SC3_TWO_STAGE
+#include "sc3_twostage.h"
+#endif
 #ifdef SC3_PP_BATCH
 #include "sc3_pp_moe.h"
 #include "sc3_pp_gdn_layer.h"
@@ -889,12 +892,16 @@ struct sc3_ctx {
     struct sc3_moef moef; /* job kind 47 */
     const uint8_t *ahead_want, *ahead_have; uint32_t ahead_due, ahead_steps, code_steps /* mixes that asked for a GDN layer's code */; /* the same between a GDN layer and the mix behind it, but these units may still be on their way (due: some may be in the rings); mixes that found them */
     const uint8_t *carry_want, *carry_have; uint32_t carry_units, unit_keep, unit_held, unit_takes, quick_steps; /* the matrix unit: sc3_unit_lock. The next mix's first matrix: the experts may load its first units; they have, and nothing used VTCM since */
-    uint8_t *few_near; /* sc3_moef.near, made when first asked for */ uint8_t *hc_keep[SC3_PP_KEEP_N]; uint32_t hc_keep_none; /* the mixes' kept factors by site, made when first needed (sc3_pp_hc_keep); 1: no memory for more */
+    struct { uint8_t *at; uint64_t w; uint32_t gen, ok; } tops[32]; uint32_t tops_none, tops_used, arena_gen, tight_steps /* the experts' steps of this check with the closer map (sc3_moef.tight) */; /* sc3_pp_tops.inc; used: layers of this check that found them */
+    uint8_t *hc_keep[SC3_PP_KEEP_N]; uint32_t hc_keep_none; /* the mixes' kept factors by site, made when first needed (sc3_pp_hc_keep); 1: no memory for more */
 #endif
 #ifdef SC3_DFLASH2
     struct sc3_df2 *df2; /* job kind 55 */
 #endif
-    struct sc3_ppm ppm; struct sc3_ppl ppl; struct sc3_pph pph; struct sc3_ppa ppa; struct sc3_ppx ppx; struct sc3_ppe ppe;
+#ifdef SC3_TWO_STAGE
+    struct sc3_ts *ts; struct sc3_ts_file ts_head; uint32_t ts_k, ts_id, ts_rows, ts_whole; float ts_far; /* job kind 57; ts_rows: rows of the running request that have been answered so */
+#endif
+    struct sc3_ppm ppm; struct sc3_ppl ppl; struct sc3_pph pph; struct sc3_ppa ppa; struct sc3_ppx ppx; struct sc3_ppe ppe; SC3_STEPS_CTX
 #if defined SC3_PP_SMALL && defined SC3_PP_INT
     struct sc3_pxf pxf; uint32_t pxf_on; /* job kind 52 runs pxf instead of ppx */
     uint32_t few_users[SC3_MOEF_M + 1u]; /* a request's experts by the number of its tokens that chose them; [0]: layers */
@@ -902,7 +909,7 @@ struct sc3_ctx {
     uint64_t pp_use[7][4]; uint32_t pp_opt; /* K of the batch at work: SC3_PP_NO_RESULT, SC3_PP_HELP */ uint32_t pp_awake; /* the workers stay awake between steps */ uint64_t pp_ticks[8][SC3_PPM_T_N]; /* job kinds 48 and 49 */
 #ifdef SC3_PP_PROF
     uint64_t pp_edge[SC3_PP_EDGE_K][SC3_PP_EDGE_N], pp_e_end, pp_e_in[8], pp_e_out[8], pp_e_unit[2], pp_e_last; uint32_t pp_alone[SC3_PP_EDGE_K][SC3_PP_ALONE_N], pp_e_m[SC3_PP_ALONE_N]; /* sc3_tok_phase: what lies around the threads' work, by job kind */
-    uint64_t pp_pf[8][SC3_PPM_D_N], pp_exp[SC3_PPM_D_N], pp_exps[40][SC3_PPM_D_N], pp_gdn[SC3_PPM_D_N], pp_gdns[40][SC3_PPM_D_N], pp_hcs[SC3_PPM_D_N]; /* the mixes of a request, SC3_PPH_D_*; */ /* and of GDN layers, SC3_PPL_D_*; the last MoE block by thread and summed, and the blocks of a request */
+    uint64_t pp_pf[8][SC3_PPM_D_N], pp_exp[SC3_PPM_D_N], pp_exps[40][SC3_PPM_D_N], pp_gdn[SC3_PPM_D_N], pp_gdns[40][SC3_PPM_D_N], pp_iew[8], pp_hcs[SC3_PPM_D_N]; /* the mixes of a request, SC3_PPH_D_*; */ /* and of GDN layers, SC3_PPL_D_*; the last MoE block by thread and summed, and the blocks of a request */
 #endif
 #endif
 #endif
@@ -1060,12 +1067,50 @@ _Static_assert(8u * 0xB4000u <= 0x5B0000u && SC3_GDN_EARLY_STATE + 8u * SC3_GDN_
 #define SC3_GDN_LATE_Z   0x380000u
 #define SC3_GDN_LATE_Z_T 0x50000u
 _Static_assert(8u * SC3_GDN_LATE_T <= SC3_GDN_LATE_IN && SC3_GDN_LATE_Z + 8u * SC3_GDN_LATE_Z_T <= SC3_GDN_EARLY_STATE, "late z memory map");
+#if defined SC3_QK_SWITCH && defined SC3_PP_SMALL_SWITCH && defined SC3_PP_BATCH && defined SC3_SESSION_YIELD && defined SC3_QWEN4_AHEAD && defined SC3_QWEN4_HC_EARLY && defined SC3_QWEN4_FA_TILES && defined SC3_QWEN4_GDN_LAZY && defined SC3_QWEN4_MOE_STREAM && defined SC3_QWEN4_QSA_BLOCKS && defined SC3_QWEN4_QSA_Q8
+#include "sc3_one.inc"
+#endif
 #ifdef SC3_QWEN4_AHEAD
 #include "sc3_ahead.inc"
 #define SC3_FAK_CLEAN(p) asm volatile("dccleana(%0)" :: "r"(p) : "memory") /* one line, from both caches: tested on the DSP, 2026-12-25-a1-hxrows-r2-dev */
 #endif
+/* The heads of each share in the state step: from [share] on. Heads can't be cut, so with two shares on a thread the 32 are shared out among the threads: 7, 7, 6, 6, 6 instead of 8, 8, 8, 4, 4 on five */
+#ifndef SC3_TWINS
+const /* always four heads each, which the compiler then knows */
+#endif
+static uint8_t g_gdn_from[SC3_QK_NT + 1u] = { 0, 4, 8, 12, 16, 20, 24, 28, 32 };
+/* The output matrix's input is staged in blocks of 256 numbers, two heads. With other shares than four heads each a block may belong to two of them: the one that finishes its second head stages it.
+ * (Staged by equal shares, a block could be read before another share had written it: wrong scores, 2026-12-27.) */
+static _Atomic uint32_t g_gdn_pair[16];
+static int sc3_gdn_head_done(struct sc3_ctx *c, uint32_t h) {
+    const uint32_t b = h >> 1; if (atomic_fetch_add_explicit(&g_gdn_pair[b], 1u, memory_order_acq_rel) != 1u) return 0;
+    atomic_store_explicit(&g_gdn_pair[b], 0u, memory_order_relaxed); /* for the next layer: nobody comes to this block again before all have met */
+    return sc3_qk_act(c->gdn_out_job.mode, c->gdn_out_job.x, c->vtcm_base + SC3_GDN_LATE_OUT, b, b + 1u); }
+#ifdef SC3_TWINS
+static void sc3_gdn_by_work(const uint8_t *thread, uint32_t threads) { /* thread: which carries each share; NULL: four heads each. Only while nobody works */
+    uint32_t left[8], shares[8] = { 0 }, extra = 32u % threads; if (thread) for (uint32_t s = 0; s < SC3_QK_NT; s++) shares[thread[s]]++;
+    for (uint32_t t = 0; t < threads; t++) { left[t] = 32u / threads; if (shares[t] > 1u && extra) { left[t]++; extra--; } }
+    for (uint32_t t = 0; t < threads && extra; t++) if (shares[t] < 2u) { left[t]++; extra--; } /* the session's own thread, the last, comes last */
+    for (uint32_t s = 0; s < SC3_QK_NT; s++) { uint32_t n = 4u; if (thread) { const uint32_t t = thread[s]; n = (left[t] + shares[t] - 1u) / shares[t]; left[t] -= n; shares[t]--; } g_gdn_from[s + 1u] = (uint8_t)(g_gdn_from[s] + n); }
+}
+#endif
+#ifdef SC3_QK_PROF
+#define SC3_PF_GDN_STEPS 1 /* 1: GDN's steps in the rows SC3_PF_FAE; take it out for the attention's */
+/* As sc3_moeo_pf, for GDN: 0 start of the input matrix, 1 its strips, 2 gates, 3 convolution and norms, 4 heads, 5 output matrix. The fourth number: transfers not finished yet when the step begins. */
+static uint64_t sc3_gdn_pf[8][8][4] __attribute__((aligned(128)));
+static struct { uint64_t c, w; } sc3_gdn_pf0[8] __attribute__((aligned(128)));
+static void sc3_gdns_in(uint32_t tid, uint32_t s, const dma_ring *r) {
+    for (uint32_t i = r->pop_idx; i != r->push_idx; i = (i + 1u) & r->idx_mask) sc3_gdn_pf[tid][s][3] += ((const volatile dma_descriptor_2d *)&r->desc[i])->done ? 0u : 64u;
+    sc3_gdn_pf0[tid].w = r->pf_wait; sc3_gdn_pf0[tid].c = sc3_pf_cycles(); }
+static void sc3_gdns_out(uint32_t tid, uint32_t s, const dma_ring *r) { sc3_gdn_pf[tid][s][0] += sc3_pf_cycles() - sc3_gdn_pf0[tid].c; sc3_gdn_pf[tid][s][1] += r->pf_wait - sc3_gdn_pf0[tid].w; }
+#define SC3_GDNS_IN(s) sc3_gdns_in(tid, (s), r)
+#define SC3_GDNS_OUT(s) sc3_gdns_out(tid, (s), r)
+#else
+#define SC3_GDNS_IN(s) ((void)0)
+#define SC3_GDNS_OUT(s) ((void)0)
+#endif
 static int sc3_gdn_early_a(struct sc3_ctx *c, const struct sc3_p3_job *j, dma_ring *r, uint32_t tid) {
-    struct sc3_gdn_late *L = &c->gdn_late[tid]; const uint32_t n = 32u / c->nth; int rc;
+    struct sc3_gdn_late *L = &c->gdn_late[tid]; const uint32_t h0 = g_gdn_from[tid], n = g_gdn_from[tid + 1u] - h0; int rc;
     if (j->job_kind == 40u) {
 #ifdef SC3_QWEN4_AHEAD
         const uint32_t early = c->ahead.have == SC3_AHEAD_GDN;
@@ -1075,13 +1120,16 @@ static int sc3_gdn_early_a(struct sc3_ctx *c, const struct sc3_p3_job *j, dma_ri
 #endif
         sc3_qk_run_init(&L->i, &c->qk_job, tid, c->vtcm_base + tid * SC3_GDN_LATE_T, SC3_GDN_LATE_T, NULL, 0u, c->vtcm_base + SC3_GDN_LATE_IN);
         sc3_qk_run_init(&L->z, &c->gdn_z_job, tid, c->vtcm_base + SC3_GDN_LATE_Z + tid * SC3_GDN_LATE_Z_T, SC3_GDN_LATE_Z_T, NULL, 0u, c->vtcm_base + SC3_GDN_LATE_IN);
+#ifdef SC3_TWINS
+        sc3_qk_run_part(&L->z, &c->gdn_z_job, 4u * h0, 4u * n); /* 128 strips, four a head */
+#endif
 #ifdef SC3_QWEN4_AHEAD
         if (early) { const uint32_t k = L->p.n; L->i.src += (uint64_t)k * L->i.bytes; L->i.out += k * 32u; L->i.n -= k; L->i.cap = L->i.n; }
 #endif
         if ((rc = sc3_qk_run_push(&L->i, &L->f)) != 0) return rc;
         return sc3_qk_act(c->qk_job.mode, j->gdn_x, c->vtcm_base + SC3_GDN_LATE_IN, tid, tid + 1u); /* 2,048 inputs: one block each */
     }
-    uint8_t *st = c->vtcm_base + SC3_GDN_EARLY_STATE + (uint64_t)tid * SC3_GDN_OPT_VTCM_T; const uint32_t per = L->z.n / n;
+    uint8_t *st = c->vtcm_base + SC3_GDN_EARLY_STATE + h0 * 65536u; const uint32_t per = 4u, own = g_gdn_from[1] != 4u; /* own: uneven shares */
     sc3_qk_run_init(&L->o, &c->gdn_out_job, tid, c->vtcm_base + tid * SC3_GDN_LATE_T, SC3_GDN_LATE_T, c->vtcm_base + SC3_GDN_LATE_Z + tid * SC3_GDN_LATE_Z_T, SC3_GDN_LATE_Z_T,
                     c->vtcm_base + SC3_GDN_LATE_OUT);
     L->o.cap = L->o.na;
@@ -1094,18 +1142,21 @@ static int sc3_gdn_early_a(struct sc3_ctx *c, const struct sc3_p3_job *j, dma_ri
         if ((rc = sc3_qk_fifo_to(&L->f, L->st + i)) != 0) return rc;
 #ifdef SC3_QWEN4_GDN_LAZY
         if (c->gdn_lz) { uint32_t stored = 0;
-            if ((rc = sc3_gdn_lazy_head(r, st + i * 65536u, j->gdn_state, c->gdn_lz, j->gdn_q, j->gdn_k, j->gdn_v, j->gdn_g, j->gdn_beta, j->gdn_step_out, j->gdn_z, j->gdn_norm, j->gdn_out, j->gdn_eps, tid * n + i, &stored)) != 0) return rc;
+            if ((rc = sc3_gdn_lazy_head(r, st + i * 65536u, j->gdn_state, c->gdn_lz, j->gdn_q, j->gdn_k, j->gdn_v, j->gdn_g, j->gdn_beta, j->gdn_step_out, j->gdn_z, j->gdn_norm, j->gdn_out, j->gdn_eps, h0 + i, &stored)) != 0) return rc;
             if (stored) L->f.in++;
+            if (own && (rc = sc3_gdn_head_done(c, h0 + i)) != 0) return rc;
             continue; }
 #endif
-        if ((rc = sc3_gdn_late_head(r, st + i * 65536u, j->gdn_state, j->gdn_q, j->gdn_k, j->gdn_v, j->gdn_g, j->gdn_beta, j->gdn_step_out, j->gdn_z, j->gdn_norm, j->gdn_out, j->gdn_eps, tid * n + i)) != 0) return rc;
+        if ((rc = sc3_gdn_late_head(r, st + i * 65536u, j->gdn_state, j->gdn_q, j->gdn_k, j->gdn_v, j->gdn_g, j->gdn_beta, j->gdn_step_out, j->gdn_z, j->gdn_norm, j->gdn_out, j->gdn_eps, h0 + i)) != 0) return rc;
         L->f.in++;
+        if (own && (rc = sc3_gdn_head_done(c, h0 + i)) != 0) return rc;
     }
+    if (own) return 0;
     const uint32_t nb = c->gdn_out_job.K / 256u;
     return sc3_qk_act(c->gdn_out_job.mode, c->gdn_out_job.x, c->vtcm_base + SC3_GDN_LATE_OUT, nb * tid / SC3_QK_NT, nb * (tid + 1u) / SC3_QK_NT);
 }
 static int sc3_gdn_early_b(struct sc3_ctx *c, const struct sc3_p3_job *j, dma_ring *r, uint32_t tid) {
-    struct sc3_gdn_late *L = &c->gdn_late[tid]; const uint32_t n = 32u / c->nth; int rc;
+    struct sc3_gdn_late *L = &c->gdn_late[tid]; const uint32_t h0 = g_gdn_from[tid], n = g_gdn_from[tid + 1u] - h0; int rc;
     if (j->job_kind == 42u) {
 #ifdef SC3_QWEN4_AHEAD
         while (L->o.done < L->o.n) {
@@ -1130,8 +1181,8 @@ static int sc3_gdn_early_b(struct sc3_ctx *c, const struct sc3_p3_job *j, dma_ri
         if (L->st == 0u && L->i.pushed == L->i.n) {
             L->st = L->f.in + 1u;
             for (uint32_t i = 0; i < n; i++, L->f.in++)
-                if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(c->vtcm_base + SC3_GDN_EARLY_STATE + (uint64_t)tid * SC3_GDN_OPT_VTCM_T + i * 65536u),
-                               (dma_addr_t)(uintptr_t)(j->gdn_state + ((uint64_t)tid * n + i) * 16384u), 512u, 512u, 512u, 128u)) return -41;
+                if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(c->vtcm_base + SC3_GDN_EARLY_STATE + (h0 + i) * 65536u),
+                               (dma_addr_t)(uintptr_t)(j->gdn_state + (uint64_t)(h0 + i) * 16384u), 512u, 512u, 512u, 128u)) return -41;
 #ifdef SC3_QWEN4_AHEAD
         }
         if (!zq) zq = atomic_load_explicit(&c->ahead.used, memory_order_acquire) == SC3_QK_NT;
@@ -1149,9 +1200,11 @@ static int sc3_gdn_early_b(struct sc3_ctx *c, const struct sc3_p3_job *j, dma_ri
         if ((rc = sc3_qk_run_push(&L->z, &L->f)) != 0) return rc;
     }
 #endif
+    SC3_GDNS_OUT(1); SC3_GDNS_IN(2);
     sc3_gdn_opt_ba_gate_worker(j->gdn_w, j->gdn_mode == SC3_MODE_BF16_PROBE, j->gdn_x, j->gdn_y, j->gdn_dt, j->gdn_a,
                                j->gdn_beta_out, j->gdn_g_out, j->gdn_err, tid, c->nth);
     sc3_gdn_opt2_prefetch_ring(j->gdn_ring, tid, c->nth);
+    SC3_GDNS_OUT(2);
     return 0;
 }
 #else
@@ -1179,23 +1232,37 @@ static int sc3_gdn_early_share(struct sc3_ctx *c, const struct sc3_p3_job *j, dm
     if (j->job_kind == 43u) { while (r->push_idx != r->pop_idx) if (gg_pop_timeout(r, 2000000ull) <= 0) return -41; return 0; }
 #ifdef SC3_QWEN4_GDN_LAZY
     if (j->job_kind == 54u) return sc3_gdn_lazy_settle_share(r, c->vtcm_base + SC3_GDN_EARLY_STATE + (uint64_t)tid * SC3_GDN_OPT_VTCM_T, j->gdn_state, c->gdn_lz, tid, c->nth);
+#ifdef SC3_TWINS
+    if (j->job_kind == 41u && c->gdn_lz) sc3_gdn_lazy_ahead_of(c->gdn_lz, g_gdn_from[tid], g_gdn_from[tid + 1u] - g_gdn_from[tid]);
+#else
     if (j->job_kind == 41u && c->gdn_lz) sc3_gdn_lazy_ahead(c->gdn_lz, tid, c->nth);
+#endif
 #endif
     if (j->job_kind == 41u) {
 #ifndef SC3_QWEN4_GDN_LATE_Z /* there the queue is full of z by now */
         const int rc = sc3_qk_ahead_push(&c->gdn_out_job, &sc3_gdn_early_lay, r, tid);
         if (rc) return rc;
 #endif
-        sc3_gdn_opt_conv_norm_worker(j->gdn_ring, j->gdn_x, j->gdn_conv_w, j->gdn_conv_out, j->gdn_eps, tid, c->nth);
+        SC3_GDNS_IN(3);
+        const uint32_t p0 = g_gdn_from[tid], p1 = g_gdn_from[tid + 1u]; /* in 32 parts of 256 channels, like the heads */
+        if (p1 - p0 == 4u && p0 == 4u * tid) sc3_gdn_opt_conv_norm_worker(j->gdn_ring, j->gdn_x, j->gdn_conv_w, j->gdn_conv_out, j->gdn_eps, tid, c->nth);
+        else for (uint32_t p = p0; p < p1; p++) sc3_gdn_opt_conv_norm_worker(j->gdn_ring, j->gdn_x, j->gdn_conv_w, j->gdn_conv_out, j->gdn_eps, p, 32u);
+        SC3_GDNS_OUT(3);
         return 0;
     }
+    SC3_GDNS_IN(j->job_kind == 42u ? 4u : 0u);
     const int rc = sc3_gdn_early_a(c, j, r, tid);
+    SC3_GDNS_OUT(j->job_kind == 42u ? 4u : 0u);
     if (rc) atomic_store_explicit(&c->qk_err, rc, memory_order_relaxed);
     (void)atomic_fetch_add_explicit(&c->qk_ready, 1u, memory_order_acq_rel);
     const uint64_t t0 = HAP_perf_get_qtimer_count();
     while (atomic_load_explicit(&c->qk_ready, memory_order_acquire) < SC3_QK_NT)
         if (SC3_YIELD(), HAP_perf_get_qtimer_count() - t0 > 384000000ull) return -38;
     const int err = atomic_load_explicit(&c->qk_err, memory_order_relaxed);
+#ifdef SC3_QK_PROF
+    if (!err && j->job_kind == 42u) { SC3_GDNS_IN(5); const int brc = sc3_gdn_early_b(c, j, r, tid); SC3_GDNS_OUT(5); return brc; }
+    SC3_GDNS_IN(1);
+#endif
     return err ? err : sc3_gdn_early_b(c, j, r, tid);
 }
 #endif
@@ -1249,7 +1316,7 @@ static int sc3_qk_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) {
     const int err = atomic_load_explicit(&c->qk_err, memory_order_relaxed);
     if (err) { if (rc == 0) sc3_qk_cancel(j, r); return err; }
 #ifdef SC3_ALL_FORMATS
-    const int frc = sc3_qk_finish(j, r, tid);
+    SC3_STEPS_HEAD_T0 const int frc = sc3_qk_finish(j, r, tid); SC3_STEPS_HEAD_T1
     if (frc == 0 && c->qk_flush) {
         const uint32_t S = (j->R + 31u) / 32u, a = S * tid / SC3_QK_NT, b = S * (tid + 1u) / SC3_QK_NT;
         if (b > a) qurt_mem_cache_clean((qurt_addr_t)(uintptr_t)(j->out + a * 32u), (qurt_size_t)((b - a) * 128u), QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
@@ -1269,13 +1336,13 @@ static int sc3_pp_gdn_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid);
 static int sc3_pp_moef_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid);
 #endif
 #ifdef SC3_QWEN4_HC
-static int sc3_pp_hc_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid);
+static inline __attribute__((always_inline)) int sc3_pp_hc_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid);
 #endif
 #ifdef SC3_QWEN4_FA_OPT
 static int sc3_pp_fa_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid);
 #endif
 static int sc3_pp_mat_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid);
-static int sc3_pp_ie_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid);
+static int sc3_pp_ie_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid); SC3_STEPS_DECL
 static int sc3_pp_gdn_run(struct sc3_ctx *c, uint32_t layer, uint32_t M, uint32_t cap);
 static void sc3_pp_chain_request(struct sc3_ctx *c, const struct sc3_req *req, struct sc3_rsp *rsp);
 #ifdef SC3_DFLASH2
@@ -1285,6 +1352,11 @@ static void sc3_df2_request(struct sc3_ctx *c, const struct sc3_req *req, struct
 /* One thread's share of a several-token job: 31 a GDN phase, 32 one matrix with two inputs, 33 MoE, 34 a hyper-connection phase. */
 #ifdef SC3_DFLASH2
 static int sc3_df2_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid);
+#endif
+#ifdef SC3_TWO_STAGE
+static int sc3_ts_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid);
+static int sc3_ts_go(struct sc3_ctx *c, const float *const *x, uint32_t M, struct sc3_ts_out *out);
+static void sc3_ts_request(struct sc3_ctx *c, const struct sc3_req *req, struct sc3_rsp *rsp);
 #endif
 static int sc3_tok_share(struct sc3_ctx *c, uint32_t kind, dma_ring *r, uint32_t tid) {
 #ifdef SC3_QWEN4_HC_OPT
@@ -1304,6 +1376,9 @@ static int sc3_tok_share(struct sc3_ctx *c, uint32_t kind, dma_ring *r, uint32_t
 #ifdef SC3_PP_SMALL
     if (kind == 47u) return sc3_pp_moef_share(c, r, tid);
 #endif
+#ifdef SC3_PP_FIVE
+    if (kind >= 48u && kind <= 52u) { tid = sc3_pp_tid(tid); if (tid == SC3_PP_NONE) return 0; } /* the same thread has the same share in all of them, and its own ring */
+#endif
     if (kind == 48u) return sc3_pp_share(c, r, tid);
     if (kind == 49u) return sc3_pp_gdn_share(c, r, tid);
 #ifdef SC3_QWEN4_HC
@@ -1316,9 +1391,12 @@ static int sc3_tok_share(struct sc3_ctx *c, uint32_t kind, dma_ring *r, uint32_t
     if (kind == 56u) return sc3_moeo_drain(r); /* sc3_ahead_drain */
 #endif
     if (kind == 52u) return sc3_pp_mat_share(c, r, tid);
-    if (kind == 53u) return sc3_pp_ie_share(c, r, tid);
+    if (kind == 53u) return sc3_pp_ie_share(c, r, tid); SC3_STEPS_SHARE
 #ifdef SC3_DFLASH2
     if (kind == 55u) return sc3_df2_share(c, r, tid);
+#endif
+#ifdef SC3_TWO_STAGE
+    if (kind == 57u) return sc3_ts_share(c, r, tid);
 #endif
 #endif
     if (kind == 33u) return sc3_moe2_run(&c->moe2, r, tid);
@@ -1987,6 +2065,11 @@ static void sc3_p3_worker_fn(void *arg) {
                     int qrc = sc3_qk_share(c, pw->ring, pw->idx);
                     if (qrc != 0) atomic_store_explicit(&c->pool_bad, qrc, memory_order_release);
 #endif
+#ifdef SC3_TWO_STAGE
+                } else if (j.job_kind == 57u) {
+                    int trc = sc3_ts_share(c, pw->ring, pw->idx);
+                    if (trc != 0) atomic_store_explicit(&c->pool_bad, trc, memory_order_release);
+#endif
 #ifdef SC3_DFLASH2
                 } else if (j.job_kind == 55u) {
                     int drc = sc3_df2_share(c, pw->ring, pw->idx);
@@ -1994,7 +2077,7 @@ static void sc3_p3_worker_fn(void *arg) {
 #endif
 #ifdef SC3_TWO_TOK
 #ifdef SC3_PP_BATCH
-                } else if ((j.job_kind >= 31u && j.job_kind <= 36u) || (j.job_kind >= SC3_PP_KIND0 && j.job_kind <= 53u) || j.job_kind == 56u) {
+                } else if ((j.job_kind >= 31u && j.job_kind <= 36u) || (j.job_kind >= SC3_PP_KIND0 && j.job_kind <= 53u) || j.job_kind == 56u SC3_STEPS_POOL(j.job_kind)) {
 #else
                 } else if (j.job_kind >= 31u && j.job_kind <= 36u) {
 #endif
@@ -2114,6 +2197,9 @@ static void sc3_p3_pool_stop(struct sc3_ctx *c) {
             qurt_sem_destroy(&c->pool_go[i]);
         c->pool_sems_init = 0;
     }
+#ifdef SC3_TWINS
+    g_share_now = 0u; /* the next session chooses for itself */
+#endif
 }
 static int sc3_p3_pool_init(struct sc3_ctx *c) {
     atomic_store_explicit(&c->pool_abort, 0, memory_order_release);
@@ -2128,10 +2214,18 @@ static int sc3_p3_pool_init(struct sc3_ctx *c) {
     int prio = qurt_thread_get_priority(qurt_thread_get_id());
 #ifdef SC3_TWINS
     /* pairs from the middle: shares 0 and 1 also append keys and values, 6 works out a gate, 7 is the session's thread */
-    static const uint8_t with[3][2] = { { 2u, 4u }, { 3u, 5u }, { 1u, 6u } }; const uint32_t threads = sc3_share_threads(c); g_twins = 0u;
+    static const uint8_t with[3][2] = { { 2u, 4u }, { 3u, 5u }, { 1u, 6u } }; if (!g_share_now) { g_share_now = sc3_share_threads(c, 0); g_share_prio = prio; } const uint32_t threads = g_share_now; prio = g_share_prio; g_twins = 0u; /* made anew by the thread that answers requests: with the priority of the first ones */
     if (threads < 5u) { sc3_p3_pool_stop(c); return -3; }
     for (uint32_t i = 0; i < SC3_P3_NWORKERS; i++) c->pool_workers[i].twin = 0u;
     for (uint32_t i = 0; i < 8u - threads; i++) { c->pool_workers[with[i][0]].twin = 1u; c->pool_workers[with[i][1]].twin = 2u; }
+#if defined(SC3_QWEN4_MOE_STREAM) && defined(SC3_QWEN4_AHEAD)
+    { /* the experts of single tokens by work instead of by equal shares; bit 24 beside the power mode: as before, for comparisons */
+        uint8_t on[SC3_P3_NWORKERS + 1u]; uint32_t t = 0; for (uint32_t i = 0; i <= SC3_P3_NWORKERS; i++) if (i == SC3_P3_NWORKERS || c->pool_workers[i].twin != 2u) on[i] = (uint8_t)t++;
+        for (uint32_t i = 0; i < 8u - threads; i++) on[with[i][1]] = on[with[i][0]];
+        (void)sc3_moeo_by_work(threads < 8u && !(c->hdr && c->hdr->power_mode >> 24 & 1u) ? on : NULL);
+        sc3_gdn_by_work(threads < 8u && !(c->hdr && c->hdr->power_mode >> 27 & 1u) ? on : NULL, threads);
+        sc3_qk_by_work(threads < 8u ? on : NULL); /* GDN and attention: bits 25 and 26 for equal shares */ }
+#endif
 #endif
     for (uint32_t i = 0; i < SC3_P3_NWORKERS; i++) {
         struct sc3_p3_worker *pw = &c->pool_workers[i];
@@ -2233,7 +2327,7 @@ static int sess_gemv_qk(struct sc3_ctx *c, const struct sc3_desc *d, const float
 #ifdef SC3_FMT_DESC
     c->qk_job.mul = mul;
 #endif
-    c->qk_flush = (uint32_t)flush;
+    c->qk_flush = (uint32_t)flush; SC3_STEPS_HEAD_JOB
 #endif
     atomic_store_explicit(&c->qk_ready, 0u, memory_order_relaxed);
     atomic_store_explicit(&c->qk_err, 0, memory_order_relaxed);
@@ -7959,8 +8053,11 @@ static int sc3_head_run(struct sc3_ctx *c, uint32_t *token) {
     const struct sc3_header *hdr = c->hdr;
     const struct sc3_hc_site *hs = (const struct sc3_hc_site *)(c->w_base + hdr->hc_tab_off) + hdr->head_site;
     float *x = (float *)(SC3_S_PTR(c, hdr->raw_act_f32_off));
-    int rc = sc3_hc_mix(c, hs, (const float *)(SC3_S_PTR(c, SC3_HC_RES_OFF(hdr))), x);
+    int rc = SC3_STEPS_HEAD_OR(sc3_hc_mix(c, hs, (const float *)(SC3_S_PTR(c, SC3_HC_RES_OFF(hdr))), x));
     if (rc) return rc;
+#ifdef SC3_TWO_STAGE
+    { const float *const in[1] = { x }; struct sc3_ts_out *u = (struct sc3_ts_out *)(SC3_S_PTR(c, SC3_HEAD_LOGITS_OFF(hdr))); rc = sc3_ts_go(c, in, 1u, u); if (rc < 0) return rc; if (rc == 0) { *token = u->top; c->ts_rows = 1u; return 0; } }
+#endif
     rc = sess_gemv_qk(c, &hdr->desc[hdr->head_desc], x, (float *)(SC3_S_PTR(c, SC3_HEAD_LOGITS_OFF(hdr))), 0, c->qk_top);
     if (rc) return rc;
     uint32_t b = 0;
@@ -7974,15 +8071,35 @@ static int sc3_head_run(struct sc3_ctx *c, uint32_t *token) {
 }
 static void sc3_head_lean_out(struct sc3_ctx *c) {
     const struct sc3_header *hdr = c->hdr;
+#ifdef SC3_TWO_STAGE
+    if (c->ts_rows) { sc3_lean_out(SC3_S_PTR(c, SC3_HEAD_LOGITS_OFF(hdr)), c->ts_rows * sizeof(struct sc3_ts_out)); return; }
+#endif
     sc3_lean_out(SC3_S_PTR(c, SC3_HEAD_LOGITS_OFF(hdr)), (size_t)hdr->vocab * 4u);
 }
 #endif
 #endif
 #ifdef SC3_QWEN4_PLE
+/* Known here already, because late rows ask for it; what it stands for is included further down (sc3_chain_two.inc). Defined there only, the rows were left out of every library without SC3_TWINS, and nobody noticed */
+#if defined(SC3_QWEN4_CHAIN) && defined(SC3_TWO_TOK) && defined(SC3_QWEN4_HC_OPT) && defined(SC3_QWEN4_LEAN_CACHE) && defined(SC3_QWEN4_QUASAR) && defined(SC3_QWEN4_FA) && defined(SC3_QWEN4_QSA)
+#define SC3_CHAIN_PAIR 1
+#endif
+#if defined SC3_TWINS || defined SC3_CHAIN_PAIR
+#define SC3_ROWS_WAIT
+static uint32_t sc3_rows_tag; /* of the request at work: the rows come later (SC3_ROWS_OFF); 0: they are there */
+static int sc3_rows_wait(struct sc3_ctx *c) { /* 0, or an error: unreadable, or nothing after five seconds */
+    const uint32_t tag = sc3_rows_tag; if (!tag) return 0;
+    const void *const at = SC3_S_PTR(c, SC3_ROWS_OFF(c->hdr)); const uint64_t t0 = HAP_perf_get_qtimer_count(); sc3_rows_tag = 0u;
+    for (;;) { sc3_lean_in(at, 128u); const uint32_t v = *(const volatile uint32_t *)at; if (v == tag) break; if (v == (tag | SC3_ROWS_BAD) || HAP_perf_get_qtimer_count() - t0 > 96000000ull) return -47; for (int i = 0; i < 64; i++) __asm__ __volatile__("nop"); }
+    sc3_lean_in(SC3_S_PTR(c, SC3_PLE_IN_OFF(c->hdr)), 8192u); return 0; /* written before the number */
+}
+#endif
 /* Engram step for one token. The pool is awake. On an error the residual and
  * the history are unchanged. */
 static int sc3_ple_run(struct sc3_ctx *c) {
     const struct sc3_header *hdr = c->hdr;
+#ifdef SC3_ROWS_WAIT
+    { const int rw = sc3_rows_wait(c); if (rw) return rw; }
+#endif
     const struct sc3_ple *p = (const struct sc3_ple *)(c->w_base + hdr->ple_off);
     const float *emb = (const float *)(SC3_S_PTR(c, SC3_PLE_IN_OFF(hdr)));
     uint8_t *ws = (uint8_t *)(SC3_S_PTR(c, SC3_HC_WS_OFF(hdr))); /* free between mixes */
@@ -8152,6 +8269,9 @@ static int sc3_gdn_early_plan(struct sc3_ctx *c, const struct sc3_gdn_layer *gl,
         || sc3_qk_run_slots(dq->mode, 2048u, SC3_GDN_LATE_Z_T) < 2u || sc3_qk_run_slots(c->gdn_out_job.mode, 4096u, SC3_GDN_LATE_T) < 2u) return 0;
     c->gdn_z_job = c->qk_job; c->qk_job.R = 8192u; c->gdn_z_job.R = 4096u;
     c->gdn_z_job.w += 256ull * 64u * sc3_qk_tile_bytes(dq->mode); c->gdn_z_job.out += 8192;
+#ifdef SC3_TWINS
+    c->qk_job.cut = c->gdn_out_job.cut = !(hdr->power_mode >> 25 & 1u); /* not z: its strips go with the heads */
+#endif
 #endif
     return 1;
 }
@@ -8192,10 +8312,14 @@ static int sc3_gdn_early_run(struct sc3_ctx *c, const struct sc3_gdn_layer *gl, 
     j->gdn_z = qkvz + 8192u; j->gdn_out = gated;
     j->gdn_norm = (const float *)(c->w_base + gl->ssm_norm_off);
     *rc = sc3_gdn_early_phase(c, 42u);
+    if (*rc) for (uint32_t b = 0; b < 16u; b++) atomic_store_explicit(&g_gdn_pair[b], 0u, memory_order_relaxed); /* a block half done */
 #ifdef SC3_QWEN4_GDN_LAZY
     c->gdn_lz = NULL; if (lz && *rc == 0) { if (lz->fold) { lz->n = 0u; lz->cap = SC3_GDN_LAZY_T; } else lz->n++; }
 #endif
     SC3_GDN_MARK(SC3_PF_SWIGLU);
+#if defined(SC3_QK_PROF) && defined(SC3_PF_GDN_STEPS)
+    sc3_pf_steps(c, SC3_PF_FAE, sc3_gdn_pf);
+#endif
     return 1;
 }
 #endif
@@ -8642,6 +8766,9 @@ static int sc3_fa_early_run(struct sc3_ctx *c, const struct sc3_fa_layer *fl, co
         || !sc3_gdn_early_job(c, dv, a->x, a->v, 512u, 2048u, &c->fa_job[2]) || !sc3_gdn_early_job(c, dout, a->go, a->y, 2048u, 4096u, &c->fa_job[3])) return 0;
     if (dq->mode == 701u || dout->mode == 701u || sc3_qk_act_bytes(dq->mode, 2048u) > SC3_FAE_ACT_KV - SC3_FAE_ACT || sc3_qk_act_bytes(dout->mode, 4096u) > SC3_FAE_KV - SC3_FAE_ACT
         || sc3_qk_run_slots(dq->mode, 2048u, SC3_FAE_T) < 2u || sc3_qk_run_slots(dout->mode, 4096u, SC3_FAE_T) < 2u) return 0;
+#ifdef SC3_TWINS
+    c->fa_job[0].cut = c->fa_job[3].cut = !(c->hdr->power_mode >> 26 & 1u); /* as in sc3_ahead_attention */
+#endif
     c->last_act_mode = 0u; /* staged inputs of other matrices are overwritten */
     c->fa_qgate = a->qg; c->fa_k_in = a->k; c->fa_v_in = a->v; c->fa_q_norm = a->q_norm; c->fa_k_norm = a->k_norm; c->fa_cos = a->rope; c->fa_sin = a->rope + 32u;
     c->fa_eps = a->eps; c->fa_q_out = a->qn; c->fa_k_out = a->kn; c->fa_k_dst = a->kc; c->fa_v_dst = a->vc; c->fa_pos = a->pos; c->fa_seq_max = fl->kv_seq_max;
@@ -8669,7 +8796,9 @@ static int sc3_fa_early_run(struct sc3_ctx *c, const struct sc3_fa_layer *fl, co
 #endif
     if (*rc != 0 && *rc != -38) (void)sc3_gdn_opt_phase(c, 45u);
 #ifdef SC3_QK_PROF
+#ifndef SC3_PF_GDN_STEPS /* which of the two has the rows: they fit only once */
     sc3_pf_steps(c, SC3_PF_FAE, sc3_fae_pf);
+#endif
 #endif
     return 1;
 }
@@ -8948,6 +9077,9 @@ static void sc3_ahead_attention(struct sc3_ctx *c, const struct sc3_fa_layer *fl
     const struct sc3_desc *d = &c->hdr->desc[fl->wq_desc];
     if ((uint64_t)c->vtcm_size < SC3_GDN_EARLY_VTCM || c->nth != SC3_QK_NT || d->mode == 701u || !sc3_gdn_early_job(c, d, x, (float *)(SC3_S_PTR(c, c->hdr->kv_k_off)), 8192u, 2048u, &c->fa_job[0])
         || sc3_qk_run_slots(d->mode, 2048u, SC3_AHEAD_FA_T) < 2u || sc3_qk_run_slots(d->mode, 2048u, SC3_AHEAD_FA_BT) == 0u) return;
+#ifdef SC3_TWINS
+    c->fa_job[0].cut = !(c->hdr->power_mode >> 26 & 1u); /* as in sc3_fa_early_run */
+#endif
     c->ahead.want = SC3_AHEAD_QUERY;
 }
 #endif
@@ -8984,7 +9116,7 @@ static int sc3_chain_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint32_t
     }
     c->fa_next = 0u;
 #endif
-    const int rc = sc3_chain_blocks(c, first, n, pos, at);
+    const int rc = SC3_STEPS_OR(sc3_chain_blocks(c, first, n, pos, at));
 #ifdef SC3_QWEN4_FA_EARLY
     if (rc == 0) { c->fa_next = pos + 1u; c->fa_mem = (pos + 1u) & ~31u; } else c->fa_mem = 0u;
 #endif
@@ -9024,7 +9156,13 @@ static int sc3_chain_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint32_t
         const struct sc3_gdn_layer *const gl = cl->kind == SC3_CHAIN_GDN ? (const struct sc3_gdn_layer *)(c->w_base + hdr->gdn_tab_off) + cl->attn : NULL;
         if (gl) sc3_ahead_gdn(c, gl, x, y);
 #endif
+#ifdef SC3_ONE
+        sc3_one_next(cl->kind == SC3_CHAIN_GDN ? SC3_ONE_GDN : SC3_ONE_ATT, i, NULL);
+#endif
         if ((rc = sc3_hc_mix(c, &ht[cl->hc_attn], res, x)) != 0) return rc;
+#ifdef SC3_ONE
+        sc3_one_done();
+#endif
 #ifdef SC3_DFLASH2
         if (SC3_CHAIN_TAP(cl->flags) && (rc = sc3_df2_tap(c, SC3_CHAIN_TAP(cl->flags) - 1u, pos, x)) != 0) return rc;
 #endif
@@ -9091,7 +9229,14 @@ static int sc3_chain_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint32_t
 #endif
         SC3_CHAIN_LAP(3);
         SC3_PF_MARK(SC3_PF_COMBINE);
+#ifdef SC3_ONE
+        if (sc3_one.on) { const struct sc3_moe_layer *ml = (const struct sc3_moe_layer *)(c->arena_base[0] + hdr->moe_tab_off) + cl->moe;
+            if (ml->layout_tag != 2u) sc3_one_next(SC3_ONE_EXP, i, (const uint32_t[3]){ hdr->desc[ml->gate_desc].mode, hdr->desc[ml->up_desc].mode, hdr->desc[ml->down_desc].mode }); }
+#endif
         if ((rc = sc3_hc_mix(c, &ht[cl->hc_ffn], res, x)) != 0) return rc;
+#ifdef SC3_ONE
+        sc3_one_done();
+#endif
         SC3_CHAIN_LAP(4);
         SC3_PF_MARK(SC3_PF_MIX);
         uint32_t ng = 0;
@@ -9126,7 +9271,7 @@ static int sc3_chain_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint32_t
 }
 /* 0, or the status for a chain request that must not start. */
 static int32_t sc3_chain_check(const struct sc3_ctx *c, uint32_t first, uint32_t n, uint32_t pos) {
-    const struct sc3_header *hdr = c->hdr;
+    const struct sc3_header *hdr = c->hdr; SC3_STEPS_RANGE
     if (n == 0u || first >= hdr->chain_n || n > hdr->chain_n - first) return SC3_ST_BAD_ARG;
     const struct sc3_chain_layer *cl = (const struct sc3_chain_layer *)(c->w_base + hdr->chain_tab_off) + first;
     for (uint32_t i = 0; i < n; i++) {
@@ -9139,15 +9284,15 @@ static int32_t sc3_chain_check(const struct sc3_ctx *c, uint32_t first, uint32_t
     if (c->pool_created != SC3_P3_NWORKERS || c->nth != SC3_HC_NT || (uint64_t)c->vtcm_size < (uint64_t)SC3_HC_NT * SC3_HC_VTCM_T) return SC3_ST_VTCM_NEED;
     return SC3_ST_OK;
 }
-#if defined(SC3_TWO_TOK) && defined(SC3_QWEN4_HC_OPT) && defined(SC3_QWEN4_LEAN_CACHE) && defined(SC3_QWEN4_QUASAR) && defined(SC3_QWEN4_FA) && defined(SC3_QWEN4_QSA)
-#define SC3_CHAIN_PAIR 1
+#ifdef SC3_CHAIN_PAIR /* defined before the engram step */
 #include "sc3_chain_two.inc"
 #endif
 #endif
 #ifdef SC3_SESSION_YIELD
 /* SC3_MA_FLAG_YIELD: the context keeps the same VTCM address; its contents do
  * not survive. Give comes before the reply, so a host that sends one request at
- * a time never makes two sessions compete. */
+ * a time never makes two sessions compete. With SC3_EARLY_WAITS the next
+ * session already waits in take while this one is at work. */
 static int sc3_vtcm_take(struct sc3_ctx *c) {
     if (!c->vtcm_away) return 0;
     if (HAP_compute_res_acquire_cached(c->vtcm_rctx, 1000000u) != 0) return -1;
@@ -9166,10 +9311,20 @@ static int sc3_vtcm_give(struct sc3_ctx *c) {
 }
 #endif
 static uint32_t sc3_power_vote(void *c, uint32_t mode);
+#if defined SC3_PP_SMALL
+#define SC3_EARLY_ASKED(r, bit) (((r).K & (bit)) != 0u && (((r).op == SC3_OP_QWEN4_CHAIN && (r).mode == 0u) || ((r).op == SC3_OP_QWEN4_CHAIN_BATCH && SC3_PP_IS_DRAFT(&(r)))))
+#else
+#define SC3_EARLY_ASKED(r, bit) (((r).K & (bit)) != 0u && (r).op == SC3_OP_QWEN4_CHAIN && (r).mode == 0u)
+#endif
+#ifdef SC3_SESSION_YIELD
+#define SC3_WANTED(c) (atomic_load(&(c)->needs_release) && !(c)->vtcm_away) /* the wish of a session that waits (SC3_EARLY_WAITS) can arrive just as this one gives the memory away: nothing is left to give then, and stopping here would leave the next request lying for ever */
+#else
+#define SC3_WANTED(c) atomic_load(&(c)->needs_release)
+#endif
 static void sc3_process(struct sc3_ctx *c) {
     dspqueue_t q = c->queue;
     uint32_t poll_count = 5;
-    while (!atomic_load(&c->killed) && !atomic_load(&c->needs_release)) {
+    while (!atomic_load(&c->killed) && !SC3_WANTED(c)) {
         struct sc3_req req;
         uint32_t r_size = sizeof(req);
         struct dspqueue_buffer dbuf;
@@ -9205,19 +9360,35 @@ static void sc3_process(struct sc3_ctx *c) {
 #ifdef SC3_QK_SWITCH /* before anything of this request runs; the other threads are idle */
             sc3_qk_off = (req.op == SC3_OP_QWEN4_CHAIN_BATCH ? (req.mode >> 18 & 0xFFu) << 8 : req.op == SC3_OP_QWEN4_CHAIN ? req.R : 0u) & SC3_QK_P_ALL;
 #endif
+#ifdef SC3_ONE
+#ifdef SC3_QWEN4_MOE_STREAM
+            sc3_moeo_even = req.op == SC3_OP_QWEN4_CHAIN && req.mode == 0u && (req.R & SC3_ONE_EVEN) != 0u;
+#endif
+            sc3_one_begin(req.op == SC3_OP_QWEN4_CHAIN && req.mode == 0u && (req.R & SC3_ONE_CODE)); if (!SC3_EARLY_ASKED(req, SC3_EARLY_WAITS)) sc3_one_start(0u); /* before the fast memory is taken, which lasts 96 us; not half a millisecond ahead, while the other session needs the cache */
+#endif
 #ifdef SC3_QWEN4_AHEAD
             sc3_ahead_forget(c, &req);
 #endif
 #ifdef SC3_SESSION_YIELD
             const uint64_t tk0 = HAP_perf_get_qtimer_count();
+#if defined SC3_TWINS && defined SC3_QWEN4_CHAIN
+            const int away = req.op != SC3_OP_QUIT && (sc3_vtcm_take(c) != 0 || (seq_ok && (req.op == SC3_OP_QWEN4_CHAIN || req.op == SC3_OP_QWEN4_CHAIN_BATCH) && sc3_share_fit(c, req.op == SC3_OP_QWEN4_CHAIN || (req.mode & 0xFFFFu) <= 8u) != 0));
+#else
             const int away = req.op != SC3_OP_QUIT && sc3_vtcm_take(c) != 0;
+#endif
+            const int soon = !away && seq_ok && c->hdr && SC3_EARLY_ASKED(req, SC3_EARLY_WAITS) && *(const volatile uint32_t *)SC3_S_PTR(c, SC3_EARLY_OFF(c->hdr)) != SC3_EARLY_OF(req.op == SC3_OP_QWEN4_CHAIN_BATCH, req.K, req.pos); /* it was here before the session whose work it needs */
             rsp.reserved[1] = HAP_perf_get_qtimer_count() - tk0; /* part of dsp_ticks */
+#ifdef SC3_ONE
+            if (!away && !soon) { if (SC3_EARLY_ASKED(req, SC3_EARLY_WAITS)) sc3_one_start(0u); sc3_one_start(1u); }
+#endif
 #if defined SC3_PP_SMALL && defined SC3_QWEN4_GDN_LAZY
-            if (c->draft.n && !away && seq_ok && req.op != SC3_OP_QUIT) sc3_draft_take(c, &req);
-            if (c->draft_full && !away && seq_ok && req.op != SC3_OP_QUIT) sc3_draft_room(c, &req); /* with VTCM */
+            if (c->draft.n && !away && !soon && seq_ok && req.op != SC3_OP_QUIT) sc3_draft_take(c, &req);
+            if (c->draft_full && !away && !soon && seq_ok && req.op != SC3_OP_QUIT) sc3_draft_room(c, &req); /* with VTCM */
 #endif
             if (away) {
                 rsp.status = SC3_ST_VTCM_NEED; atomic_fetch_add(&c->bad_packets, 1);
+            } else if (soon) {
+                rsp.status = SC3_ST_NOT_READY; rsp.reserved[4] = SC3_EARLY_DID;
             } else
 #endif
             if (SC3_MA_PACKET_REFUSE(c, req)) {
@@ -9404,12 +9575,12 @@ static void sc3_process(struct sc3_ctx *c) {
                 const struct sc3_header *hdr = c->hdr;
                 if (!(hdr->ma_flags & SC3_MA_FLAG_MOE)) { rsp.status = SC3_ST_BAD_OP; atomic_fetch_add(&c->guard_refusals, 1); atomic_fetch_add(&c->bad_packets, 1); }
                 else if (req.token >= hdr->moe_n_layers || req.flags != 0u || req.R > SC3_PP_MAX_M || req.pos == 0u || req.pos > req.R ||
-                         SC3_PP_X_OFF(hdr) + SC3_PP_BYTES(req.R) > c->s_size) { rsp.status = SC3_ST_BAD_ARG; atomic_fetch_add(&c->guard_refusals, 1); atomic_fetch_add(&c->bad_packets, 1); }
+                         SC3_PP_X_OFF(hdr) + SC3_PP_BYTES(req.R, hdr->ma_flags) > c->s_size) { rsp.status = SC3_ST_BAD_ARG; atomic_fetch_add(&c->guard_refusals, 1); atomic_fetch_add(&c->bad_packets, 1); }
                 else {
                     touched_arena = 1;
                     sc3_lean_in(SC3_S_PTR(c, SC3_PP_X_OFF(hdr)), (size_t)req.pos * 4096u);
                     const int rc = sc3_pp_moe_run(c, req.token, req.pos, req.R);
-                    sc3_lean_out(SC3_S_PTR(c, SC3_PP_Y_OFF(hdr, req.R)), (size_t)req.pos * 4096u);
+                    sc3_lean_out(SC3_S_PTR(c, SC3_PP_Y_OFF(hdr, req.R, req.pos)), (size_t)req.pos * 4096u);
                     sc3_lean_out(SC3_S_PTR(c, SC3_PP_IDS_OFF(hdr, req.R)), (size_t)(SC3_PP_WORK_OFF(hdr, req.R) - SC3_PP_IDS_OFF(hdr, req.R)));
                     if (rc == 0) { atomic_fetch_add(&c->gemv_calls, 1); rsp.status = SC3_ST_OK; rsp.aux = 0; rsp.argmax = 0xFFFFFFFFu; rsp.logits_off = 0; }
                     else { atomic_fetch_add(&c->gemv_bad, 1); atomic_fetch_add(&c->bad_packets, 1); rsp.status = SC3_ST_GEMV_BAD; rsp.aux = (uint32_t)(-rc); }
@@ -9425,7 +9596,7 @@ static void sc3_process(struct sc3_ctx *c) {
 #endif
                     sc3_moe_pool_wake(c); const int lrc = sc3_gdn_lazy_settle_all(c); atomic_store_explicit(&c->pool_active, 0u, memory_order_release); if (lrc) FARF(ERROR, "sc3: postponed state updates failed %d", lrc); }
 #endif
-                sc3_pp_chain_request(c, &req, &rsp);
+                SC3_STEPS_BATCH sc3_pp_chain_request(c, &req, &rsp);
 #ifdef SC3_DFLASH2
             } else if (req.op == SC3_OP_QWEN4_DRAFT) {
                 touched_arena = 1; sc3_df2_request(c, &req, &rsp);
@@ -9436,7 +9607,7 @@ static void sc3_process(struct sc3_ctx *c) {
                 const struct sc3_header *hdr = c->hdr;
                 if (!(hdr->ma_flags & SC3_MA_FLAG_GDN)) { rsp.status = SC3_ST_BAD_OP; atomic_fetch_add(&c->guard_refusals, 1); atomic_fetch_add(&c->bad_packets, 1); }
                 else if (req.token >= hdr->gdn_n_layers || req.flags != 0u || req.R > SC3_PP_MAX_M || req.pos == 0u || req.pos > req.R ||
-                         SC3_PP_X_OFF(hdr) + SC3_PP_BYTES(req.R) > c->s_size) { rsp.status = SC3_ST_BAD_ARG; atomic_fetch_add(&c->guard_refusals, 1); atomic_fetch_add(&c->bad_packets, 1); }
+                         SC3_PP_X_OFF(hdr) + SC3_PP_BYTES(req.R, hdr->ma_flags) > c->s_size) { rsp.status = SC3_ST_BAD_ARG; atomic_fetch_add(&c->guard_refusals, 1); atomic_fetch_add(&c->bad_packets, 1); }
                 else {
                     touched_arena = 1;
                     sc3_lean_in(SC3_S_PTR(c, SC3_PP_X_OFF(hdr)), (size_t)req.pos * 4096u);
@@ -9444,7 +9615,7 @@ static void sc3_process(struct sc3_ctx *c) {
                     if (c->gdn_lazy) { sc3_moe_pool_wake(c); (void)sc3_gdn_lazy_settle_all(c); atomic_store_explicit(&c->pool_active, 0u, memory_order_release); }
 #endif
                     const int rc = sc3_pp_gdn_run(c, req.token, req.pos, req.R);
-                    sc3_lean_out(SC3_S_PTR(c, SC3_PP_Y_OFF(hdr, req.R)), (size_t)req.pos * 4096u);
+                    sc3_lean_out(SC3_S_PTR(c, SC3_PP_Y_OFF(hdr, req.R, req.pos)), (size_t)req.pos * 4096u);
                     sc3_lean_out(SC3_S_PTR(c, SC3_PP_TICKS_OFF(hdr, req.R)), 4096u);
                     if (rc == 0) { atomic_fetch_add(&c->gemv_calls, 1); rsp.status = SC3_ST_OK; rsp.aux = 0; rsp.argmax = 0xFFFFFFFFu; rsp.logits_off = 0; }
                     else { atomic_fetch_add(&c->gemv_bad, 1); atomic_fetch_add(&c->bad_packets, 1); rsp.status = SC3_ST_GEMV_BAD; rsp.aux = (uint32_t)(-rc); }
@@ -9957,7 +10128,14 @@ static void sc3_process(struct sc3_ctx *c) {
                 }
 #endif
 #ifdef SC3_QWEN4_CHAIN
+#ifdef SC3_TWO_STAGE
+            } else if (req.op == SC3_OP_QWEN4_TWO_STAGE) {
+                touched_arena = 1; sc3_ts_request(c, &req, &rsp);
+#endif
             } else if (req.op == SC3_OP_QWEN4_CHAIN) {
+#ifdef SC3_TWO_STAGE
+                c->ts_rows = 0u;
+#endif
                 const struct sc3_header *hdr = c->hdr;
                 #ifdef SC3_QWEN4_QUASAR
                 const uint32_t with_head = req.flags & SC3_CHAIN_HEAD, count = req.flags & ~SC3_CHAIN_HEAD;
@@ -9970,7 +10148,7 @@ static void sc3_process(struct sc3_ctx *c) {
 #endif
 #ifdef SC3_CHAIN_PAIR
                 const uint32_t pair = req.mode == 2u; /* two consecutive tokens, at pos and pos + 1 */
-                if (rsp.status == SC3_ST_OK && req.mode > 2u) rsp.status = SC3_ST_BAD_ARG;
+                if (rsp.status == SC3_ST_OK && req.mode > SC3_STEPS_PER(hdr)) rsp.status = SC3_ST_BAD_ARG;
                 if (rsp.status == SC3_ST_OK && pair) rsp.status = sc3_chain_check_pair(c, &req, count, with_head);
 #elif defined(SC3_TWO_TOK)
                 if (rsp.status == SC3_ST_OK && req.mode > 1u) rsp.status = SC3_ST_BAD_ARG;
@@ -9992,12 +10170,21 @@ static void sc3_process(struct sc3_ctx *c) {
 #endif
                     }
 #endif
+#ifdef SC3_ONE
+                    sc3_one_start(2u);
+#endif
                     atomic_store_explicit(&c->pool_active, 1u, memory_order_release);
                     for (uint32_t wi = 0; wi < SC3_P3_NWORKERS; wi++) qurt_sem_up(&c->pool_go[wi]);
 #ifdef SC3_CHAIN_PAIR
+#ifdef SC3_ROWS_WAIT
+                    sc3_rows_tag = pair ? 0u : req.resid_scale_bits;
+#endif
                     int crc = pair ? sc3_chain_run_pair(c, req.token, count, req.pos, &at) : sc3_chain_run(c, req.token, count, req.pos, &at);
 #else
                     int crc = sc3_chain_run(c, req.token, count, req.pos, &at);
+#endif
+#ifdef SC3_ROWS_WAIT
+                    sc3_rows_tag = 0u; rsp.reserved[5] = SC3_ROWS_DID;
 #endif
 #ifdef SC3_QWEN4_QUASAR
                     uint32_t best = 0xFFFFFFFFu;
@@ -10029,6 +10216,9 @@ static void sc3_process(struct sc3_ctx *c) {
 #endif
 #ifdef SC3_QWEN4_QUASAR
                         if (with_head) { sc3_head_lean_out(c); rsp.argmax = best; rsp.logits_off = (uint32_t)SC3_HEAD_LOGITS_OFF(hdr); }
+#endif
+#ifdef SC3_TWO_STAGE
+                        if (with_head) rsp.reserved0 = c->ts_rows;
 #endif
                     } else {
                         rsp.status = SC3_ST_GEMV_BAD; rsp.aux = (uint32_t)(-crc); rsp.argmax = at;
@@ -10077,6 +10267,9 @@ static void sc3_process(struct sc3_ctx *c) {
 #endif
 #ifdef SC3_QWEN4_QUASAR
             } else if (req.op == SC3_OP_QWEN4_HEAD) {
+#ifdef SC3_TWO_STAGE
+                c->ts_rows = 0u;
+#endif
                 const struct sc3_header *hdr = c->hdr;
                 if (!(hdr->ma_flags & SC3_MA_FLAG_HEAD) || req.token || req.flags || req.pos) {
                     rsp.status = (hdr->ma_flags & SC3_MA_FLAG_HEAD) ? SC3_ST_BAD_ARG : SC3_ST_BAD_OP;
@@ -10085,7 +10278,7 @@ static void sc3_process(struct sc3_ctx *c) {
                     rsp.status = SC3_ST_VTCM_NEED;
                     atomic_fetch_add(&c->guard_refusals, 1); atomic_fetch_add(&c->bad_packets, 1);
 #if defined(SC3_TWO_TOK) && defined(SC3_QWEN4_HC_OPT)
-                } else if (req.mode > 2u || (req.mode == 2u && SC3_HEAD_TOK_OFF(hdr) + (((uint64_t)hdr->vocab + 31u) & ~31ull) * 4u > hdr->x_off)) {
+                } else if (req.mode > SC3_STEPS_PER(hdr) || (req.mode == 2u && SC3_HEAD_TOK_OFF(hdr) + (((uint64_t)hdr->vocab + 31u) & ~31ull) * 4u > hdr->x_off)) {
                     rsp.status = SC3_ST_BAD_ARG;
                     atomic_fetch_add(&c->guard_refusals, 1); atomic_fetch_add(&c->bad_packets, 1);
                 } else if (req.mode == 2u) { /* two tokens: rsp.argmax is the first one's top, rsp.aux the second one's */
@@ -10105,6 +10298,9 @@ static void sc3_process(struct sc3_ctx *c) {
                         sc3_head_lean_out(c);
                         sc3_lean_out(SC3_S_PTR(c, SC3_HEAD_TOK_OFF(hdr)), (size_t)hdr->vocab * 4u);
                         rsp.logits_off = (uint32_t)SC3_HEAD_LOGITS_OFF(hdr);
+#ifdef SC3_TWO_STAGE
+                        rsp.reserved0 = c->ts_rows;
+#endif
                     } else { atomic_fetch_add(&c->gemv_bad, 1); atomic_fetch_add(&c->bad_packets, 1); }
                     rsp.status = hrc ? SC3_ST_GEMV_BAD : SC3_ST_OK; rsp.aux = hrc ? (uint32_t)(-hrc) : best[1]; rsp.argmax = best[0];
 #elif defined(SC3_TWO_TOK)
@@ -10146,6 +10342,9 @@ static void sc3_process(struct sc3_ctx *c) {
             rsp.dsp_ticks = t_leg - t0 + 1;
 #ifdef SC3_QWEN4_QUASAR
             rsp.reserved[0] = HAP_perf_get_pcycles() - pc0; /* with dsp_ticks: the core clock during the request */
+#ifdef SC3_ONE
+            rsp.reserved[3] = sc3_one_report();
+#endif
 #endif
             rsp.tokens_done = atomic_load(&c->tokens_computed);
             rsp.transport_tokens = atomic_load(&c->transport_tokens);
@@ -10179,6 +10378,9 @@ static void sc3_process(struct sc3_ctx *c) {
 #endif
         }
 #ifdef SC3_SESSION_YIELD
+        if (rsp.status == SC3_ST_OK && SC3_EARLY_ASKED(req, SC3_EARLY_PASS)) { /* before the fast memory goes to the next one, which looks here first */
+            uint32_t *const tag = (uint32_t *)SC3_S_PTR(c, SC3_EARLY_OFF(c->hdr)); *(volatile uint32_t *)tag = SC3_EARLY_OF(req.op == SC3_OP_QWEN4_CHAIN_BATCH, req.K, req.pos) + 1u; sc3_lean_out(tag, 4u); }
+        if (req.op == SC3_OP_QWEN4_CHAIN || req.op == SC3_OP_QWEN4_CHAIN_BATCH) rsp.reserved[4] = SC3_EARLY_DID; /* always, so that the program knows before its first draft */
         {
             const uint64_t tg0 = HAP_perf_get_qtimer_count();
             if (sc3_vtcm_give(c) != 0) { rsp.status = SC3_ST_VTCM_NEED; atomic_fetch_add(&c->bad_packets, 1); }
@@ -10619,7 +10821,8 @@ init_fail:
     sc3_p3_pool_stop(c);
 #endif
 #ifdef SC3_PP_SMALL
-    for (uint32_t i = 0; i < SC3_PP_KEEP_N; i++) { free(c->hc_keep[i]); c->hc_keep[i] = NULL; } free(c->few_near); c->few_near = NULL;
+    for (uint32_t i = 0; i < SC3_PP_KEEP_N; i++) { free(c->hc_keep[i]); c->hc_keep[i] = NULL; }
+    for (uint32_t i = 0; i < sizeof c->tops / sizeof c->tops[0]; i++) { free(c->tops[i].at); c->tops[i].at = NULL; c->tops[i].ok = 0u; }
 #endif
 #ifdef SC3_QWEN4_GDN_LAZY
     if (c->gdn_lazy) { free(c->gdn_lazy); c->gdn_lazy = NULL; }
@@ -10630,6 +10833,9 @@ init_fail:
 #endif
 #ifdef SC3_DFLASH2
     if (c->df2) { free(c->df2); c->df2 = NULL; }
+#endif
+#ifdef SC3_TWO_STAGE
+    if (c->ts) { free(c->ts); c->ts = NULL; } c->ts_k = 0u;
 #endif
 #if defined(SC3_QWEN4_FA_ROWS) && defined(SC3_QWEN4_AHEAD)
     sc3_fak_free(c);
@@ -10775,6 +10981,9 @@ static uint32_t sc3_ma_map_entry(struct sc3_ctx *c, const struct sc3_arena *tab,
                                  uint32_t idx, uint32_t fd, uint64_t size, uint32_t n_w) {
     uint32_t kind = tab[idx].kind;
     c->arena_kind[idx] = kind; c->arena_size[idx] = size;
+#ifdef SC3_PP_SMALL
+    c->arena_gen++;
+#endif
     if (kind == SC3_ARENA_KIND_W_EXT) {
 #ifdef SC3_MULTI_PD_EXTVA
         HAP_mem_req_payload_t p;
@@ -10800,6 +11009,9 @@ static uint32_t sc3_ma_map_entry(struct sc3_ctx *c, const struct sc3_arena *tab,
 }
 static void sc3_ma_unmap_entry(struct sc3_ctx *c, uint32_t idx) {
     if (!c->arena_va64[idx] && !c->arena_base[idx]) return;
+#ifdef SC3_PP_SMALL
+    c->arena_gen++;
+#endif
     if (c->arena_kind[idx] == SC3_ARENA_KIND_W_EXT) {
 #ifdef SC3_MULTI_PD_EXTVA
         HAP_mem_req_payload_t p;
@@ -10858,7 +11070,7 @@ static int32_t sc3_ma_stage48(struct sc3_ctx *c, uint64_t logical_s, uint32_t *a
     if (SC3_DF2_OWN_BAD(c)) { *arc_out = 2000; return SC3_STAGE_KV; } if (SC3_DF2_TAIL(hdr->ma_flags)) { if (logical_s <= SC3_DF2_AREA || (logical_s & 4095u) || c->n_s_arenas != 1u) { *arc_out = 2000; return SC3_STAGE_KV; } logical_s -= SC3_DF2_AREA; }
 #endif
 #ifdef SC3_PP_BATCH
-    if (logical_s != (uint64_t)SC3_S48_EXPECTED_TOTAL(hdr, regs, ps_total) && !sc3_pp_size_ok(logical_s, (uint64_t)SC3_S48_EXPECTED_TOTAL(hdr, regs, ps_total))) { *arc_out = 2000; return SC3_STAGE_KV; }
+    if (logical_s != (uint64_t)SC3_S48_EXPECTED_TOTAL(hdr, regs, ps_total) && !sc3_pp_size_ok(logical_s, (uint64_t)SC3_S48_EXPECTED_TOTAL(hdr, regs, ps_total), hdr->ma_flags)) { *arc_out = 2000; return SC3_STAGE_KV; }
 #else
     if (logical_s != (uint64_t)SC3_S48_EXPECTED_TOTAL(hdr, regs, ps_total)) { *arc_out = 2000; return SC3_STAGE_KV; }
 #endif
@@ -11453,8 +11665,7 @@ static uint32_t sc3_moe_any_check(const struct sc3_ctx *c, const struct sc3_moe_
 #endif
 #endif /* SC3_QWEN4_MOE_POOL */
 #ifdef SC3_QWEN4_MOE_TOKENLOOP
-/* Q2-3 prefill token-loop (token-loop, not HMX): replays sc3_moe_block
- * verbatim per token t in [pos0, pos0+M) using S-region kv_k_off staging
+/* Q2-3 prefill token-loop (token-loop, not HMX): replays sc3_moe_block verbatim per token t in [pos0, pos0+M) using S-region kv_k_off staging
  * (zero incremental VTCM, zero new arena kinds). */
 #ifdef SC3_TWO_TOK
 #include "sc3_moe_tokens.inc"
@@ -11479,6 +11690,9 @@ static void sc3_unit_end(struct sc3_ctx *c) { c->unit_keep = 0u; if (c->unit_hel
 #endif
 #define HAP_compute_res_hmx_lock(r) sc3_unit_lock(c)
 #define HAP_compute_res_hmx_unlock(r) sc3_unit_unlock(c)
+#ifdef SC3_PP_SMALL
+#include "sc3_pp_tops.inc"
+#endif
 #include "sc3_pp_code.inc"
 #include "sc3_pp_session.inc"
 #include "sc3_pp_ie.inc"
@@ -11490,7 +11704,9 @@ static void sc3_unit_end(struct sc3_ctx *c) { c->unit_keep = 0u; if (c->unit_hel
 #ifdef SC3_CHAIN_PAIR
 #include "sc3_pp_chain.inc"
 #include "sc3_dflash2_req.inc"
+#include "sc3_twostage_req.inc"
 #endif
+#include "sc3_steps.inc"
 #endif
 #endif
 static int sc3_moe_tokenloop(struct sc3_ctx *c, uint32_t layer, uint32_t pos0,
@@ -11751,7 +11967,7 @@ AEEResult engine_iface_session_init_ma(remote_handle64 handle, uint64_t queue_id
 #ifdef SC3_QWEN4_HC
             const uint32_t blk = SC3_MA_FLAG_MOE | SC3_MA_FLAG_GDN | SC3_MA_FLAG_FA | SC3_MA_FLAG_QSA | SC3_MA_FLAG_HC
 #ifdef SC3_QWEN4_CHAIN
-                | SC3_MA_FLAG_CHAIN SC3_S_LEAN_BLK
+                | SC3_MA_FLAG_CHAIN SC3_S_LEAN_BLK SC3_STEPS_BLK
 #endif
 #ifdef SC3_QWEN4_QUASAR
                 | SC3_MA_FLAG_HEAD
@@ -11773,7 +11989,7 @@ AEEResult engine_iface_session_init_ma(remote_handle64 handle, uint64_t queue_id
 #endif
         }
 #endif
-        int vocab_ok = flags_ok && (probe_s ? (probe && (hdr->vocab == 151936u || hdr->vocab == 248320u)) : (hdr->vocab == SC3_VOCAB));
+        int vocab_ok = flags_ok && (probe_s ? (probe && (hdr->vocab == 151936u || hdr->vocab == 248320u SC3_STEPS_VOCAB)) : (hdr->vocab == SC3_VOCAB));
         if (hdr->magic != SC3_MAGIC_ARENA || hdr->version != SC3_VERSION_MA ||
             hdr->nth != nth ||
             (uint64_t)hdr->w_size != w0_size ||
@@ -11956,7 +12172,7 @@ AEEResult engine_iface_session_init_ma(remote_handle64 handle, uint64_t queue_id
             const struct sc3_desc *d = &hdr->desc[i];
             uint32_t mode = d->mode;
 #ifdef SC3_MOE_ANY
-            const int router_any = sc3_moe_any_router(c, i);
+            const int router_any = sc3_moe_any_router(c, i) SC3_STEPS_ROUTER(i);
 #endif
             int mode_ok = (mode == 628 || mode == 731 || mode == 670 || mode == 647 || (((hdr)->ma_flags & SC3_MA_FLAG_PROBE_S) && (mode == 650 || mode == 701 || mode == 702))
 #ifdef SC3_ACTB_B
@@ -11969,9 +12185,9 @@ AEEResult engine_iface_session_init_ma(remote_handle64 handle, uint64_t queue_id
                            || (((hdr)->ma_flags & SC3_MA_FLAG_QSA) && mode == SC3_MODE_BF16_QSA)
 #endif
 #ifdef SC3_MOE_ANY
-                           || (SC3_QK_MODE(mode) && (hdr->ma_flags & SC3_MA_FLAG_PROBE_S) && (router_any || d->R % 256u == 0u) && d->K % 256u == 0u && d->K <= 4096u)
+                           || (SC3_QK_MODE(mode) && (hdr->ma_flags & SC3_MA_FLAG_PROBE_S) && (router_any || d->R % 256u == 0u) && d->K % 256u == 0u && d->K <= SC3_STEPS_KMAX)
 #else
-                           || (SC3_QK_MODE(mode) && (hdr->ma_flags & SC3_MA_FLAG_PROBE_S) && d->R % 256u == 0u && d->K % 512u == 0u && d->K <= 4096u)
+                           || (SC3_QK_MODE(mode) && (hdr->ma_flags & SC3_MA_FLAG_PROBE_S) && (d->R % 256u == 0u SC3_STEPS_ROUTER(i)) && (d->K % 512u == 0u SC3_STEPS_K256(d->K)) && d->K <= SC3_STEPS_KMAX)
 #endif
                            );
 #ifdef SC3_MOE_ANY
@@ -11982,7 +12198,7 @@ AEEResult engine_iface_session_init_ma(remote_handle64 handle, uint64_t queue_id
                 *arena_rc = 1046u + i; SC3_INIT_FAIL(SC3_STAGE_DESC);
             }
             uint64_t ext_p = 0;
-            uint64_t act_need_p = 0;
+            uint64_t act_need_p = 0; SC3_STEPS_ROUTER_EXT(i, d, ext_p)
 #ifdef SC3_MOE_ANY
             if (router_any) { /* strips back to back, one row per expert, the last strip filled up */
                 ext_p = ((uint64_t)d->R + 31ull) / 32ull * (uint64_t)(d->K / 32u) * sc3_tile_bytes(mode);
@@ -12030,7 +12246,7 @@ AEEResult engine_iface_session_init_ma(remote_handle64 handle, uint64_t queue_id
             }
         }
 #ifdef SC3_QWEN4_CHAIN
-        if (hdr->ma_flags & SC3_MA_FLAG_CHAIN) {
+        SC3_STEPS_INIT if (hdr->ma_flags & SC3_MA_FLAG_CHAIN) {
             if (!(hdr->ma_flags & SC3_MA_FLAG_HC) || !(hdr->ma_flags & SC3_MA_FLAG_MOE) || hdr->chain_n == 0u || hdr->chain_n > SC3_CHAIN_MAX ||
                 (hdr->chain_tab_off & 127u) || hdr->chain_tab_off < sizeof(struct sc3_header) ||
                 (uint64_t)hdr->chain_tab_off + (uint64_t)hdr->chain_n * sizeof(struct sc3_chain_layer) > 131072u ||
@@ -12079,7 +12295,7 @@ AEEResult engine_iface_session_init_ma(remote_handle64 handle, uint64_t queue_id
         } else if (hdr->ple_off) { *arena_rc = 8605u; SC3_INIT_FAIL(SC3_STAGE_DESC); }
 #endif
 #ifdef SC3_QWEN4_QUASAR
-        if (hdr->ma_flags & SC3_MA_FLAG_HEAD) { /* the site itself is checked below; every matrix was checked above */
+        SC3_STEPS_SKIP if (hdr->ma_flags & SC3_MA_FLAG_HEAD) { /* the site itself is checked below; every matrix was checked above */
             const struct sc3_desc *hd = &hdr->desc[hdr->head_desc < hdr->n_desc ? hdr->head_desc : 0u];
             if (!(hdr->ma_flags & SC3_MA_FLAG_HC) || hdr->head_desc >= hdr->n_desc || hdr->head_site >= hdr->hc_n_sites || hdr->hc_n_sites > 81u ||
                 !SC3_QK_MODE(hd->mode) || hd->K != 2048u || hd->R != hdr->vocab ||
@@ -12458,7 +12674,7 @@ AEEResult engine_iface_session_init_ma(remote_handle64 handle, uint64_t queue_id
         for (uint32_t i = 0; i < hdr->n_desc; i++) {
             int expert = 0;
             for (uint32_t l = 0; l < nm; l++) expert |= i == xm[l].gate_desc || i == xm[l].up_desc || i == xm[l].down_desc;
-            if (!expert && !SC3_NEAR(hdr->desc[i].arena_id)) { *arena_rc = 8700u; SC3_INIT_FAIL(SC3_STAGE_DESC); }
+            if (!expert SC3_STEPS_NEAR(i) && !SC3_NEAR(hdr->desc[i].arena_id)) { *arena_rc = 8700u; SC3_INIT_FAIL(SC3_STAGE_DESC); }
         }
         for (uint32_t l = 0; l < nm; l++) if (!SC3_NEAR(xm[l].shexp_gate_arena)) { *arena_rc = 8701u; SC3_INIT_FAIL(SC3_STAGE_DESC); }
         const struct sc3_hc_site *xh = (const struct sc3_hc_site *)(c->w_base + hdr->hc_tab_off);
@@ -12587,7 +12803,8 @@ init_fail:
     sc3_p3_pool_stop(c);
 #endif
 #ifdef SC3_PP_SMALL
-    for (uint32_t i = 0; i < SC3_PP_KEEP_N; i++) { free(c->hc_keep[i]); c->hc_keep[i] = NULL; } free(c->few_near); c->few_near = NULL;
+    for (uint32_t i = 0; i < SC3_PP_KEEP_N; i++) { free(c->hc_keep[i]); c->hc_keep[i] = NULL; }
+    for (uint32_t i = 0; i < sizeof c->tops / sizeof c->tops[0]; i++) { free(c->tops[i].at); c->tops[i].at = NULL; c->tops[i].ok = 0u; }
 #endif
 #ifdef SC3_QWEN4_GDN_LAZY
     if (c->gdn_lazy) { free(c->gdn_lazy); c->gdn_lazy = NULL; }
@@ -12598,6 +12815,9 @@ init_fail:
 #endif
 #ifdef SC3_DFLASH2
     if (c->df2) { free(c->df2); c->df2 = NULL; }
+#endif
+#ifdef SC3_TWO_STAGE
+    if (c->ts) { free(c->ts); c->ts = NULL; } c->ts_k = 0u;
 #endif
 #if defined(SC3_QWEN4_FA_ROWS) && defined(SC3_QWEN4_AHEAD)
     sc3_fak_free(c);
@@ -12779,7 +12999,8 @@ AEEResult engine_iface_session_stop(remote_handle64 handle, int32_t *stop_rc,
     sc3_p3_pool_stop(c);
 #endif
 #ifdef SC3_PP_SMALL
-    for (uint32_t i = 0; i < SC3_PP_KEEP_N; i++) { free(c->hc_keep[i]); c->hc_keep[i] = NULL; } free(c->few_near); c->few_near = NULL;
+    for (uint32_t i = 0; i < SC3_PP_KEEP_N; i++) { free(c->hc_keep[i]); c->hc_keep[i] = NULL; }
+    for (uint32_t i = 0; i < sizeof c->tops / sizeof c->tops[0]; i++) { free(c->tops[i].at); c->tops[i].at = NULL; c->tops[i].ok = 0u; }
 #endif
 #ifdef SC3_QWEN4_GDN_LAZY
     if (c->gdn_lazy) { free(c->gdn_lazy); c->gdn_lazy = NULL; }
@@ -12790,6 +13011,9 @@ AEEResult engine_iface_session_stop(remote_handle64 handle, int32_t *stop_rc,
 #endif
 #ifdef SC3_DFLASH2
     if (c->df2) { free(c->df2); c->df2 = NULL; }
+#endif
+#ifdef SC3_TWO_STAGE
+    if (c->ts) { free(c->ts); c->ts = NULL; } c->ts_k = 0u;
 #endif
 #if defined(SC3_QWEN4_FA_ROWS) && defined(SC3_QWEN4_AHEAD)
     sc3_fak_free(c);

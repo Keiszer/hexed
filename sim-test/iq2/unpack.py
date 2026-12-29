@@ -3,7 +3,7 @@
 Blocks are counted in a register, not by a hardware loop."""
 import os,sys,re,pickle,multiprocessing as mp
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import loops as L
-sys.modules['sched']=L.S; B=L._load('schedb','schedb.py'); B.CONST.update({'M33','K55','K80','T0','T1','T2','T3','T4','T5','T6','T7'}); G=L.G; B.time=L._Own
+sys.modules['sched']=L.S; B=L._load('schedb','schedb.py'); B.CONST.update({'M33','K55','K80','T0','T1','T2','T3','T4','T5','T6','T7','M0F'}); G=L.G; B.time=L._Own
 def b765(): return xxs(False)
 def b768(): return xxs(True)
 def xxs(S66):
@@ -22,15 +22,16 @@ def dense(S10):
     return g
 def b766(): return dense(False)
 def b767(): return dense(True)
+def b769(): return dense('four')
 _edges,_order=B.edges,B.order_ok
 def edges(g):
     P=_edges(g); return L.pred_edges(g,P)
 B.edges=edges; B.order_ok=lambda g,T,II:_order(g,T,II) and L.pred_ok(g,T,II)
-B.b765,B.b766,B.b767,B.b768=b765,b766,b767,b768
+B.b765,B.b766,B.b767,B.b768,B.b769=b765,b766,b767,b768,b769
 def emit(name,sym):
     b,u,s=pickle.load(open(L.H+'/'+name+'.pkl','rb')); L.S.SPLIT=s; o=B.emit(name,sym,b,u); n=0
-    if name in('b766','b767'):
-        i=next(i for i,l in enumerate(o) if l.startswith('{ r8=r0;')); o.insert(i+1,'{ r14=add(r1,#384) }'); i=o.index('{ r2=#2; r3=#3; r4=#4 }'); o[i+1:i+1]=['{ r13=##0x80808080 }'] if name=='b766' else ['{ r13=##0x01010101 }','{ r6=##0x02020202 }']
+    if name in('b766','b767','b769'):
+        i=next(i for i,l in enumerate(o) if l.startswith('{ r8=r0;')); o.insert(i+1,'{ r14=add(r1,#384) }'); i=o.index('{ r2=#2; r3=#3; r4=#4 }'); o[i+1:i+1]=['{ r13=##0x80808080 }'] if name=='b766' else ['{ r13=##0x01010101 }','{ r6=##0x02020202 }'] if name=='b767' else []
     for i,l in enumerate(o):
         if 'loop0(1f,r2)' in l: o[i]=l.replace('loop0(1f,r2)','r15=r2'); n+=1
         for a,x in (('rQ80','r13'),('rQ1','r13'),('rQ2','r6'),('r1N','r1')): o[i]=re.sub(r'\b%s\b'%a,x,o[i])

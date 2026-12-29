@@ -37,7 +37,10 @@ int sim_pop(dma_ring *r, uint64_t us) { const unsigned t = (unsigned)(uintptr_t)
     if (s < c || s + tr[t][k].n > c + sizeof kc) badrow |= 2; else for (size_t i = 0; i < tr[t][k].n; i += 288) { const unsigned row = (unsigned)(s + i - c) / 288; if (row % SEQ >= PP && row % SEQ < PP + MM) for (int b = 0; b < 9; b++) if (!back[c == vc][row * 9 + b]) badrow |= 1; }
     memcpy((uint8_t *)(uintptr_t)tr[t][k].d + j * tr[t][k].ds, s, tr[t][k].n); } return 1; }
 int qurt_mem_cache_clean(qurt_addr_t a, qurt_size_t n, qurt_mem_cache_op_t op, qurt_mem_cache_type_t ty) { const uint8_t *s = (const uint8_t *)(uintptr_t)a, *c = KIND ? s >= pl[1] ? pl[1] : pl[0] : s >= vc && s < vc + sizeof vc ? vc : kc; if (KIND) { if (s < c || s + n > c + sizeof kc || (s - c) % 32 || n % 32) { badrow |= 4; return 1; } memset(back[c == pl[1]] + (s - c) / 32, 1, n / 32); return 0; } if (s < c || s + n > c + sizeof kc || op != QURT_MEM_CACHE_FLUSH || ty != QURT_MEM_DCACHE) { badrow |= 4; return 1; } memset(back[c == vc] + (s - c) / 32, 1, n / 32); return 0; }
-static uint8_t vt[SC3_PPA_VTCM + 128] A, work[SC3_PPA_WORK(MM) + 128] A; static __fp16 x[MM * 2048] A, y[MM * 2048] A; static struct sc3_ppa o; static unsigned long long soft, busy[SC3_PPA_N + 1];
+#ifndef LEAN
+#define LEAN 0 /* 1: queries normalized in place, results where the inputs were */
+#endif
+static uint8_t vt[SC3_PPA_VTCM + 128] A, work[SC3_PPA_WORK(MM, LEAN) + 128] A; static __fp16 x[MM * 2048] A, y[MM * 2048] A; static struct sc3_ppa o; static unsigned long long soft, busy[SC3_PPA_N + 1];
 /* rows beyond the batch are skipped after a look at them; infinities do not come out, as on the DSP */
 void hmx_mul(uint8_t *out, const uint8_t *act, const uint8_t *w, const uint8_t *scl, uint32_t mt, uint32_t nt, uint32_t kt) { const unsigned long long t0 = hexagon_sim_read_pcycles(); if (*(const uint32_t *)scl != 0x3C00u) { printf("FAIL scale\n"); exit(9); }
     for (uint32_t m = 0; m < mt; m++) for (uint32_t r = 0; r < 32; r++) { const uint16_t *a = (const uint16_t *)(act + m * kt * 2048) + r / 2 * 64 + (r & 1); int nz = 0; for (uint32_t k = 0; k < kt && !nz; k++) for (int c = 0; c < 32; c++) nz |= a[k * 1024 + 2 * c];
@@ -58,7 +61,7 @@ int main(void) {
 #ifdef BADX
     ((__fp16 *)work)[(MM - 1) * 8192 + 700] = BADX;
 #endif
-    o.vtcm = vt; o.vtcm_size = SC3_PPA_VTCM; o.M = MM; o.pos = PP; o.seq_max = SEQ; o.x = x; o.y = y; o.eps = 1e-6f; o.scale = SCALE; o.k_cache = kc; o.v_cache = vc; static uint8_t near_[8 * SC3_PPA_NEAR_B] A; o.near = near_;
+    o.vtcm = vt; o.vtcm_size = SC3_PPA_VTCM; o.M = MM; o.pos = PP; o.seq_max = SEQ; o.x = x; o.lean = LEAN; o.y = LEAN ? x : y; o.eps = 1e-6f; o.scale = SCALE; o.k_cache = kc; o.v_cache = vc; static uint8_t near_[8 * SC3_PPA_NEAR_B] A; o.near = near_;
 #ifdef DIRECT
     o.direct = 1u;
 #endif
@@ -79,7 +82,7 @@ AGAIN:;
     if (o.ints != (LISTS > 0 && o.list != NULL)) { printf("FAIL integers %u\n", o.ints); return 1; }
 #endif
     uint32_t done = 0, idle = 0; int rc = 0;
-    while (done != 255u && rc >= 0) { int moved = 0; for (unsigned t = 0; t < 8 && rc >= 0; t++) { if (done >> t & 1) continue; const uint32_t p = o.th[t].phase < SC3_PPA_N ? o.th[t].phase : SC3_PPA_ATT; const unsigned long long a = hexagon_sim_read_pcycles(), s1 = soft; rc = sc3_ppa_poll(&o, (dma_ring *)(uintptr_t)(t + 1), t); if (t < 7) busy[p] += hexagon_sim_read_pcycles() - a - (soft - s1); if (rc == 2) done |= 1u << t; moved |= rc != 0; }
+    while (done != (2u << SC3_PP_VEC) - 1u && rc >= 0) { int moved = 0; for (unsigned t = 0; t <= SC3_PP_VEC && rc >= 0; t++) { if (done >> t & 1) continue; const uint32_t p = o.th[t].phase < SC3_PPA_N ? o.th[t].phase : SC3_PPA_ATT; const unsigned long long a = hexagon_sim_read_pcycles(), s1 = soft; rc = sc3_ppa_poll(&o, (dma_ring *)(uintptr_t)(t + 1), t); if (t < SC3_PP_VEC) busy[p] += hexagon_sim_read_pcycles() - a - (soft - s1); if (rc == 2) done |= 1u << t; moved |= rc != 0; }
         idle = moved ? 0 : idle + 1; if (idle > 40) { printf("FAIL no thread can go on\n"); return 1; } }
 #ifdef BADX
     printf("rc %d\n%s\n", rc, rc == -55 ? "PASS" : "FAIL"); return rc != -55;
@@ -92,7 +95,7 @@ AGAIN:;
 #endif
     for (int t = 0; t < 8; t++) if (in[t] != out[t]) badrow |= 8;
     if (badrow) { printf("FAIL transfers: %d (1 rows not written back, 2 outside the cache, 4 write-back outside it, 8 left over)\n", badrow); return 1; }
-    for (int i = 0; i < 128; i++) if (vt[SC3_PPA_VTCM + i] != 0xA5 || work[SC3_PPA_WORK(MM) + i] != 0x7E) { printf("FAIL wrote past the end\n"); return 1; }
+    for (int i = 0; i < 128; i++) if (vt[SC3_PPA_VTCM + i] != 0xA5 || work[SC3_PPA_WORK(MM, LEAN) + i] != 0x7E) { printf("FAIL wrote past the end\n"); return 1; }
     if (KIND) { whole(0, kc); whole(1, vc); for (int m = 0; m < 2; m++) for (int h = 0; h < 2; h++) for (int p = 0; p < SEQ; p++) if ((p < PP || p >= PP + MM) && memcmp((m ? vc : kc) + (h * SEQ + p) * 288, was[m] + (h * SEQ + p) * 288, 288)) { printf("FAIL another row changed: %d %d %d\n", m, h, p); return 1; } }
     FILE *f = fopen(OUTF, "wb"); fwrite(o.gated, 8192, MM, f); fwrite(kc, 1, sizeof kc, f); fwrite(vc, 1, sizeof vc, f); fclose(f);
 #ifdef SC3_PP_INT

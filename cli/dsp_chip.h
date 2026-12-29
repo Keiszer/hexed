@@ -10,13 +10,17 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "npu_links.h"
 #pragma weak remote_handle_control
-struct dsp_chip { int version; unsigned units, fast_mb; int asked; }; /* asked: the driver answered */
+struct dsp_chip { int version; unsigned units, fast_mb; int asked, full; }; /* asked: the driver answered; full: not asked, because no safe connection was free */
+#define DSP_CHIP_FULL "every safe connection to the NPU is taken by other programs. The next one has no memory protection, and using it can stop the whole device, so it is not used. What helps: closing another hexed, or on Armada: sudo systemctl stop vela-npu (the FSR 4 upscaler)"
 static inline const char *dsp_chip_name(int v) {
     return v == 81 ? "Snapdragon X2" : v == 79 ? "Snapdragon 8 Elite" : v == 75 ? "Snapdragon 8 Gen 3" : v == 73 ? "Snapdragon X, first generation, or 8 Gen 2" : "a chip this program does not know";
 }
 static inline struct dsp_chip dsp_chip_ask(void) {
-    struct dsp_chip c = { 81, 8, 8, 0 }; const char *t = getenv("HEXED_TEST_DSP"); if (t && sscanf(t, "%d:%u:%u", &c.version, &c.units, &c.fast_mb) == 3) { c.asked = 1; return c; }
+    struct dsp_chip c = { 81, 8, 8, 0, 0 }; const char *t = getenv("HEXED_TEST_DSP"); if (t && sscanf(t, "%d:%u:%u", &c.version, &c.units, &c.fast_mb) == 3) { c.asked = 1; return c; }
+    /* asking takes a connection too. An Odin 3 Portal went down when it was asked while all eight safe ones were taken (2026-12-27: four of a run, three of FSR 4, one of cdsprpcd) */
+    { int safe; const char *root = getenv("HEXED_TEST_LINKS_ROOT"), *proc = getenv("HEXED_TEST_LINKS_PROC"); if (nl_unsafe(root ? root : NL_ROOT, &safe) && nl_taken(proc ? proc : "/proc") >= safe) { c.full = 1; return c; } }
     if (!remote_handle_control) return c;
     uint32_t v[4]; static const uint32_t what[4] = { ARCH_VER, HVX_SUPPORT_128B, VTCM_PAGE, VTCM_COUNT };
     for (int i = 0; i < 4; i++) { struct remote_dsp_capability q = { CDSP_DOMAIN_ID, what[i], 0 }; if (remote_handle_control(DSPRPC_GET_DSP_INFO, &q, sizeof q)) return c; v[i] = q.capability; }
@@ -29,6 +33,7 @@ static inline int dsp_library_version(const char *so) { const char *b = strrchr(
  * 0, or -1 with a sentence for the user. *version: the one the library is built for; kernels are chosen by it. */
 static inline int dsp_library(const char *named, int big, char out[PATH_MAX], int *version, char *err, size_t cap) {
     const struct dsp_chip c = dsp_chip_ask(); char at[PATH_MAX], who[160]; snprintf(who, sizeof who, "the NPU of this machine is a Hexagon v%d (%s)", c.version, dsp_chip_name(c.version));
+    if (c.full) { snprintf(err, cap, "%s", DSP_CHIP_FULL); return -1; }
     if (named) { if (snprintf(out, PATH_MAX, "%s", named) >= PATH_MAX) { snprintf(err, cap, "path too long"); return -1; } *version = dsp_library_version(named); } /* another version than the chip's: the user's own choice, for tests */
     else {
         const ssize_t k = readlink("/proc/self/exe", at, sizeof at - 40); if (k <= 0) { snprintf(err, cap, "cannot find the folder of this program"); return -1; }
@@ -51,14 +56,16 @@ static inline void dsp_engine_other(int argc, char **argv) {
     for (size_t i = 0; i < sizeof known / sizeof *known; i++) { snprintf(base, 40, "v%d/hexed-engine", known[i]); if (!access(at, X_OK)) some = 1; }
     if (!some) return;
     const pid_t p = fork(); if (p < 0) return;
-    if (!p) { const struct dsp_chip c = dsp_chip_ask(); _exit(c.asked && c.version > 0 && c.version < 256 ? c.version : 0); }
+    if (!p) { const struct dsp_chip c = dsp_chip_ask(); _exit(c.full ? 255 : c.asked && c.version > 0 && c.version < 255 ? c.version : 0); }
     int st = 0; while (waitpid(p, &st, 0) < 0) if (errno != EINTR) return;
     if (!WIFEXITED(st) || !(v = WEXITSTATUS(st))) return;
+    if (v == 255) { fprintf(stderr, "hexed: %s\n", DSP_CHIP_FULL); exit(1); } /* which program fits is not known, so none goes on */
     snprintf(base, 40, "v%d/hexed-engine", v); if (!access(at, X_OK)) execv(at, argv);
 }
 /* What --npu prints: enough to see on a new machine whether the NPU answers and what it has. 0 if a Qwen4 model may run. */
 static inline int dsp_chip_print(void) {
     const struct dsp_chip c = dsp_chip_ask(); char so[PATH_MAX], err[400]; int v = 0; const int rc = dsp_library(NULL, 1, so, &v, err, sizeof err);
+    if (c.full) { printf("NPU: not asked: %s\n", DSP_CHIP_FULL); return 1; }
     if (c.asked) printf("NPU: Hexagon v%d (%s), %u vector units, %u MB of fast memory\n", c.version, dsp_chip_name(c.version), c.units, c.fast_mb);
     else printf("NPU: the driver did not answer (is there a /dev/fastrpc-cdsp, and may you open it?); a Hexagon v81 is assumed\n");
     if (rc) printf("Qwen4 models: no: %s\n", err); else printf("Qwen4 models: may run, with %s\n", so);

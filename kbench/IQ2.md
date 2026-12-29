@@ -4,7 +4,7 @@ A shorter run of the same kernels on an 8 Elite: `docs/kernel-pairs.tsv`. On the
 
 1. Build: `TWO=1 bash kbench/build.sh OUT` (needs `local.env`, see `local.env.example`).
 2. Cases, 12096 x 8192 as in `docs/kernel-pairs.tsv`, about 25 to 40 MB each (on the CPU; the same seed gives the same matrix for all kernels of a format):
-   `for m in 746 747 765 768 744 758 763 766 745 757 764 767; do OUT/ref OUT/$m.bin $m 12096 8192 7; done`
+   `for m in 746 747 765 768 744 758 763 766 745 757 764 767 769; do OUT/ref OUT/$m.bin $m 12096 8192 7; done`
 3. One start on the NPU for everything: all kernels in turns in one session, 16 cases (about 550 MB), 10 windows of 20 passes, 5 rounds, some 15 seconds of work by the old times:
    `cd OUT; ./kbench3 libkb-v81.so 20 10 5 746.bin 747.bin 765.bin 768.bin 744.bin 758.bin 763.bin 766.bin 745.bin 757.bin 764.bin 767.bin 2:765.bin 2:768.bin 2:766.bin 2:767.bin`
    `2:` means two inputs at once; compare with twice the time for one. Only IQ2_XXS: the first four cases.

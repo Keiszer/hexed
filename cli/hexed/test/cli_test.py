@@ -31,7 +31,7 @@ for t in ('{"args": {,}}', '{"args": {"predict": 77,,}}', '{,}', '{"args" "x",}'
 
 # ---- names ----
 rc, o, e = run('help'); check('help', rc == 0 and 'describe' in o and 'scry' in o and not e, rc, e)
-pairs = [('tune', 'simmer'), ('describe', 'scry'), ('monitor', 'haunt'), ('status', 'omen'), ('stop', 'banish'), ('config', 'grimoire')]
+pairs = [('tune', 'simmer'), ('describe', 'scry'), ('monitor', 'haunt'), ('extensions', 'familiars'), ('status', 'omen'), ('stop', 'banish'), ('config', 'grimoire')]
 for a, b in pairs:
     check('same help '+a, run('help', a) == run('help', b) and run(a, '--help') == run('help', a) and run('help', a)[0] == 0, run('help', a), run('help', b))
     x = ['show'] if a == 'config' else [D+'/none.gguf'] if a in ('describe', 'tune') else []; check('same result '+a, run(a, *x) == run(b, *x), run(a, *x), run(b, *x))
@@ -76,7 +76,7 @@ r = run('config', 'show', '--config', conf('{ "args": { "\\u001b]0;x\\u0007": 1 
 
 # ---- the usual file ----
 r = run('config', 'init'); check('init', r[0] == 0 and os.stat(USUAL).st_mode & 0o777 == 0o600, r); v = values(); check('the usual file is valid', v.get('port') == (8642, 'everywhere in the config file') and v['ctx-size'] == (32768, 'args in the config file') and v['temp'] == (None, 'decided by the model'), v)
-t = open(USUAL).read(); open(USUAL, 'w').write(t.replace('// "predict": 8192,', '"predict": 77,').replace('"ctx-size": 32768', '"ctx-size": 131072')); v = values(); check('a line whose slashes are taken away counts, whatever comma is left', v['predict'][0] == 77 and v['ctx-size'][0] == 131072, v); open(USUAL, 'w').write(t)
+t = open(USUAL).read(); open(USUAL, 'w').write(t.replace('// "predict": 16384,', '"predict": 77,').replace('"ctx-size": 32768', '"ctx-size": 131072')); v = values(); check('a line whose slashes are taken away counts, whatever comma is left', v['predict'][0] == 77 and v['ctx-size'][0] == 131072, v); open(USUAL, 'w').write(t)
 open(USUAL, 'a').write('\n// mine\n'); refused('init never overwrites', 'nothing was changed', 'config', 'init'); check('still mine', open(USUAL).read().endswith('// mine\n')); os.remove(USUAL)
 os.symlink(D+'/elsewhere', USUAL); check('init does not follow a link', run('config', 'init')[0] == 2 and not os.path.exists(D+'/elsewhere')); os.remove(USUAL)
 L = json.loads(run('config', 'list', '--json')[1])['settings']; check('list is complete', len(L) > 25 and all(x['help'] and x['flags'].count('--') == 1 for x in L) and {x['name'] for x in L} >= {'model', 'ctx-size', 'api-key', 'power-mode'}, len(L))
@@ -98,13 +98,17 @@ def model(path, arch, ctx, layers, shape, kv):  # settings and tensor names only
 q3 = model(D+'/m/q3.gguf', 'qwen3', 40960, 28, (lambda i: ['attn_q.', 'attn_k.', 'attn_v.', 'attn_output.', 'attn_q_norm.', 'attn_k_norm.', 'attn_norm.', 'ffn_norm.', 'ffn_gate.', 'ffn_up.', 'ffn_down.'], 151936), {'embedding_length': 2048, 'attention.head_count': 16, 'attention.head_count_kv': 8, 'attention.key_length': 128, 'feed_forward_length': 6144, 'rope.freq_base': 1e6, 'attention.layer_norm_rms_epsilon': 1e-6})
 r = run('scry', q3); check('made-up Qwen3 is known', r[0] == 0 and 'Qwen3 layer sequence' in r[1], r)
 v = values('-m', q3); check('Qwen3 gets its own defaults', [v[k][0] for k in ('ctx-size', 'predict', 'ubatch-size', 'ssd-awake')] == [1024, 512, 0, 'off'] and v['ctx-size'][1] == 'built-in for Qwen3', v)
+for a, w in (((), 16384), (('-c', '4096'), 2048), (('-c', '200000'), 100000), (('-c', '16'), 8), (('-c', '4096', '-n', '300'), 300)): v = values(*a); check('answers get half the context '+' '.join(a), v['predict'] == (w, 'flag' if '-n' in a else 'built-in: half of ctx-size'), v['predict'])
+v = values('-m', q3, '-c', '512'); check('half of a smaller context, Qwen3', v['predict'][0] == 256, v['predict']); v = values('--config', conf({'args': {'ctx-size': 65536}})); check('half of the context in a file', v['predict'][0] == 32768, v['predict'])
 for n, a, w in (('context', ('-c', '4096'), 'holds at most 1024'), ('batches', ('-ub', '2048'), 'groups of up to 64 tokens'), ('sessions', ('--sessions', '3'), 'one session'), ('threads', ('-t', '4'), 'its own way')): refused('Qwen3: '+n, w, 'config', 'show', '-m', q3, *a)
 for a in (('-c', '512', '-n', '100'), ('--compact',), ('--power-mode', 'balanced'), ('--temp', '0.5', '--top-p', '0.9', '--top-k', '5', '--min-p', '0.1', '--seed', '7'), ('--effort', 'off'), ('-ub', '0'), ('--sessions', '0')): r = run('config', 'show', '-m', q3, *a); check('Qwen3 takes '+a[0], r[0] == 0 and not r[2], r)
 r = run('config', 'show', '-m', q3, '--load-power-mode', 'power_saver'); check('Qwen3 has no level for loading', r[0] == 0 and 'load-power-mode is ignored' in r[2], r)
+v = values('-m', m, '-md', ''); check('no drafter, by flag', v['model-draft'] == ('', 'flag'), v.get('model-draft')); refused('other empty paths', 'takes a text', 'config', 'show', '--table', '')
 v = values('-m', m, '-md', '/x/d.df2'); check('drafter', v['model-draft'] == ('/x/d.df2', 'flag') and v['draft-max'] == (5, 'built-in'), v)
 for w, a in (('a drafter is only what the config names', {}), ('an empty drafter is none', {'model-draft': ''})): v = values('-m', m, '--config', conf({'args': a})); check(w, v.get('model-draft', ('',))[0] in ('', None), v)
 v = values('-m', m, '--config', conf({'args': {'model-draft': '/x/a.df2'}, 'models': {os.path.basename(m): {'args': {'model-draft': ''}}}})); check('none for one model', v['model-draft'][0] in ('', None), v)
 r = run('config', 'show', '-m', q3, '-md', '/x/d.df2'); check('no drafter for Qwen3', r[0] == 0 and 'model-draft is ignored' in r[2], r)
+v = values('-m', m, '--two-stage', '/x/a.ts'); check('the small output matrix', v['two-stage'] == ('/x/a.ts', 'flag'), v.get('two-stage')); v = values('-m', m, '--two-stage', ''); check('none, by flag', v['two-stage'] == ('', 'flag'), v.get('two-stage')); r = run('config', 'show', '-m', q3, '--two-stage', '/x/a.ts'); check('none for Qwen3', r[0] == 0 and 'two-stage is ignored' in r[2], r)
 v = values('-m', m); check('no guessing from the text by itself', v['draft-text'] == (False, 'built-in'), v.get('draft-text')); v = values('-m', m, '--draft-text'); check('guessing from the text', v['draft-text'] == (True, 'flag'), v.get('draft-text'))
 r = run('config', 'show', '-m', q3, '--draft-text'); check('no guessing for Qwen3', r[0] == 0 and 'draft-text is ignored' in r[2], r)
 refused('level for loading', 'load-power-mode', 'config', 'show', '--load-power-mode', 'zz')

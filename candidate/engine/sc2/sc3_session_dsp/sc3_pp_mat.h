@@ -14,8 +14,9 @@
 #ifndef SC3_PPX_CTL
 #include "sc3_quasar_kern.h"
 #endif
-#define SC3_PPX_HVX   7u
-#define SC3_PPX_MAX_M 8192u
+#include "sc3_pp_vec.h"
+#define SC3_PPX_HVX   SC3_PP_VEC
+#define SC3_PPX_MAX_M 16384u
 #define SC3_PPX_MAX_P 512u      /* tokens a pass */
 #define SC3_PPX_NF    3u        /* unpacked chunks */
 #define SC3_PPX_NRAW  4u        /* stored chunks */
@@ -40,6 +41,13 @@
 #define SC3_PPX_KEEP  8u  /* chunks whose outputs' scales stay: unpacking runs at most five ahead of the slowest thread's results */
 #define SC3_PPX_SW(c) (SC3_PPX_F16 + 0x41000u + (c) % SC3_PPX_KEEP * 1024u) /* 128 bytes a strip */
 #endif
+#if defined SC3_STEPS && defined SC3_PP_INT /* a matrix of more than 4,096 inputs in integers: a chunk is a pair of strips, whose bytes fill SC3_PPX_F16_B; more room for stored chunks, and behind them all banks, then all scales */
+#define SC3_PPX_WBK   0x7F8000u
+#define SC3_PPX_WSW   (SC3_PPX_WBK + SC3_PPX_NF * 512u)
+#define SC3_PPX_WEND  (SC3_PPX_WSW + SC3_PPX_KEEP * 256u)
+#define SC3_PPX_WRAW_B ((SC3_PPX_WBK - SC3_PPX_RAW) / SC3_PPX_NRAW & ~2047u)
+_Static_assert(SC3_PPX_WEND <= 0x800000u && SC3_PPX_F16_B >= 2u * 256u * 1024u, "wide matrices");
+#endif
 _Static_assert(SC3_PPX_VTCM <= 0x800000u && SC3_PPX_NO == SC3_PPX_LAG + 1u && SC3_PPX_NF == SC3_PPX_LAG + 1u, "batched matrix map");
 struct sc3_ppx_ctr { _Alignas(128) atomic_uint v; };
 struct sc3_ppx {
@@ -59,6 +67,10 @@ struct sc3_ppx {
     const uint8_t *w3; uint8_t *out3; /* or NULL: what rounding left of the second matrix, as bytes again, behind its banks and scales two more of each; the results are added */
     uint32_t ints, ord;         /* by reset: sc3_ppx_ints, and the order of the inputs */
     uint16_t kf[4][2u * SC3_PPX_MAX_P]; /* the tokens' factors, SC3_PPX_KF(pass) */
+#endif
+#if defined SC3_STEPS && defined SC3_PP_INT
+    uint32_t half;              /* before reset, for tests: 1: in half precision after all */
+    uint32_t wide;              /* by reset: SC3_PPX_WBK and so on */
 #endif
     /* set by reset */
     uint32_t one;               /* one activation buffer: see sc3_ppx_long */

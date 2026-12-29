@@ -79,8 +79,14 @@ int  sc3_qk_tiles_ok(uint32_t mode, uint32_t K);
 #ifdef SC3_PP_INT /* sc3_fmt_bytes.inc: strips [r0, r1) as signed bytes for HMX */
 void sc3_qk_bytes(uint32_t mode, const uint8_t *strips, uint32_t K, uint32_t ord, uint32_t r0, uint32_t r1, void *out, float *scale, int32_t *sums);
 int sc3_qk_bytes_ok(uint32_t mode, uint32_t K, uint32_t ord);
+#ifdef SC3_STEPS /* the most inputs */
+#define SC3_QK_BYTES_K 8192u
+#else
+#define SC3_QK_BYTES_K 4096u
+#endif
 #if defined SC3_PP_SMALL || defined SC3_PP_BYTES_FAST
 void sc3_qk_bytes_few(uint32_t mode, const uint8_t *strips, uint32_t K, uint32_t ord, uint32_t r, void *out, float *scale, int32_t *sums); /* one strip, the same bytes in less time (sc3_fmt_bytes_few.inc) */
+void sc3_qk_bytes_kept(uint32_t mode, const uint8_t *strips, uint32_t K, uint32_t ord, uint32_t r, void *out, float *scale, int32_t *sums, void *top, uint32_t have); /* 752: with the strip's largest weights kept */
 #endif
 #ifdef SC3_PP_BYTES_FAST /* prompt batches take that way, too */
 #define SC3_QK_BYTES_ONE(mode, strips, K, ord, r, out, scale, sums) (SC3_QK_ON(SC3_QK_P_BYTES) ? sc3_qk_bytes_few(mode, strips, K, ord, r, out, scale, sums) : sc3_qk_bytes(mode, strips, K, ord, r, (r) + 1u, out, scale, sums))
@@ -101,11 +107,6 @@ void sc3_qk_strips(uint32_t mode, const uint8_t *strip, const uint8_t *act, uint
 /* sc3_qk_strips for any number of staged inputs (sc3_qk_scalar.inc). sc3_qk_many: how many inputs one pass over the weights serves at most, 0 = not this mode */
 uint32_t sc3_qk_many(uint32_t mode);
 void sc3_qk_strips_many(uint32_t mode, const uint8_t *strip, const uint8_t *const *act, uint32_t K, uint32_t n, HVX_Vector *const *out, uint32_t users);
-/* The same results with the input's bytes read from cached memory that whoever prepares the input filled once: 256 bytes a block, 128-aligned. sc3_qk_near: 1 if the mode has this. sc3_qk_near_put: blocks b0 to b1 - 1
- * of a staged input to near, the start of that input's bytes. sc3_qk_strips_near: near[k] belongs to act[k], which is still read for the rest */
-int sc3_qk_near(uint32_t mode);
-void sc3_qk_near_put(const uint8_t *act, uint8_t *near, uint32_t b0, uint32_t b1);
-void sc3_qk_strips_near(uint32_t mode, const uint8_t *strip, const uint8_t *const *act, const uint8_t *const *near, uint32_t K, uint32_t n, HVX_Vector *const *out, uint32_t users);
 #endif
 
 /* Synchronous row range: nstrips strips from src, `per` strips per transfer,
@@ -125,6 +126,7 @@ struct sc3_qk_job {
     float *out;         /* [R], 128-byte aligned, written through the cache */
     uint32_t mode, R, K;
     uint32_t reuse;     /* the staged input of the previous job is this one's */
+    uint32_t cut;       /* sc3_qk_run_init: strips by sc3_qk_by_work instead of eight equal parts */
 #ifdef SC3_ALL_FORMATS
     const float *mul;   /* NULL, or [R] rounded up to 32: a factor per row, applied before add */
     const float *add;   /* NULL, or [R] added to the result; out then holds R rounded up to 32 */
@@ -156,7 +158,11 @@ int sc3_qk_fifo_to(struct sc3_qk_fifo *f, uint32_t seq);                    /* t
 struct sc3_qk_run { uint64_t src; uint8_t *a, *b; const uint8_t *act; float *out; uint32_t mode, K, bytes, step, na, nb, n, cap, pushed, done, at[8]; };
 uint32_t sc3_qk_run_slots(uint32_t mode, uint32_t K, uint32_t bytes);       /* slots in so many bytes, 0 = format not handled */
 /* share tid of 8, nothing queued yet. b may be NULL; cap (settable later) is how many strips may be queued in all. */
+/* Eight equal shares on five or six threads: some threads carry two, and all wait for those (SC3_TWINS). For jobs with cut a share that has its thread to itself gets twice the strips of one that has not.
+ * thread: which thread carries each share; NULL: equal shares. Only while nobody works */
+void sc3_qk_by_work(const uint8_t *thread);
 void sc3_qk_run_init(struct sc3_qk_run *q, const struct sc3_qk_job *j, uint32_t tid, uint8_t *a, uint32_t a_bytes, uint8_t *b, uint32_t b_bytes, const uint8_t *act);
+void sc3_qk_run_part(struct sc3_qk_run *q, const struct sc3_qk_job *j, uint32_t first, uint32_t n); /* right after init: these n strips instead of the share's */
 int sc3_qk_run_push(struct sc3_qk_run *q, struct sc3_qk_fifo *f);           /* all that fit: 0, -41 */
 int sc3_qk_run_take(struct sc3_qk_run *q, struct sc3_qk_fifo *f);           /* wait for and multiply the next strip: 0, -41 */
 #endif

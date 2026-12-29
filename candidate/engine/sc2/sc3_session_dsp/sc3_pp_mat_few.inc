@@ -12,18 +12,20 @@ INL int few_there(dma_ring *r) { if (SC3_PXF_LANDED(r)) return 1; gg_dmpoll(); r
 #ifndef SC3_PXF_POP /* reading the timer in every round slows all transfers by a tenth */
 static int few_pop(dma_ring *r) { uint64_t t0 = 0; uint32_t n = 0;
     if (r->push_idx == r->pop_idx) return -41;
-    while (!SC3_PXF_LANDED(r)) { gg_dmpoll(); if ((++n & 1023u) == 0u) { const uint64_t t = qurt_timer_get_ticks(); if (!t0) t0 = t; else if (QURT_TIMER_TIMETICK_TO_US(t - t0) > 2000000ull) return -41; } }
+    while (!SC3_PXF_LANDED(r)) { gg_dmpoll(); SC3_YIELD(); if ((++n & 1023u) == 0u) { const uint64_t t = qurt_timer_get_ticks(); if (!t0) t0 = t; else if (QURT_TIMER_TIMETICK_TO_US(t - t0) > 2000000ull) return -41; } }
     r->pop_idx = (r->pop_idx + 1u) & r->idx_mask; return 0; }
 #else
 static int few_pop(dma_ring *r) { return SC3_PXF_POP(r); }
 #endif
 static int few_push_strip(const struct sc3_pxf *o, dma_ring *r, uint32_t tid, uint32_t k, uint32_t s) { /* as load_chunk: rows of four tiles */
+    if (o->top && o->top_have) Q6_dcfetch_A(o->top + s * 128u);
     const uint32_t row = 4u * o->m->tb; return gg_push2d(r, (dma_addr_t)(uintptr_t)(o->m->vtcm + o->o_raw + (tid * SC3_PXF_NRAW + k) * o->sb), (dma_addr_t)(o->m->w + (uint64_t)s * o->sb), row, row, row, o->sb / row) ? 0 : -41; }
 static int few_push_side(const struct sc3_pxf *o, dma_ring *r, uint32_t tid) { const uint32_t n = o->side_b / SC3_PXF_T; return gg_push2d(r, (dma_addr_t)(uintptr_t)(o->side_v + tid * n), (dma_addr_t)(o->side_w + tid * n), 2048u, 2048u, 2048u, n / 2048u) ? 0 : -41; }
 /* strip s from buffer k of the thread to its half of its pair's place */
 static void few_unpack(const struct sc3_pxf *o, uint32_t tid, uint32_t k, uint32_t s) {
     const struct sc3_ppx *m = o->m; const uint32_t h = s & 1u; float sc[32] __attribute__((aligned(128))); int32_t su[32] __attribute__((aligned(128)));
-    sc3_qk_bytes_few(m->mode, m->vtcm + o->o_raw + (tid * SC3_PXF_NRAW + k) * o->sb - h * o->sb, m->K, m->ord, h, m->vtcm + o->o_pair + few_place(o, s / 2u) * o->pb, (float *)((uintptr_t)sc - h * 128u), (int32_t *)((uintptr_t)su - h * 128u));
+    if (o->top) sc3_qk_bytes_kept(m->mode, m->vtcm + o->o_raw + (tid * SC3_PXF_NRAW + k) * o->sb - h * o->sb, m->K, m->ord, h, m->vtcm + o->o_pair + few_place(o, s / 2u) * o->pb, (float *)((uintptr_t)sc - h * 128u), (int32_t *)((uintptr_t)su - h * 128u), o->top + s * 128u, o->top_have);
+    else sc3_qk_bytes_few(m->mode, m->vtcm + o->o_raw + (tid * SC3_PXF_NRAW + k) * o->sb - h * o->sb, m->K, m->ord, h, m->vtcm + o->o_pair + few_place(o, s / 2u) * o->pb, (float *)((uintptr_t)sc - h * 128u), (int32_t *)((uintptr_t)su - h * 128u));
     int_bank(m->vtcm + o->o_bank + s * 256u, (HVX_Vector *)(m->vtcm + o->o_scl) + s, su, sc, int_e(m->K), 1.0f);
 }
 /* n pairs from p on, whose places follow each other */

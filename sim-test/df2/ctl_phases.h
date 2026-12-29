@@ -17,6 +17,6 @@ static void thin(struct sc3_df2 *o, uint32_t t, uint32_t *to) { if (o->nc[t] != 
 static void p_strips(struct sc3_df2 *o) {}
 static int p_exact(struct sc3_df2 *o, dma_ring *r, uint32_t tid) { return 0; }
 static void p_out(struct sc3_df2 *o, uint32_t tid) {}
-static int select_step(struct sc3_df2 *o, uint32_t tid) { const uint32_t b = get(&o->anext[tid]), t = tid + 1u; if (b >= o->nb) return 2; if (get(&o->adone) <= b) return 0; const uint32_t first = o->nseq - o->f->m[SC3_DF2_A].nblk, g = first + b / 31u * 32u;
+static int select_step(struct sc3_df2 *o, uint32_t tid) { const uint32_t b = get(&o->anext[tid]), t = tid + 1u; if (b >= o->nb) return 2; if (get(&o->adone) <= b) return 0; const uint32_t first = o->nseq - o->f->m[SC3_DF2_A].nblk, gr = sc3_df2_group(o->f), g = first + b / ((gr - 1u) << sc3_df2_four(o->f, SC3_DF2_A)) * gr;
     for (int i = 0; i < 2; i++) { LOOK(o->vtcm + O_AOUT + b % SLOTS * 8192u, 0xA0000000u + b, "%sresults of block %x for %x", ""); LOOK(o->vtcm + O_RING + g % SLOTS * SC3_DF2_BLK, blk_of(o, g), "%sscales: block %x for %x", ""); if (b % 16 == 5) nap(); }
     o->nc[t]++; put(&o->anext[tid], b + 1u); return 1; }

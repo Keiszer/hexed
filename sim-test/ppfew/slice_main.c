@@ -19,7 +19,7 @@ static int sc3_tok_phase(struct sc3_ctx *c, uint32_t kind) {
     for (uint32_t n = 0; done != 255u; n++) { const int t = pick(order, n, last, moved); if (done >> t & 1) { moved = 0; last = t; if (++idle > 100000) break; continue; } turn = last = t; const int rc = sc3_pxf_poll(&pxf_, R[t], t); if (rc < 0) return rc; moved = rc == 1; idle = moved ? 0 : idle + 1; if (rc == 2) done |= 1u << t; if (idle > 100000) break; }
     if (done != 255u) { printf("FAIL no thread can go on\n"); exit(1); } for (int i = 0; i < 8; i++) if (R[i]->push_idx != R[i]->pop_idx) { printf("FAIL transfers left\n"); exit(1); } return 0; }
 #include "head_code.inc"
-static uint8_t big[(size_t)VOCAB / 32u * SB + 128] A; static __fp16 out[2][8 * VOCAB + 64] A; static uint8_t area[8192 + SC3_PP_BYTES(512)] A;
+static uint8_t big[(size_t)VOCAB / 32u * SB + 128] A; static __fp16 out[2][8 * VOCAB + 64] A; static uint8_t area[8192 + SC3_PP_BYTES(512, 0)] A;
 int main(void) { SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; for (int i = 0; i < 8; i++) R[i] = gg_ring_init(rm[i], 256); const uint32_t *h = (const uint32_t *)kase; const uint8_t *p = kase + 128; int fails = 0;
     if (h[2] != SB) { printf("FAIL the test was built for %u bytes a strip, not %u\n", (unsigned)SB, (unsigned)h[2]); return 1; }
     for (uint32_t s = 0; s < VOCAB / 32u; s++) copy(big + (size_t)s * SB, p + (size_t)((s * 7u + s / 384u) % 384u) * SB, SB); weights = big; /* no slice is like the one before */

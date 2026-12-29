@@ -8,7 +8,7 @@ __attribute__((noinline)) static void sc3_pp_use(struct sc3_ctx *c, uint32_t sta
     if (FEW_ASKED(SC3_FEW_QUICK)) return;
 #endif
     uint64_t *u = c->pp_use[stage]; u[0] += *(const uint64_t *)SC3_S_PTR(c, SC3_PP_TICKS_OFF(c->hdr, cap)); u[3]++;
-    for (uint32_t t = 0; t < 8u; t++) for (uint32_t k = 0; k < SC3_PPM_T_N; k++) if (k - w >= nw && !(stage == 1u && t == 7u && k != SC3_PPX_T_HMX)) u[t == 7u ? 1 : 2] += c->pp_ticks[t][k];
+    for (uint32_t t = 0; t < 8u; t++) for (uint32_t k = 0; k < SC3_PPM_T_N; k++) if (k - w >= nw && !(stage == 1u && t == SC3_PP_VEC && k != SC3_PPX_T_HMX)) u[t == SC3_PP_VEC ? 1 : 2] += c->pp_ticks[t][k];
 }
 #ifdef SC3_PP_SMALL_SWITCH 
 #define SC3_CODE_NEXT(c, step) (void)((c)->code_next = (c)->draft_on && (FEW_ASKED(SC3_FEW_STEPS) || ((step) == SC3_CODE_GDN && FEW_ASKED(SC3_FEW_GDN_CODE))) ? (uint32_t)(step) : 0u)
@@ -25,7 +25,7 @@ static int sc3_pp_chain_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint3
     float *qn[2] = { (float *)(SC3_S_PTR(c, hdr->raw_act_off)), (float *)(SC3_S_PTR(c, SC3_FA_TOK_QN_OFF(hdr))) };
     const struct sc3_pp_chain b = {
         .res = (float *)SC3_S_PTR(c, SC3_PP_RES_OFF(hdr, cap)), .eng = (float *)SC3_S_PTR(c, SC3_PP_ENG_OFF(hdr, cap)), .inj = (float *)SC3_S_PTR(c, SC3_PP_INJ_OFF(hdr, cap)),
-        .x = (__fp16 *)SC3_S_PTR(c, SC3_PP_X_OFF(hdr)), .y = (__fp16 *)SC3_S_PTR(c, SC3_PP_Y_OFF(hdr, cap)),
+        .x = (__fp16 *)SC3_S_PTR(c, SC3_PP_X_OFF(hdr)), .y = (__fp16 *)SC3_S_PTR(c, SC3_PP_Y_OFF(hdr, cap, M)),
         .px = { (float *)(SC3_S_PTR(c, hdr->raw_act_f32_off)), (float *)(t1 + SC3_HC_TOK_X) }, .py = { (float *)(SC3_S_PTR(c, hdr->raw_out_off)), (float *)(SC3_S_PTR(c, SC3_CHAIN_TOK_Y_OFF(hdr))) } };
     const float *const cx[2] = { b.px[0], b.px[1] };
     const __fp16 *y = NULL; /* results not yet added */
@@ -178,18 +178,18 @@ static void sc3_pp_chain_request(struct sc3_ctx *c, const struct sc3_req *req, s
     const uint32_t cap = req->R;
 #endif
 #ifdef SC3_PP_SMALL_SWITCH
-    sc3_few_off = req->R >> 24 | (req->mode >> 18 & 0xFFu) << 8 | (draft ? req->K & SC3_PP_K_FEW : 0u);
+    sc3_few_off = req->R >> 24 | (req->mode >> 18 & 0xFFu) << 8 | (draft ? req->K & SC3_PP_K_FEW : 0u) | req->mode >> 26 << 24;
 #endif
 #ifdef SC3_DFLASH2
     sc3_df2_no_tap = req->K & SC3_PP_NO_TAP;
 #endif
-    c->pp_opt = req->K & (SC3_PP_HELP | SC3_PP_DIRECT | (draft ? 0u : SC3_PP_NO_RESULT)); /* a draft has scores, or something has to be taken back */
+    c->pp_opt = req->K & (SC3_PP_HELP | SC3_PP_DIRECT | SC3_PP_QUICK | SC3_PP_LEVELS | SC3_PP_PICK_INT | SC3_PP_ADD_DMA | (draft ? 0u : SC3_PP_ENG_FAST) | SC3_PP_DEEP | (draft ? 0u : SC3_PP_NO_RESULT)); /* a draft has scores, or something has to be taken back */
     uint32_t at = req->token; struct sc3_req two = *req; two.R = 0u; two.mode = 2u;
     if (!(hdr->ma_flags & SC3_MA_FLAG_CHAIN)) rsp->status = SC3_ST_BAD_OP;
     else if (cap > SC3_PP_MAX_M || M < 2u || M > cap || 
 #ifdef SC3_PP_SMALL
 #ifdef SC3_PP_SMALL_SWITCH
-             req->mode >> 26 || (req->K & ~(SC3_PP_K_FEW | 0xFFFFu)) ||
+             (req->mode >> 26 << 24 & ~SC3_FEW_ASKS) || (req->K & ~(SC3_PP_K_FEW | 0xFFFFu | (draft ? SC3_EARLY_WAITS | SC3_EARLY_PASS | SC3_EARLY_SMALL : 0u))) ||
 #else
              req->mode >> 18 ||
 #endif
@@ -197,12 +197,15 @@ static void sc3_pp_chain_request(struct sc3_ctx *c, const struct sc3_req *req, s
 #else
              req->mode >> 16 ||
 #endif
-             (draft && (M > 8u || sc3_draft_bad(c, req->pos + M))) || ((M & 1u) && !draft && sc3_pp_pairs(c, req->pos + M)) || SC3_PP_RES_OFF(hdr, cap) + SC3_PP_CHAIN_BYTES(cap) > SC3_S_END(c)) rsp->status = SC3_ST_BAD_ARG;
+             (draft && (M > 8u || sc3_draft_bad(c, req->pos + M))) || ((M & 1u) && !draft && sc3_pp_pairs(c, req->pos + M)) || SC3_PP_RES_OFF(hdr, cap) + SC3_PP_CHAIN_BYTES(cap, hdr->ma_flags) > SC3_S_END(c)) rsp->status = SC3_ST_BAD_ARG;
     else { rsp->status = sc3_chain_check(c, req->token, req->flags, req->pos); two.pos = req->pos + M - 2u; /* the last two */ if (rsp->status == SC3_ST_OK) rsp->status = sc3_chain_check_pair(c, &two, req->flags, 0u); }
     if (rsp->status != SC3_ST_OK) { atomic_fetch_add(&c->guard_refusals, 1); atomic_fetch_add(&c->bad_packets, 1); FEW_ASK_END(); return; }
     float *res = (float *)SC3_S_PTR(c, SC3_PP_RES_OFF(hdr, cap));
-    sc3_lean_in(res, (size_t)M * 32768u); sc3_lean_in(SC3_S_PTR(c, SC3_PP_ENG_OFF(hdr, cap)), (size_t)M * 8192u);
+    sc3_lean_in(res, (size_t)M * 32768u); sc3_lean_in(SC3_S_PTR(c, SC3_PP_ENG_OFF(hdr, cap)), (size_t)M * SC3_PP_ENG_B(hdr->ma_flags));
     memset(c->pp_use, 0, sizeof c->pp_use);
+#ifdef SC3_TWO_STAGE
+    c->ts_rows = 0u;
+#endif
 #if defined SC3_PP_SMALL && defined SC3_PP_INT
     memset(c->few_users, 0, sizeof c->few_users);
 #endif
@@ -212,7 +215,7 @@ static void sc3_pp_chain_request(struct sc3_ctx *c, const struct sc3_req *req, s
 #endif
     sc3_moe_pool_wake(c); c->pp_awake = 1u;
 #ifdef SC3_PP_SMALL
-    c->draft_on = draft; c->carry_have = c->ahead_have = NULL; c->ahead_due = c->ahead_steps = c->code_steps = 0u; c->unit_takes = c->quick_steps = 0u; c->unit_held = 0u; c->unit_keep = FEW_ASKED(SC3_FEW_UNIT_ONCE) != 0u;
+    c->draft_on = draft; c->carry_have = c->ahead_have = NULL; c->ahead_due = c->ahead_steps = c->code_steps = c->tops_used = c->tight_steps = 0u; c->unit_takes = c->quick_steps = 0u; c->unit_held = 0u; c->unit_keep = FEW_ASKED(SC3_FEW_UNIT_ONCE) != 0u;
 #endif
     int rc = sc3_pp_chain_run(c, req->token, req->flags, req->pos, M, cap, &at);
 #ifdef SC3_PP_SMALL
@@ -229,7 +232,7 @@ static void sc3_pp_chain_request(struct sc3_ctx *c, const struct sc3_req *req, s
 #endif
     memcpy(SC3_S_PTR(c, SC3_PP_USE_OFF(hdr, cap)), c->pp_use, sizeof c->pp_use);
 #ifdef SC3_PP_SMALL
-    { uint32_t *did = (uint32_t *)SC3_S_PTR(c, SC3_PP_DID_OFF(hdr, cap)); did[0] = FEW_ASKED(SC3_PP_K_FEW); did[1] = c->unit_takes; did[2] = c->quick_steps | c->ahead_steps << 16 | c->code_steps << 24; did[3] = SC3_PP_DID; }
+    { uint32_t *did = (uint32_t *)SC3_S_PTR(c, SC3_PP_DID_OFF(hdr, cap)); did[0] = FEW_ASKED(SC3_PP_K_FEW) | SC3_FEW_ASKS; did[1] = c->unit_takes | c->tight_steps << 16; did[2] = c->quick_steps | c->tops_used << 8 | c->ahead_steps << 16 | c->code_steps << 24; did[3] = SC3_PP_DID; }
 #endif
 #if defined SC3_PP_SMALL && defined SC3_PP_INT
     memcpy(SC3_S_PTR(c, SC3_PP_USE_OFF(hdr, cap) + 1024u), c->few_users, sizeof c->few_users);
@@ -249,7 +252,11 @@ static void sc3_pp_chain_request(struct sc3_ctx *c, const struct sc3_req *req, s
     sc3_lean_out(res, (size_t)M * 32768u);
     if (rc == 0) { atomic_fetch_add(&c->gemv_calls, 1); rsp->aux = 0; rsp->argmax = 0xFFFFFFFFu; rsp->logits_off = 0;
 #ifdef SC3_PP_SMALL
-        if (scores) { rsp->logits_off = (uint32_t)sc3_pp_head_off(hdr, cap); rsp->aux = (uint32_t)c->pp_use[1][3]; sc3_lean_out(SC3_S_PTR(c, sc3_pp_head_off(hdr, cap)), (size_t)M * hdr->vocab * 2u); }
+        if (scores) { rsp->logits_off = (uint32_t)sc3_pp_head_off(hdr, cap); rsp->aux = (uint32_t)c->pp_use[1][3]; 
+#ifdef SC3_TWO_STAGE
+            if (c->ts_rows) { rsp->reserved0 = c->ts_rows; sc3_lean_out(SC3_S_PTR(c, sc3_pp_head_off(hdr, cap)), c->ts_rows * sizeof(struct sc3_ts_out)); } else
+#endif
+            sc3_lean_out(SC3_S_PTR(c, sc3_pp_head_off(hdr, cap)), (size_t)M * hdr->vocab * 2u); }
 #endif
     }
     else { atomic_fetch_add(&c->gemv_bad, 1); atomic_fetch_add(&c->bad_packets, 1); rsp->status = SC3_ST_GEMV_BAD; rsp->aux = (uint32_t)(-rc); rsp->argmax = at; }

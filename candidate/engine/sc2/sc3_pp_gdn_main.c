@@ -35,7 +35,7 @@ int main(int argc, char **argv) {
     int f = open(argv[5], O_RDONLY); uint32_t h[4]; if (f < 0) return 2; rd(f, h, 16, 0); M = h[2]; const uint32_t N1 = h[3]; if (M < 128 || M > 2048 || N1 != 128) return 2;
     pp_cap = M; rpcmem_init(); if (qsetup(argv[1], argv[2], 0)) { printf("PPGDN_OVERALL=FAIL setup\n"); return 1; }
     if (h[0] != (uint32_t)first_blk || h[1] != (uint32_t)NL) { printf("PPGDN_OVERALL=FAIL the reference is for other layers\n"); return 1; }
-    const size_t SB = 98304u + 2097152u, each = (size_t)M * 12288u + 2u * SB; uint8_t *ref_ = malloc(each); er = malloc(M * 8u); x = (__fp16 *)(S.b[3] + SC3_PP_X_OFF(H)); y = (__fp16 *)(S.b[3] + SC3_PP_Y_OFF(H, M)); const uint64_t *tk = (const uint64_t *)(S.b[3] + SC3_PP_TICKS_OFF(H, M));
+    const size_t SB = 98304u + 2097152u, each = (size_t)M * 12288u + 2u * SB; uint8_t *ref_ = malloc(each); er = malloc(M * 8u); x = (__fp16 *)(S.b[3] + SC3_PP_X_OFF(H)); y = (__fp16 *)(S.b[3] + SC3_PP_Y_OFF(H, M, M)); const uint64_t *tk = (const uint64_t *)(S.b[3] + SC3_PP_TICKS_OFF(H, M));
     uint32_t sizes[7] = { 1, 33, 128, 256, 511, 1024, 2048 }; int NS = 0; while (NS < 7 && sizes[NS] < M) NS++; sizes[NS++] = M;
     __fp16 *keep = malloc((size_t)M * 4096u); uint8_t *s0 = malloc(SB), *s1 = malloc(SB); struct sc3_rsp r; const struct sc3_gdn_layer *gt = (const struct sc3_gdn_layer *)(S.b[0] + H->gdn_tab_off); int gi = -1;
     for (int l = 0; l < NL; l++) if (!is_fa(l)) {

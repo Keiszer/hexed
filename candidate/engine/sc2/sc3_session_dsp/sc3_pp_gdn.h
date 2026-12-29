@@ -17,7 +17,8 @@
 #ifndef SC3_PPG_CTL
 #include "sc3_quasar_kern.h" /* dma_ring */
 #endif
-#define SC3_PPG_HVX  7u
+#include "sc3_pp_vec.h"
+#define SC3_PPG_HVX  SC3_PP_VEC
 #define SC3_PPG_HEAD 260096u /* VTCM per head: the state twice, its chunk's work, and five buffers of 32 rows */
 #define SC3_PPG_SCL  (32u * SC3_PPG_HEAD)
 #define SC3_PPG_VTCM (SC3_PPG_SCL + 256u + 384u) /* the scale and the gate's table (sc3_pp_gate.h) */

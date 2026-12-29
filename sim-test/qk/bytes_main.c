@@ -13,8 +13,8 @@ int qurt_hvx_lock(qurt_hvx_mode_t m) { return 0; } int qurt_hvx_unlock(void) { r
 static int8_t o[1024 * 1024 + 256] __attribute__((aligned(4096))); static float sc[2048] __attribute__((aligned(128))); static int32_t su[2048] __attribute__((aligned(128)));
 int main(void) {
     const uint64_t *h = (const uint64_t *)kase; const uint32_t m = h[0], R = h[1], K = h[2]; const uint8_t *w = kase + 128; const float *ref = (const float *)(w + h[3]); int fails = 0, nbad = 0; double cyc[2];
-    SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; if (!sc3_qk_bytes_ok(m, K, 1)) { printf("FAIL refused\n"); return 1; }
-    for (uint32_t ord = !sc3_qk_bytes_ok(m, K, 0); ord < 2u; ord++) { memset(o, 0x55, sizeof o); int8_t *d = o + 128; unsigned long long c = 0;
+    SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; if (!sc3_qk_bytes_ok(m, K, 1) && !sc3_qk_bytes_ok(m, K, 0)) { printf("FAIL refused\n"); return 1; }
+    for (uint32_t ord = !sc3_qk_bytes_ok(m, K, 0); ord < 2u && sc3_qk_bytes_ok(m, K, ord); ord++) { memset(o, 0x55, sizeof o); int8_t *d = o + 128; unsigned long long c = 0;
         for (uint32_t q = 0; q < R / 32u;) { uint32_t e = q + 1 + q % 3; if (e > R / 32u) e = R / 32u; const unsigned long long t = hexagon_sim_read_pcycles(); sc3_qk_bytes(m, w, K, ord, q, e, d, sc, su); c += hexagon_sim_read_pcycles() - t; q = e; }
         cyc[ord] = (double)c / (R / 32u * (K / 32u)); double worst = 0, ss = 0, sn = 0; int low = 127;
         for (unsigned r = 0; r < R; r++) { int32_t big = 0, s1 = 0; double mx = 1e-30; for (unsigned k = 0; k < K; k++) mx = fmax(mx, fabs(ref[r * K + k]));

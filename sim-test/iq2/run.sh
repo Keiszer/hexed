@@ -14,6 +14,6 @@ two() { # NEW R K SEED [BUG]
   ! new $1-$2-$3-$4.bin ref || ./ref $1-$2-$3-$4.bin $1 $2 $3 $4 > /dev/null; $X86 $B/hexagon-clang $(chip_flags $V) -G0 -O2 -w -DSC3_ALL_FORMATS=1 $I -DNEW=$1 "-DBN=\"$1-$2-$3-$4.bin\"" ${5:+-DBUG=1} $H/two_main.c qk-$V.o gk-$V.o el-$V.o -lhexagon -lm -Wl,--no-threads -o eq.elf 2>&1 < /dev/null | grep -E 'error|undefined'
   timeout 280 $X86 $B/hexagon-sim --m$V --simulated_returnval ${TIMING:+--timing} eq.elf > eq.log 2>&1 < /dev/null; echo "$V two inputs $1-$2-$3-$4${5:+ bug}: $(grep -E '^(PASS|FAIL|CYCLES|[0-9]+ of)' eq.log | tr '\n' ' ')"; }
 for p in ${PAIRS:-747:765}; do o=${p%:*}; w=${p#*:}
-  if [ -n "$FAULTS" ]; then case $w in 765) f="0:0 131:7 300:3 4099:5 4353:1";; 766) f="0:0 131:7 300:3 4099:5 4227:1 4609:2";; 767) f="0:0 131:1 260:3 4611:5 4739:1 5121:2";; 768) f="0:0 131:7 300:3 4097:1";; esac # strips of 512 columns, 2 blocks: label, sign, scale, d
+  if [ -n "$FAULTS" ]; then case $w in 765) f="0:0 131:7 300:3 4099:5 4353:1";; 766) f="0:0 131:7 300:3 4099:5 4227:1 4609:2";; 767) f="0:0 131:1 260:3 4611:5 4739:1 5121:2";; 769) f="0:1 131:1 260:3 5123:5 5251:1 5633:2";; 768) f="0:0 131:7 300:3 4097:1";; esac # strips of 512 columns, 2 blocks: label, sign, scale, d
     for x in $f; do one $o $w 64 512 7 ${x%:*} ${x#*:}; done
   else for c in ${CASES:-256:2048:7 32:256:3 128:512:5 32:8192:11}; do IFS=: read -r r k s <<< "$c"; one $o $w $r $k $s; [ -z "$TWO" ] || two $w $r $k $s; done; [ -z "$TWO" ] || two $w 64 512 5 bug; fi; done

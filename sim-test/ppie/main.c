@@ -25,7 +25,7 @@ int qurt_mem_cache_clean(qurt_addr_t a, qurt_size_t b, qurt_mem_cache_op_t op, q
 #define SC3_P3_NWORKERS 7u
 #define SC3_PP_STALL 1ull
 #define SC3_QSA_ATTN_LAYERS 4u
-struct sc3_ctx { struct sc3_header *hdr; uint8_t *s_base, *w_base, *arena_base[4], *vtcm_base; uint32_t vtcm_size, vtcm_rctx, last_act_mode, pool_created, nth, qsa_sel_at[4]; struct sc3_ppx ppx; struct sc3_ppe ppe; uint64_t pp_ticks[8][12]; };
+struct sc3_ctx { struct sc3_header *hdr; uint8_t *s_base, *w_base, *arena_base[4], *vtcm_base; uint32_t vtcm_size, vtcm_rctx, last_act_mode, pool_created, nth, qsa_sel_at[4], pp_opt; struct sc3_ppx ppx; struct sc3_ppe ppe; uint64_t pp_ticks[8][12]; };
 unsigned long long qurt_timer_timetick_to_us(unsigned long long t) { return 0; } unsigned long long qurt_timer_get_ticks(void) { return 0; }
 static unsigned long long HAP_perf_get_qtimer_count(void) { return hexagon_sim_read_pcycles(); } static int HAP_compute_res_hmx_lock(unsigned r) { return 0; } static void HAP_compute_res_hmx_unlock(unsigned r) {}
 static int sc3_moeo_drain(dma_ring *r) { return 0; } static int sc3_moe_slice_va(struct sc3_ctx *c, const struct sc3_desc *d, uint64_t o, uint64_t *va) { *va = (uint64_t)(d - c->hdr->desc) + 1; return 0; }
@@ -93,11 +93,15 @@ static int same(const struct side *a, const struct side *b) { const uint32_t v =
 int main(void) { SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; struct sc3_ctx *c = &ctx; int rc; R = (dma_ring *)rm; const float eps = 1e-6f;
   memset(vt, JUNK, sizeof vt); memset(sb, JUNK, sizeof sb); /* what an earlier step or another program left */
   c->hdr = &hd; c->nth = 8; c->pool_created = 7; c->s_base = sb; c->w_base = w0; c->vtcm_base = vt; c->vtcm_size = sizeof vt; c->arena_base[0] = w0; c->arena_base[1] = wt; c->arena_base[2] = st; c->arena_base[3] = (uint8_t *)&n1;
-  hd.raw_resid_off = 0; if (SC3_PP_X_OFF(&hd) + SC3_PP_BYTES(CAP) > sizeof sb) return 9;
+  hd.raw_resid_off = 0; if (SC3_PP_X_OFF(&hd) + SC3_PP_BYTES(CAP, hd.ma_flags) > sizeof sb) return 9;
   hd.desc[0] = (struct sc3_desc){ .R = 8192, .K = 2048, .mode = 701 }; hd.desc[1] = (struct sc3_desc){ .R = 2048, .K = 2048, .mode = 701 }; hd.desc[2] = (struct sc3_desc){ .R = 128, .K = 2048, .mode = 703, .arena_id = 0, .blob_off = 65536 };
 unsigned long long cy = 0;
 #if PART == 0 /* engram step */
-  hd.ple_off = 1024; struct sc3_ple *p = (struct sc3_ple *)(w0 + 1024); *p = (struct sc3_ple){ .key_desc = 0, .value_desc = 1, .arena = 1, .norm_key_off = 0, .norm_query_off = 32768, .norm_conv_off = 65536, .conv_off = 98304, .state_arena = 2, .state_off = 128 }; memcpy(&p->eps_bits, &eps, 4);
+  hd.ple_off = 1024;
+#ifdef FAST
+  c->pp_opt = SC3_PP_ENG_FAST;
+#endif
+  struct sc3_ple *p = (struct sc3_ple *)(w0 + 1024); *p = (struct sc3_ple){ .key_desc = 0, .value_desc = 1, .arena = 1, .norm_key_off = 0, .norm_query_off = 32768, .norm_conv_off = 65536, .conv_off = 98304, .state_arena = 2, .state_off = 128 }; memcpy(&p->eps_bits, &eps, 4);
   for (int i = 0; i < 24576; i++) ((float *)wt)[i] = 1 + .3f * rf(); for (int i = 0; i < 32768; i++) ((float *)(wt + 98304))[i] = .5f * rf();
   for (int t = 0; t < N; t++) { for (int i = 0; i < 2048; i++) emb[t][i] = .4f * rf(); for (int i = 0; i < 8192; i++) in[t][i] = 3 * rf(); }
   uint32_t *seen = (uint32_t *)(st + 128); float *hist = (float *)(st + 256); static __fp16 row[2048] A, kh[8192] A, vh[2048] A; for (int i = 0; i < 8192; i++) pat[0][i] = 2 * rf(), pat[1][i] = 2 * rf();
@@ -118,7 +122,7 @@ unsigned long long cy = 0;
   __fp16 *X = (__fp16 *)(sb + SC3_PP_X_OFF(&hd)); for (int t = 0; t < N; t++) { for (int i = 0; i < 64; i++) xh[t][i] = 2 * rf(); for (int i = 64; i < 2048; i++) xh[t][i] = xh[t][(i * 7 + t) % 64]; }
   o1.st = (struct sc3_qsa_state){ .magic = SC3_QSA_STATE_MAGIC, .version = 1, .valid = FROM, .pools = FROM / 4, .sel_count = FROM <= 2051 ? FROM : 0 }; static float f[128] A; static uint16_t h[128] A;
   for (uint32_t i = 0; i < FROM; i++) { o1.meta[2 * i] = o1.meta[2 * i + 1] = i; if (i < 2051) o1.sel[i] = i; if (i % 4 == 0) { for (int k = 0; k < 128; k++) f[k] = 1.7f * rf(); sc3_qsa_opt_f32_to_f16(f, h); if (i / 4 < FROM / 4) PUT(o1.pools, i / 4, h); } memcpy(o1.raw + i * 128, h, 256); }
-  memcpy(&n1, &o1, sizeof n1); /* few steps a run: the one-token steps are slow here */ const int cut2[2] = { FROM == 2048 ? 5 : 3, FROM == 2048 ? 1 : 0 }; uint32_t pos = FROM; const uint32_t *list = (const uint32_t *)(sb + SC3_PP_WORK_OFF(&hd, CAP) + SC3_PPE_LIST_AT(CAP)); int lists = 0;
+  memcpy(&n1, &o1, sizeof n1); /* few steps a run: the one-token steps are slow here */ const int cut2[2] = { FROM == 2048 ? 5 : 3, FROM == 2048 ? 1 : 0 }; uint32_t pos = FROM; const uint32_t *list = (const uint32_t *)(sb + SC3_PP_WORK_OFF(&hd, CAP) + SC3_PPE_LIST_AT(CAP, 0)); int lists = 0;
   for (int k = 0; k < 2 && cut2[k]; k++) { back = k & 1; worst = 0; memcpy(X, xh[pos - FROM], cut2[k] * 4096); rc = sc3_pp_idx_run(c, 1, pos, cut2[k], CAP, 0); CK(!rc, "indexer rc %d", rc); if (rc) break; cy = worst / cut2[k];
     for (int t = 0; t < cut2[k]; t++) { CK(!(rc = one_key(&o1, pos + t, xh[pos - FROM + t], wk, kn, rope)), "one-token indexer rc %d", rc); if (o1.st.pools > 512) { lists++; int d = 0; for (int i = 0; i < 512; i++) d += list[t * 512 + i] * 4 != o1.sel[4 * i]; CK(!d, "list of token %u: %d pools differ", pos + t, d); } }
     pos += cut2[k]; CK(same(&o1, &n1), "indexer state differs after %u tokens", pos); CK(c->qsa_sel_at[1] == pos, "choice not marked"); }

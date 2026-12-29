@@ -70,7 +70,7 @@ INL uint32_t av_of(uint32_t m) { return AV_740(m) 64u + xv_of(m) + (act_s32(m) ?
 
 #ifdef SC3_ALL_FORMATS
 /* IQ2_XS is stored exactly like IQ2_S; input order and sums each format expects */
-INL uint32_t canon(uint32_t m) { return m == 744u ? 745u : (m == 758u || DENSE(m) || m == 766u || m == 767u) ? 757u : m == 761u ? 750u : m == 762u ? 751u : m == 768u ? 765u : m; } /* 761, 762, 768: only the input is shared; strips and tiles look at the mode first */
+INL uint32_t canon(uint32_t m) { return m == 744u ? 745u : (m == 758u || DENSE(m) || m == 766u || m == 767u || m == 769u) ? 757u : m == 761u ? 750u : m == 762u ? 751u : m == 768u ? 765u : m; } /* 761, 762, 768: only the input is shared; strips and tiles look at the mode first */
 INL int act_fp16(uint32_t m) { return m == 700u || m == 719u; }
 INL int act_ord740(uint32_t m) { return m == 740u || m == 745u || m == 752u || m == 753u || (m >= 741u && m <= 743u) || m == 746u; }
 INL int act_plain_sums(uint32_t m) { return m == 733u || m == 707u || m == 754u || m == 755u; }
@@ -94,6 +94,7 @@ uint32_t sc3_qk_tile_bytes(uint32_t mode) {
 #if __HVX_ARCH__ >= 79 /* their loops are scheduled by hand for two shifts a packet; before, the host takes 750 and 751 (sc3_fmt_pack.h) and these are refused */
     case 761u: return 408u;  case 762u: return 472u;  case 765u: return 280u;
     case 766u: return 296u;  case 767u: return 328u;  case 768u: return 264u;
+    case 769u: return 360u;
 #endif
 #endif
     case 646u: return 552u;  case 649u: return 536u;  case 740u: return 456u;
@@ -166,6 +167,9 @@ static int sca_act(const float *x, uint8_t *act, uint32_t b0, uint32_t b1);
 #include "sc3_qk_act_fast.inc"
 #endif
 int sc3_qk_act(uint32_t mode, const float *x, uint8_t *act, uint32_t b0, uint32_t b1) {
+#if defined SC3_ALIGN128 && __HEXAGON_ARCH__ >= 81
+    __asm__ __volatile__(".rept 16\n{ nop }\n.endr"); /* 64 bytes: since canon() knows 769 a long loop ends on a line without them, with 32 another one (sim-test/loop-starts.py, 2026-12-28) */
+#endif
     mode = canon(mode);
 #ifdef SC3_ALL_FORMATS
     if (act_fp16(mode)) return fk_act_float(x, act, b0, b1);
@@ -713,6 +717,7 @@ void sc3_qk_strips(uint32_t mode, const uint8_t *s, const uint8_t *act, uint32_t
     if (mode == 766u) { strips_766(s, act, nb, n, out); return; }
     if (mode == 767u) { strips_767(s, act, nb, n, out); return; }
     if (mode == 768u) { strips_768(s, act, nb, n, out); return; }
+    if (mode == 769u) { strips_769(s, act, nb, n, out); return; }
 #endif
 #endif
     switch (canon(mode)) {
@@ -890,15 +895,14 @@ asm(".globl sc3_ib_752\n.hidden sc3_ib_752\n"); /* for sc3_pp_code.inc, which as
 #ifdef SC3_TWO_TOK
 #include "sc3_two_tok.inc"
 #endif
-#ifdef SC3_QK_SWITCH /* last in the file: the two names mean the old kernels again. what 3, 4: as 1, 2 for sc3_qk_strips_near */
+#ifdef SC3_QK_SWITCH /* last in the file: the two names mean the old kernels again */
 #undef strips_740
 #undef strips2_740
 uint32_t sc3_qk_code(uint32_t mode, uint32_t what, const void **at) {
 #define CODE(f, lines) do { *at = (const void *)(uintptr_t)(f); return lines; } while (0)
 #if defined SC3_ALL_FORMATS && defined SC3_TWO_TOK && defined SC3_QK_SCALAR && defined SC3_QK_ACT_FAST && __HVX_ARCH__ >= 79
     const int sca = mode == 740u && SC3_QK_ON(SC3_QK_P_SCALAR);
-    if (what == 0u) { if (sca) CODE(sca_act, 23u); if (act_fast_ok(mode) && SC3_QK_ON(SC3_QK_P_ACT)) CODE(act_fast, 47u); return 0u; }
-    if (what > 2u) { if (!sca) return 0u; if (what == 3u) CODE(scn_1, 17u); CODE(scn_2, 24u); }
+    if (what == 0u) { if (sca) CODE(sca_act, 23u); if (act_fast_ok(mode) && SC3_QK_ON(SC3_QK_P_ACT)) CODE(act_fast, 48u); return 0u; }
     if (what == 2u && !sc3_qk_two_ok(mode)) return 0u;
     switch (mode) {
     case 740u: if (sca) { if (what == 1u) CODE(sca_1, 17u); CODE(sca_2, 24u); } if (what == 1u) CODE(strips_740, 17u); CODE(strips2_740, 27u);

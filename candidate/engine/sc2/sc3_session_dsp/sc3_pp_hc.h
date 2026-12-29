@@ -6,7 +6,7 @@
  * In rounds of up to 2,048 tokens, each matrix stays unpacked in VTCM for a whole round. Phases, each finished by all threads before the next:
  *   DOWN_W  the 8192 x 260 matrix as fp16 weight tiles    DOWN  add y, normalize; times that matrix on HMX, 32 tokens a pass
  *   MID     SiLU of the 256 values, inj; the 256 x 8192 matrix as tiles   UP  gates on HMX, 32 tokens a pass; the gated sum of the streams
- * Without x there is only ADD, the first half of DOWN. Threads 0 to 6 take two tokens at a time from one counter, thread 7 drives HMX.
+ * Without x there is only ADD, the first half of DOWN; with far the residuals and y come and go by DMA there, too. Threads 0 to 6 take two tokens at a time from one counter, thread 7 drives HMX.
  * With x the residuals come and go by DMA, past the cache: every thread has three buffers of two tokens, one in work, one loading, one being
  * stored. y comes by DMA too, to where the last stream of the same two tokens will be written as activations, unless the matrix unit still
  * reads that buffer when the pair is queued: then through the cache. The caller must have written back and dropped all cached residuals and y
@@ -17,7 +17,8 @@
 #ifndef SC3_PPH_CTL
 #include "sc3_quasar_kern.h"
 #endif
-#define SC3_PPH_HVX   7u
+#include "sc3_pp_vec.h"
+#define SC3_PPH_HVX   SC3_PP_VEC
 #define SC3_PPH_ROUND 2048u
 #define SC3_PPH_ACT   0x480000u  /* two buffers of 32 tokens */
 #define SC3_PPH_ACT_B 0x80000u
@@ -31,6 +32,7 @@
 #define SC3_PPH_VTCM  0x800000u
 #define SC3_PPH_GATE  0x400000u  /* 3 buffers of 256 tiles, below the slots */
 #define SC3_PPH_NG    3u
+#define SC3_PPH_ADD_Y(i) ((i) * 0x2000u) /* 21 of 8 KB: y of two tokens in ADD, which has no weights */
 enum { SC3_PPH_DOWN_W, SC3_PPH_DOWN, SC3_PPH_MID, SC3_PPH_UP, SC3_PPH_ADD, SC3_PPH_N };
 struct sc3_pph {
     /* set by the caller; pointers 128-aligned */
@@ -40,6 +42,7 @@ struct sc3_pph {
     float *inj;             /* [M][32]: 0 to 3 read with y, then written; 4 to 7 factors of the normalization, from DOWN to UP */
     const __fp16 *y;        /* [M][2048] or NULL */
     __fp16 *x;              /* [M][2048], or NULL: only add y */
+    uint32_t far;           /* without x: 1: by DMA, the same bytes; needs the VTCM and what is said above about the cache. The reset clears it where it does not apply */
 #ifdef SC3_PP_PROF
     uint64_t (*pf)[48];     /* times by thread, SC3_PPH_D_LOAD and the next; or NULL */
 #endif

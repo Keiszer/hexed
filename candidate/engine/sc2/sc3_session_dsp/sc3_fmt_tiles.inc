@@ -89,8 +89,8 @@ INL void ft_tile(const uint32_t m, const uint8_t *s, uint32_t nb, uint32_t b, co
     }
 #endif
 #if __HVX_ARCH__ >= 79
-    else if (m == 766u || m == 767u) {
-        const uint32_t bv = m == 766u ? 16u : 18u; const HVX_Vector *Bk = (const HVX_Vector *)s + b * bv, *S = (const HVX_Vector *)s + nb * bv + 2u * b; HVX_Vector P[8], h[4]; iq2_tile(m, Bk, t, P);
+    else if (m == 766u || m == 767u || m == 769u) {
+        const uint32_t bv = m == 766u ? 16u : m == 769u ? 20u : 18u; const HVX_Vector *Bk = (const HVX_Vector *)s + b * bv, *S = (const HVX_Vector *)s + nb * bv + 2u * b; HVX_Vector P[8], h[4]; iq2_tile(m, Bk, t, P);
         for (int j = 0; j < 2; j++) { ft_t4(P + 4 * j, h); g[j] = h[0]; g[4 + j] = h[1]; g[2 + j] = h[2]; g[6 + j] = h[3]; }
         const HVX_Vector d = FMUL(fp16_sf(ft_uv(s + nb * (bv + 2u) * 128u + b * 64u), lo16), vsf(0.125f)), m15 = Q6_V_vsplat_R(15);
         for (int c = 0; c < 2; c++) sc[c] = FMUL(d, ft_odd(AND(Q6_Vuw_vlsr_VuwR(S[c], 4 * t), m15))); two = 1;
@@ -188,7 +188,7 @@ INL void ft_tile(const uint32_t m, const uint8_t *s, uint32_t nb, uint32_t b, co
 static __attribute__((noinline, aligned(4096))) void tiles_f16_iq2(uint32_t mode, const uint8_t *strips, uint32_t nb, uint32_t sb, const float *mul, uint32_t q0, uint32_t q1, void *dst) {
     #define FT(m) case m: for (uint32_t q = q0; q < q1; q++) { const uint32_t st = q / nb, b = q % nb; const HVX_Vector f = mul ? ft_uv((const uint8_t *)(mul + 32u * st)) : Q6_V_vzero(); HVX_Vector *o = (HVX_Vector *)dst + (uint64_t)q * 128u; \
         for (int t = 0; t < 8; t++) ft_tile(m, strips + (uint64_t)st * sb, nb, b, t, o + 16 * t, f); } break;
-    switch (mode) { FT(765u) FT(766u) FT(767u) FT(768u) default: break; }
+    switch (mode) { FT(765u) FT(766u) FT(767u) FT(768u) FT(769u) default: break; }
     #undef FT
 }
 #endif
@@ -209,7 +209,7 @@ void sc3_qk_tiles_f16(uint32_t mode, const uint8_t *strips, uint32_t K, const fl
         FT(763u) FT(764u)
 #if __HVX_ARCH__ >= 79
         FT(761u) FT(762u)
-        case 765u: case 766u: case 767u: case 768u: tiles_f16_iq2(mode, strips, nb, sb, mul, q0, q1, dst); break;
+        case 765u: case 766u: case 767u: case 768u: case 769u: tiles_f16_iq2(mode, strips, nb, sb, mul, q0, q1, dst); break;
 #endif
         default: break; }
     #undef FT

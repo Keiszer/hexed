@@ -15,11 +15,13 @@
 #include "sc3_pp_mat.h"
 #include "sc3_pp_gdn.h"
 #endif
-#define SC3_PPL_HVX 7u
+#include "sc3_pp_vec.h"
+#define SC3_PPL_HVX SC3_PP_VEC
 #define SC3_PPL_NEXT_AT 0x280000u /* as SC3_PPH_CARRY_AT; a unit as there (sc3_pp_session.inc compares them) */
 #define SC3_PPL_NEXT_U  42u
 #define SC3_PPL_NEXT_B  41472u
-#define SC3_PPL_CONV_B 25472u /* bytes of VTCM a thread in CONV: 7 rows of 20 vectors, the gate's table, 40 vectors of results and 16 of squares */
+#define SC3_PPL_CONV_N (2u * ((64u + SC3_PPL_HVX - 1u) / SC3_PPL_HVX)) /* vectors of a thread's heads in CONV, at most */
+#define SC3_PPL_CONV_B ((7u * SC3_PPL_CONV_N + 59u) * 128u) /* bytes of VTCM a thread in CONV: 7 rows of them, the gate's table, 40 vectors of results and 16 of squares */
 /* the convolution in IN, behind the matrix's VTCM: history [2][3][8192] halves, of even and of odd passes; the gate's table; 32 tokens of results and squares a thread */
 #define SC3_PPL_CV ((SC3_PPX_VTCM + 2047u) & ~2047u)
 #define SC3_PPL_CV_GATE (SC3_PPL_CV + 98304u)
@@ -29,6 +31,7 @@
 #define SC3_PPL_BB (SC3_PPL_BW + 131072u) /* with integers: behind the bytes, two bias banks and scales */
 #define SC3_PPL_BO (SC3_PPL_BW + 262144u)
 #define SC3_PPL_END (SC3_PPL_BO + 131072u)
+/* o->lean: the state step's outputs replace the gates in qkvz, which it has read by then: 8,192 bytes a token less. Not for few tokens, whose rows stay in the cache */
 #define SC3_PPL_WORK(cap) ((uint64_t)(cap) * (24576ull + 128ull + 8192ull) + (((uint64_t)(cap) + 31ull) & ~31ull) * 256ull + 7ull * SC3_PPG_NEAR_B) /* bytes of scratch for cap tokens */
 enum { SC3_PPL_TILES, SC3_PPL_IN, SC3_PPL_CONV, SC3_PPL_STATE, SC3_PPL_OUT, SC3_PPL_N };
 /* Times of a layer with SC3_PP_PROF, ticks of 19.2 MHz: 0 the whole layer. The seven vector threads summed: work 1 TILES, 2 to 4 IN (activations,
@@ -52,10 +55,12 @@ struct sc3_ppl {
     uint64_t (*pf)[48];                     /* times by thread, SC3_PPL_D_*; or NULL */
 #endif
     uint64_t carry;                         /* a draft: address of the next mix's first matrix, or 0: bit SC3_FEW_AHEAD */
+    uint8_t *in_top; uint32_t in_top_have;  /* or NULL: the input matrix's largest weights, sc3_pxf.top: bit SC3_FEW_TOPS. They were used or written if few_in is set at the end and nothing failed */
     /* state */
     uint32_t carry_on;                      /* by the reset: SC3_PPL_NEXT_U units of it load when the last strips of the output matrix are on their way, unit k by thread k % 7, and lie at SC3_PPL_NEXT_AT. They are still in the
                                              * rings when this layer is done, in front of whatever comes next: that mix waits for them (sc3_pph.late), or the caller empties the rings */
     __fp16 *qkvz, *bav, *gated; float *beta, *d; uint8_t *near; /* see sc3_pp_gdn.h */ uint32_t inl, last, dry; /* dry: the state step is only checked, in sc3_ppl_reset; inl: the convolution is done in IN; last: its history of the end, 0 or 1 */
+    uint32_t lean, gs;                    /* lean: set by the caller; gs: from one token of gated to the next */
     atomic_int err; _Alignas(128) atomic_uint phase; _Alignas(128) atomic_uint here;
     struct { _Alignas(128) uint32_t phase, there; } th[SC3_PPL_HVX + 1u];
     union { struct sc3_ppx mat; struct sc3_ppg st; } u;
@@ -89,6 +94,7 @@ void sc3_ppl_ba_side(const struct sc3_pxf *f, uint32_t k, uint32_t tid);  /* par
 void sc3_ppl_flush(void); /* writes the whole data cache back and empties it */
 /* 2,048 numbers, half <-> single precision */
 void sc3_pp_to_hf(__fp16 *y, const float *x);
+void sc3_pp_to_hf_pair(__fp16 *y, const float *x); /* 64 values */
 void sc3_pp_to_sf(float *y, const __fp16 *x);
 #endif
 void sc3_ppl_fail(struct sc3_ppl *o, int rc);

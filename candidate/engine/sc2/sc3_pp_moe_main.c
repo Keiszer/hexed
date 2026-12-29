@@ -25,7 +25,7 @@ int main(int argc, char **argv) {
     rpcmem_init(); if (qsetup(argv[1], argv[2], 0)) { printf("PPMOE_OVERALL=FAIL setup\n"); return 1; }
     if (h[0] != (uint32_t)first_blk || h[1] != (uint32_t)NL) { printf("PPMOE_OVERALL=FAIL the reference is for other layers\n"); return 1; }
     const size_t each = (size_t)M * (4096 + 8192 + 32 + 32 + 4); uint8_t *ref_ = malloc(each * (size_t)NL); for (int l = 0; l < NL; l++) rd(f, ref_ + each * (size_t)l, each, (off_t)(16 + each * (size_t)l)); close(f);
-    uint8_t *sb = S.b[3]; __fp16 *x = (__fp16 *)(sb + SC3_PP_X_OFF(H)), *y = (__fp16 *)(sb + SC3_PP_Y_OFF(H, M)); uint32_t *ids = (uint32_t *)(sb + SC3_PP_IDS_OFF(H, M)); float *w = (float *)(sb + SC3_PP_WGT_OFF(H, M)); const uint64_t *tk = (const uint64_t *)(sb + SC3_PP_TICKS_OFF(H, M));
+    uint8_t *sb = S.b[3]; __fp16 *x = (__fp16 *)(sb + SC3_PP_X_OFF(H)), *y = (__fp16 *)(sb + SC3_PP_Y_OFF(H, M, M)); uint32_t *ids = (uint32_t *)(sb + SC3_PP_IDS_OFF(H, M)); float *w = (float *)(sb + SC3_PP_WGT_OFF(H, M)); const uint64_t *tk = (const uint64_t *)(sb + SC3_PP_TICKS_OFF(H, M));
     struct sc3_rsp r; uint32_t sizes[6] = { 1, 33, 256, 511, 1024 }; const int NS = M > 1024 ? 6 : 5; sizes[NS - 1] = M; __fp16 *keep = malloc(M * 4096u); uint32_t *kid = malloc(M * 32u); float *kw = malloc(M * 32u); double *er = malloc(M * 8u);
     for (int l = 0; l < NL; l++) {
         const uint8_t *q = ref_ + each * (size_t)l; const __fp16 *rx = (const void *)q; const float *ry = (const void *)(q + M * 4096u), *rw = (const void *)(q + M * 12320u), *mg = (const void *)(q + M * 12352u); const uint32_t *rid = (const void *)(q + M * 12288u); (void)rw;

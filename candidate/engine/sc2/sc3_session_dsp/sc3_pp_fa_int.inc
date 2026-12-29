@@ -152,9 +152,9 @@ static __attribute__((noinline)) void ai_group( /* its vectors must not add to t
     bk[0] = all.b0; bk[1] = Q6_Vw_vsub_VwVw(all.zero, Q6_Vw_vasl_VwR(all.sum, 7)); ai_keys(o, tile, kc, bk, at);
 }
 static void ai_query(const struct sc3_ppa *o, uint32_t h) {
-    uint8_t *t = AI(o, AI_QT + h * 8u * TILE); const uint32_t n = plan_at(o, o->bt)->n, hh = o->kv * 8u + h; const uint16_t *tok = plan_at(o, o->bt)->tok; const __fp16 *qn = o->qn + hh * 256u; const HVX_Vector f = Q6_Vh_vsplat_R((AI_Q + 15) << 10), da = CV(turn_a[0]), db = CV(turn_b[0]);
-    const uint32_t box = rows_ahead(qn, 4096u, tok, 0u, n, 6u);
-    for (uint32_t r = 0; r < n; r += 2u) { const HVX_Vector *a = (const HVX_Vector *)(qn + (size_t)tok[r] * 4096u), *b = r + 1u < n ? (const HVX_Vector *)(qn + (size_t)tok[r + 1u] * 4096u) : a; if (!box && r + 6u < n) near_rows(qn, 4096u, tok, r + 6u, le(n, r + 8u));
+    uint8_t *t = AI(o, AI_QT + h * 8u * TILE); const uint32_t n = plan_at(o, o->bt)->n, hh = o->kv * 8u + h; const uint16_t *tok = plan_at(o, o->bt)->tok; const __fp16 *qn = o->qn + hh * o->qh; const uint32_t qs = o->qs; const HVX_Vector f = Q6_Vh_vsplat_R((AI_Q + 15) << 10), da = CV(turn_a[0]), db = CV(turn_b[0]);
+    const uint32_t box = rows_ahead(qn, qs, tok, 0u, n, 6u);
+    for (uint32_t r = 0; r < n; r += 2u) { const HVX_Vector *a = (const HVX_Vector *)(qn + (size_t)tok[r] * qs), *b = r + 1u < n ? (const HVX_Vector *)(qn + (size_t)tok[r + 1u] * qs) : a; if (!box && r + 6u < n) near_rows(qn, qs, tok, r + 6u, le(n, r + 8u));
         for (uint32_t j = 0; j < 4u; j++) { HVX_Vector *d = (HVX_Vector *)(t + j * 2u * TILE) + r / 2u; const HVX_VectorPair w = Q6_W_vshuff_VVR(Q6_V_vrdelta_VV(Q6_V_vdelta_VV(to16(b[j], f), da), db), Q6_V_vrdelta_VV(Q6_V_vdelta_VV(to16(a[j], f), da), db), -64); d[0] = Q6_V_lo_W(w); d[16] = Q6_V_hi_W(w); } }
 }
 static const uint16_t ai_bit[64] __attribute__((aligned(128))) = {

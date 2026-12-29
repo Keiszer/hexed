@@ -64,7 +64,7 @@ INL void out_int(const HVX_Vector *restrict s, const uint16_t *hs, const HVX_Vec
     for (uint32_t c = 0; c < 8u; c++) { const HVX_VectorPair w = Q6_W_vdeal_VVR(t[32u * c + 16u], t[32u * c], -2); a[c] = real(Q6_V_lo_W(w), both(s[c], s0)); a[8u + c] = real(Q6_V_hi_W(w), both(s[c], s1)); }
 }
 static void ints_reset(struct sc3_ppm *o) { /* a layer runs with integers if every format allows it */
-#define IQ3(m) ((m) == 761u || (m) == 762u || ((m) >= 765u && (m) <= 768u))
+#define IQ3(m) ((m) == 761u || (m) == 762u || ((m) >= 765u && (m) <= 769u))
     o->ord[0] = IQ3(o->mode[0][0]) || IQ3(o->mode[0][1]); o->ord[1] = IQ3(o->mode[0][2]); /* the inputs' order, by the formats that know only order 1 */
     o->ints = INT_ON(1u); for (int s = 0; s < 2; s++) for (int r = 0; r < 3; r++) if (!sc3_qk_bytes_ok(o->mode[s][r], r == SC3_PPM_DOWN ? 512u : 2048u, o->ord[r == SC3_PPM_DOWN])) o->ints = 0u;
     o->nf = o->ints ? SC3_PPM_NFI : SC3_PPM_NF; o->xs = (uint16_t *)o->probs;

@@ -13,5 +13,5 @@ int main(void) {
     SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; static uint8_t near_[7 * SC3_PPG_NEAR_B] __attribute__((aligned(128))); static int32_t fac_[32 * 1024] __attribute__((aligned(128))); o.near = near_;
     for (int i = 0; i < 1024; i++) { beta[i] = 0.01f; d[i] = 0.9f; } for (int i = 0; i < 128; i++) norm[i] = 1.0f;
     o.M = 32; o.heads = 1; o.state = state; o.q = qkvz[0]; o.k = o.q + 2048; o.v = o.q + 4096; o.z = o.q + 8192; o.qs = QS; o.os = 4096; o.beta = beta; o.d = d; o.norm = norm; o.eps = 1e-6f; o.out = out; o.vtcm = w; gate_table(w + SC3_PPG_SCL + 256u);
-    TIME("prep", prep(&o, w, 0, 0, 32)); TIME("solve", solve(&o, w, 0, 0, 32)); TIME("outputs", outputs(&o, w, 0, 0, 32)); TIME("update", update(&o, w, 0)); TIME("state_in", state_in(state, w)); TIME("state_out", state_out(state, w)); printf("DONE\n"); return 0;
+    TIME("prep", prep(&o, w, 0, 0, 32)); TIME("solve", solve(&o, w, 0, 0, 32)); TIME("outputs", outputs(&o, w, 0, 0, 32, near_)); TIME("update", update(&o, w, 0)); TIME("state_in", state_in(state, w)); TIME("state_out", state_out(state, w)); printf("DONE\n"); return 0;
 }

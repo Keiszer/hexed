@@ -14,6 +14,15 @@
 #define SC3_MOEO_SH_SLOT  0x11000u
 #define SC3_MOEO_VTCM     (SC3_MOEO_SH + 8u * 4u * SC3_MOEO_SH_SLOT)
 enum { SC3_MOEO_STAGE = 0, SC3_MOEO_ROUTER, SC3_MOEO_EXP, SC3_MOEO_GU, SC3_MOEO_SWIGLU, SC3_MOEO_DOWN, SC3_MOEO_NSTEP };
+#if defined SC3_TWINS && defined SC3_QWEN4_AHEAD /* shares by work (sc3_moeo_by_work): only where threads carry two shares. In a library for eight threads it would be code that never runs and moves the rest (v81: sc3_moeo_step 6.6 -> 9.3 KB) */
+#define SC3_MOEO_BY_WORK
+#define SC3_MOEO_ITEMS 56u /* pieces of one share, at most */
+#else
+#define SC3_MOEO_ITEMS (3u * SC3_MOEP_TOPK + 3u)
+#endif
+#ifdef SC3_QWEN4_MOE_STREAM
+extern uint32_t sc3_moeo_even; /* see sc3_qwen4_moe_opt.c */
+#endif
 struct sc3_moeo {
     struct sc3_moep_job *j;
     float *probs;                      /* [256] scratch, 128-aligned */
@@ -35,10 +44,17 @@ struct sc3_moeo {
     int (*first)(void *arg, dma_ring *r, uint32_t tid); /* with then: queues the first pieces of what comes next, behind the shared expert's shares, for the time until the route is known; or NULL. How many, or below 0 */
     int (*more)(void *arg, dma_ring *r, uint32_t tid); /* with then: queues one piece of what comes next, or NULL. 1; 0 when there is none left; below 0 an error. Called behind an own share when the
                                                         * transfers before it had all arrived: the calculation is the slower side then, and memory would stand still */
-    uint8_t extra[SC3_MOEP_NTH][3u * SC3_MOEP_TOPK + 4u]; /* pieces of it that a thread has queued before its share i */
+    uint8_t extra[SC3_MOEP_NTH][SC3_MOEO_ITEMS + 1u]; /* pieces of it that a thread has queued before its share i */
 #endif
 };
 int sc3_moeo_ok(const struct sc3_moep_job *j, uint32_t vtcm_size);
+#if defined(SC3_QWEN4_MOE_STREAM) && defined(SC3_MOEO_BY_WORK)
+/* Eight equal shares on five or six threads (SC3_TWINS): some threads carry two, and all wait for those. Here the pieces are dealt out so that every THREAD has the same work: 64 rows of an expert's gate and up go to
+ * whoever has the least so far, and the rows of down are cut in proportion. Each row is still summed in the same order, so the bits stay. thread: which thread carries each share; NULL: equal shares, as before.
+ * AYN Odin 3 Portal (v79, IQ2_XXS, 2026-12-27), 300 tokens after 9,371, four starts each in turns: 45.2 -> 43.5 ms a token on five threads, 43.9 on six; scores of 40 tokens byte-equal.
+ * Only while nobody works. 0, or -1 if it does not go up (then equal shares) */
+int sc3_moeo_by_work(const uint8_t *thread);
+#endif
 void sc3_moeo_reset(struct sc3_moeo *o); /* before the threads start */
 /* One thread's whole share. Caller holds HVX. 0 or the first error of any thread; the ring is empty afterwards. */
 int sc3_moeo_run(struct sc3_moeo *o, dma_ring *r, uint32_t tid);

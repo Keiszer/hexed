@@ -47,7 +47,7 @@ INL void norm_rope(const __fp16 *x, const float *w, const float *rope, int32_t f
 }
 /* The norms of all 16 queries and 2 keys of a token together: one at a time, each sum had to leave the vector unit for a scalar root and division, which took most of this step */
 static int norm_token(const struct sc3_ppa *o, uint32_t t, uint32_t tid) {
-    HVX_Vector y[8], *restrict kv = (HVX_Vector *)(o->near + tid * SC3_PPA_NEAR_B); /* not on the stack: it is small */ const __fp16 *q = o->qg + (size_t)t * 8192u, *k = o->k + (size_t)t * 512u; HVX_Vector *d = (HVX_Vector *)(o->qn + (size_t)t * 4096u); const float *rope = o->rope + (size_t)t * 64u;
+    HVX_Vector y[8], *restrict kv = (HVX_Vector *)(o->near + tid * SC3_PPA_NEAR_B); /* not on the stack: it is small */ const __fp16 *q = o->qg + (size_t)t * 8192u, *k = o->k + (size_t)t * 512u; HVX_Vector *d = (HVX_Vector *)(o->qn + (size_t)t * o->qs); const float *rope = o->rope + (size_t)t * 64u;
     const uint32_t nq = o->only_kv ? 0u : 16u; /* without queries their places count as zeros */
     if (nq) l2f(q, 512u, 1024u, 16u); l2f(k, 512u, 512u, 2u);
     for (uint32_t h = 0; h < 16u; h++) kv[h] = nq ? energy(q + h * 512u) : Q6_V_vzero();
@@ -55,7 +55,7 @@ static int norm_token(const struct sc3_ppa *o, uint32_t t, uint32_t tid) {
     const HVX_Vector ss = sums(kv, 32u), top = Q6_V_vsplat_R(0x7F800000);
     HVX_Vector bad = Q6_V_vand_QV(Q6_Q_vcmp_eq_VwVw(Q6_V_vand_VV(ss, top), top), Q6_Vb_vsplat_R(1)); for (int z = 64; z >= 4; z >>= 1) bad = Q6_V_vor_VV(bad, Q6_V_vror_VR(bad, z)); if (Q6_R_vextract_VR(bad, 0)) return -55;
     int32_t f[32] __attribute__((aligned(128))); *(HVX_Vector *)f = MUL(rsqrt(ADD(MUL(ss, fl(1.0f / 256.0f)), fl(o->eps))), Q6_V_vmux_QVV(Q6_Q_vsetq_R(64), fl(o->scale), fl(1.0f))); /* lanes 0 to 15: the queries, with their scale */
-    for (uint32_t h = 0; h < nq; h++, q += 512) { norm_rope(q, o->q_norm, rope, f[h], y); for (uint32_t i = 0; i < 4u; i++) *d++ = pack(y[2u * i], y[2u * i + 1u]); }
+    for (uint32_t h = 0; h < nq; h++, q += 512, d += o->qh / 64u) { norm_rope(q, o->q_norm, rope, f[h], y); for (uint32_t i = 0; i < 4u; i++) d[i] = pack(y[2u * i], y[2u * i + 1u]); }
     for (uint32_t h = 0; h < 2u; h++) { norm_rope(k + h * 256u, o->k_norm, rope, f[16u + h], kv);
         for (uint32_t i = 0; i < 4u; i++) { const HVX_VectorPair p = wide(((const HVX_Vector *)(o->v + (size_t)t * 512u + h * 256u))[i]); kv[8u + 2u * i] = Q6_V_lo_W(p); kv[9u + 2u * i] = Q6_V_hi_W(p); }
         sc3_fa_kv_append((const float *)kv - h * 256u, (const float *)(kv + 8) - h * 256u, o->k_cache, o->v_cache, o->pos + t, o->seq_max, h, o->kinds); }
@@ -73,7 +73,7 @@ INL void row_hf(const uint8_t *r, HVX_Vector *d) {
             d[2u * i + k] = pack(MUL(Q6_Vsf_equals_Vw(Q6_V_lo_W(w)), fl(sc[j])), MUL(Q6_Vsf_equals_Vw(Q6_V_hi_W(w)), fl(sc[j + 1u]))); }
     }
 }
-static void tile_block(const struct sc3_ppa *o, uint32_t kv, uint32_t b) { /* 32 positions of one head */
+static void tile_block(const struct sc3_ppa *o, uint32_t kv, uint32_t b) { SC3_LOOP_SHIFT /* 32 positions of one head */
     const uint8_t *const kh = head_at(o, kv, 0u), *const vh = head_at(o, kv, 1u); const uint32_t n = o->pos + o->M, kt = SC3_KV_K(o->kinds), vt = SC3_KV_V(o->kinds), kg = sc3_kv_group(kt), vg = sc3_kv_group(vt); HVX_Vector r[4]; uint8_t own[SC3_KV_FULL] __attribute__((aligned(128)));
     HVX_Vector *k = (HVX_Vector *)(o->vtcm + SC3_PPA_KT + kv * SC3_PPA_KV_B + (size_t)b * 8u * TILE); uint8_t *v = o->vtcm + SC3_PPA_VT + kv * SC3_PPA_KV_B + (size_t)b * TILE;
     l2f(kh + (size_t)b * 8u * kg, 128u, 128u, kg / 16u); l2f(vh + (size_t)b * 8u * vg, 128u, 128u, vg / 16u);
@@ -89,7 +89,7 @@ static void bias(const struct sc3_ppa *o) { *(HVX_Vector *)(o->vtcm + SC3_PPA_BI
 INL uint32_t seen(const struct sc3_ppa *o, uint32_t u) { return (o->pos + le(o->M, u / 16u * 32u + 32u) + 31u) / 32u; } /* position tiles its last token sees */
 static void unit_in(const struct sc3_ppa *o, uint32_t u) {
     HVX_Vector *t = (HVX_Vector *)UNIT(o, u); const uint32_t t0 = u / 16u * 32u, h = u % 16u; const HVX_Vector z = Q6_V_vzero();
-    for (uint32_t r = 0; r < 32u; r += 2u) { const uint32_t i = t0 + r; const HVX_Vector *a = i < o->M ? (const HVX_Vector *)(o->qn + (size_t)i * 4096u + h * 256u) : 0, *b = i + 1u < o->M ? (const HVX_Vector *)(o->qn + (size_t)(i + 1u) * 4096u + h * 256u) : 0;
+    for (uint32_t r = 0; r < 32u; r += 2u) { const uint32_t i = t0 + r; const HVX_Vector *a = i < o->M ? (const HVX_Vector *)(o->qn + (size_t)i * o->qs + h * o->qh) : 0, *b = i + 1u < o->M ? (const HVX_Vector *)(o->qn + (size_t)(i + 1u) * o->qs + h * o->qh) : 0;
         for (uint32_t j = 0; j < 4u; j++) { const HVX_VectorPair w = Q6_W_vshuff_VVR(b ? b[j] : z, a ? a[j] : z, -2); t[32u * j + r / 2u] = Q6_V_lo_W(w); t[32u * j + 16u + r / 2u] = Q6_V_hi_W(w); } }
 }
 static void unit_scores(const struct sc3_ppa *o, uint32_t u) { hmx_mul(UNIT(o, u) + SC3_PPA_S, UNIT(o, u), o->vtcm + SC3_PPA_KT + u % 16u / 8u * SC3_PPA_KV_B, o->vtcm + SC3_PPA_BIAS, 1u, seen(o, u), 8u); }
@@ -178,7 +178,7 @@ int sc3_ppa_reset(struct sc3_ppa *o) {
 #ifdef SC3_QWEN4_QSA_BLOCKS
     const uint32_t most = o->list || o->only_kv ? SC3_PPA_POOLS * 4u : SC3_PPA_POS; o->kind = o->bt = o->kv = 0u;
     if (o->list && o->only_kv) return -77;
-    if (o->list && (o->M > 8192u || (uintptr_t)o->list & 127u)) return -77;
+    if (o->list && (o->M > 16384u || (uintptr_t)o->list & 127u)) return -77;
 #ifdef SC3_PP_INT
     { float a = 0.0f, b = 0.0f; for (uint32_t i = 0; i < 256u; i++) { const float x = __builtin_fabsf(o->q_norm[i]), z = __builtin_fabsf(o->k_norm[i]); if (x > a) a = x; if (z > b) b = z; } /* a normalized query is at most 16 a scale long, a key 16 b */
       o->ints = o->list && 16.0f * a * o->scale < 2.1f && 256.0f * a * b * o->scale < 85.0f; }
@@ -187,7 +187,7 @@ int sc3_ppa_reset(struct sc3_ppa *o) {
     const uint32_t most = SC3_PPA_POS;
 #endif
     if (!o->M || o->M > most || o->pos > most - o->M || o->pos + o->M > o->seq_max || o->seq_max % 16u || o->vtcm_size < SC3_PPA_VTCM || (((uintptr_t)o->x | (uintptr_t)o->y | (uintptr_t)o->work | (uintptr_t)o->vtcm | (uintptr_t)o->k_cache | (uintptr_t)o->v_cache | (uintptr_t)o->near) & 127u) || !o->near) return -77;
-    __fp16 *w = (__fp16 *)o->work; const size_t M = o->M; o->qg = w; w += M * 8192u; o->k = w; w += M * 512u; o->v = w; w += M * 512u; o->qn = w; w += M * 4096u; o->gated = w;
+    __fp16 *w = (__fp16 *)o->work; const size_t M = o->M; o->qg = w; w += M * 8192u; o->k = w; w += M * 512u; o->v = w; w += M * 512u; if (o->lean) { o->qn = o->qg; o->qs = 8192u; o->qh = 512u; } /* a head's query and gate lie side by side */ else { o->qn = w; w += M * 4096u; o->qs = 4096u; o->qh = 256u; } o->gated = w;
     o->blocks = (o->M + 31u) / 32u; o->units = o->blocks * SC3_PPA_HEADS;
     if (o->only_kv ? prepare(o, SC3_PPA_V) || prepare(o, SC3_PPA_K) : prepare(o, SC3_PPA_K) || prepare(o, SC3_PPA_V) || prepare(o, SC3_PPA_OUT) || prepare(o, SC3_PPA_Q)) return -77; /* refused before the cache changes; the first phase's last */
     from_memory(o, o->x, M * 4096u); /* of Q, K and V */
@@ -421,8 +421,8 @@ INL void near_rows(const __fp16 *x, uint32_t step, const uint16_t *tok, uint32_t
 /* rows a to b - 1 at once: with one box while the tokens are those of the text in order (1), otherwise line by line, only the first few (0) */
 INL uint32_t rows_ahead(const __fp16 *x, uint32_t step, const uint16_t *tok, uint32_t a, uint32_t b, uint32_t few) { if ((uint32_t)tok[b - 1u] - tok[a] == b - 1u - a) { l2f(x + (size_t)tok[a] * step, 512u, step * 2u, b - a); return 1u; } near_rows(x, step, tok, a, le(b, a + few)); return 0u; }
 static void list_query(const struct sc3_ppa *o, uint32_t h) { /* as unit_in */
-    HVX_Vector *t = (HVX_Vector *)(o->vtcm + SC3_PPL_QT + h * 8u * TILE); const uint32_t n = plan_at(o, o->bt)->n, hh = o->kv * 8u + h; const HVX_Vector z = Q6_V_vzero(); const uint16_t *tok = plan_at(o, o->bt)->tok; const __fp16 *qn = o->qn + hh * 256u; const uint32_t box = rows_ahead(qn, 4096u, tok, 0u, n, 6u);
-    for (uint32_t r = 0; r < 32u; r += 2u) { const HVX_Vector *a = r < n ? (const HVX_Vector *)(qn + (size_t)tok[r] * 4096u) : 0, *b = r + 1u < n ? (const HVX_Vector *)(qn + (size_t)tok[r + 1u] * 4096u) : 0; if (!box && r + 6u < n) near_rows(qn, 4096u, tok, r + 6u, le(n, r + 8u));
+    HVX_Vector *t = (HVX_Vector *)(o->vtcm + SC3_PPL_QT + h * 8u * TILE); const uint32_t n = plan_at(o, o->bt)->n, hh = o->kv * 8u + h; const HVX_Vector z = Q6_V_vzero(); const uint16_t *tok = plan_at(o, o->bt)->tok; const __fp16 *qn = o->qn + hh * o->qh; const uint32_t qs = o->qs; const uint32_t box = rows_ahead(qn, qs, tok, 0u, n, 6u);
+    for (uint32_t r = 0; r < 32u; r += 2u) { const HVX_Vector *a = r < n ? (const HVX_Vector *)(qn + (size_t)tok[r] * qs) : 0, *b = r + 1u < n ? (const HVX_Vector *)(qn + (size_t)tok[r + 1u] * qs) : 0; if (!box && r + 6u < n) near_rows(qn, qs, tok, r + 6u, le(n, r + 8u));
         for (uint32_t j = 0; j < 4u; j++) { const HVX_VectorPair w = Q6_W_vshuff_VVR(b ? b[j] : z, a ? a[j] : z, -2); t[32u * j + r / 2u] = Q6_V_lo_W(w); t[32u * j + 16u + r / 2u] = Q6_V_hi_W(w); } }
 }
 INL uint8_t *list_sc(const struct sc3_ppa *o, uint32_t h) { return o->vtcm + SC3_PPL_SC + (size_t)(h % SC3_PPL_RING) * SC3_PPL_ST_B; }

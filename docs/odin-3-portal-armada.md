@@ -88,8 +88,8 @@ Still in the container:
 
 ```sh
 cd ~
-curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.3/hexed-v0.1.0-pre.3-linux-arm64.tar.gz
-tar -xzf hexed-v0.1.0-pre.3-linux-arm64.tar.gz
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.4/hexed-v0.1.0-pre.4-linux-arm64.tar.gz
+tar -xzf hexed-v0.1.0-pre.4-linux-arm64.tar.gz
 ~/hexed/hexed-engine --npu
 ```
 
@@ -112,7 +112,7 @@ D=~/Downloads/Swift-Qwen4-35B-A3B-QUASAR-IQ2_XXS
 - `--compact` takes the smallest kernels; without it the weights need several GB more, which this device does not have.
 - A context of 4,096 is what was measured. An earlier test build also ran 8,192; 16,384 is only calculated.
 - hexed moves idle memory of other programs to zram and swap if it needs room, and does not start if that is not enough.
-- `hexed here` with the same options opens the chat and coding agent and has been used on the device, with an earlier build. It needs Pi-Bolt in the container.
+- `hexed here` with the same options opens the chat and coding agent and has been used on the device, with an earlier build. It needs Pi or Pi-Bolt in the container.
 
 ## What to expect
 

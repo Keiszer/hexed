@@ -6,13 +6,36 @@
 #include <string.h>
 #include <stdarg.h>
 #include "model_info.h"
-struct rd { FILE *f; uint64_t size; int bad; };
+struct rd { FILE *f; uint64_t size; int bad; double *a; /* where the first 256 numbers of an array go, or NULL */ };
 static void get(struct rd *r, void *p, size_t n) { if (r->bad || fread(p, 1, n, r->f) != n) { r->bad = 1; memset(p, 0, n); } }
 static uint32_t u32(struct rd *r) { uint32_t v; get(r, &v, 4); return v; }
 static uint64_t u64(struct rd *r) { uint64_t v; get(r, &v, 8); return v; }
 static void skip(struct rd *r, uint64_t n) { const off_t at = ftello(r->f); if (r->bad || at < 0 || n > r->size - (uint64_t)at || fseeko(r->f, (off_t)n, SEEK_CUR)) r->bad = 1; }
 /* a string, cut to what fits; a name that was cut can never equal one looked for, as those are shorter */
 static void str(struct rd *r, char *s, size_t cap) { const uint64_t n = u64(r), k = n < cap - 1 ? n : cap - 1; s[0] = 0; if (r->bad) return; get(r, s, k); s[r->bad ? 0 : k] = 0; if (n > k) skip(r, n - k); }
+#define MI_X(role, name) name,
+static const char *const role_name[] = { MI_TENSORS(MI_X) };
+#undef MI_X
+const char *mi_tensor_name(int role) { return role >= 0 && role < MI_T_N ? role_name[role] : "nothing"; }
+/* tensors outside the layers that need no word here: the output norm (two names), Quasar's output mix and engram table */
+static int known_outside(const char *k) { static const char *const n[] = {"output_norm.weight", "token_embd_norm.weight", "output_hc_norm.weight", "output_hc_down.weight", "output_hc_up.weight", "per_layer_token_embd.weight", "per_layer_model_proj.weight", "per_layer_proj_norm.weight"}; for (size_t i = 0; i < sizeof n / sizeof *n; i++) if (!strcmp(k, n[i])) return 1; return !strncmp(k, "blk.", 4); }
+static void tensor_of(struct model_info *m, uint32_t L, const char *k, const char *name, const uint64_t *dim, uint32_t type) {
+    int t = 0; while (t < MI_T_N && strcmp(name, role_name[t])) t++;
+    if (t == MI_T_N) { if (!m->strays++) snprintf(m->stray, sizeof m->stray, "%.*s", (int)sizeof m->stray - 1, k); return; }
+    const uint64_t n = dim[2] * dim[3]; const int fits = dim[0] && dim[1] && n && dim[0] <= UINT32_MAX && dim[1] <= UINT32_MAX && dim[2] <= UINT32_MAX && dim[3] <= UINT32_MAX && n <= UINT32_MAX;
+    m->lay[L].t[t] = fits ? (struct mi_matrix){ (uint32_t)dim[0], (uint32_t)dim[1], (uint32_t)n, type } : (struct mi_matrix){ UINT32_MAX, 0, 0, type }; /* never the shape asked for */
+}
+/* settings that may differ from layer to layer: an array, or one number for all */
+static void by_layer(struct model_info *m, const char *q, uint32_t type, double d, const double *a, uint64_t n) {
+    static const struct { const char *n; size_t at; } S[] = { {"attention.head_count", offsetof(struct mi_layer, heads)}, {"attention.head_count_kv", offsetof(struct mi_layer, kv_heads)}, {"feed_forward_length", offsetof(struct mi_layer, ffn)},
+        {"attention.sliding_window_pattern", offsetof(struct mi_layer, window)}, {"attention.recurrent_layers", offsetof(struct mi_layer, recurrent)} };
+    for (size_t i = 0; i < sizeof S / sizeof *S; i++) if (!strcmp(q, S[i].n)) for (uint32_t L = 0; L < 256; L++) { const double v = type != 9 ? d : L < n ? a[L] : 0; *(uint32_t *)((char *)&m->lay[L] + S[i].at) = v >= 0 && v < 4294967296.0 ? (uint32_t)v : 0; }
+}
+/* settings without influence on the calculation, and factors of one */
+static int harmless(const char *q, double d) {
+    static const char *const n[] = { "vocab_size", "rope.scaling.finetuned", "rope.scaling.original_context_length", "attention.causal", "attention.layer_norm_epsilon", "leading_dense_block_count" }; for (size_t i = 0; i < sizeof n / sizeof *n; i++) if (!strcmp(q, n[i])) return strcmp(q, "attention.causal") || d == 1;
+    const size_t l = strlen(q); return d == 1 && ((l > 5 && !strcmp(q + l - 5, "scale")) || (l > 6 && !strcmp(q + l - 6, "factor")) || (l > 6 && !strcmp(q + l - 6, "linear")));
+}
 static const uint8_t width[13] = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
 /* one value: numbers go to *d, strings to s; arrays: *d = first number, *n = length */
 static void value(struct rd *r, uint32_t t, double *d, char *s, size_t cap, uint64_t *n) {
@@ -21,7 +44,7 @@ static void value(struct rd *r, uint32_t t, double *d, char *s, size_t cap, uint
     if (t == 9) { const uint32_t e = u32(r); const uint64_t k = u64(r); *n = k; char x[8]; uint64_t z;
         if (r->bad || e > 12 || e == 9 || k > r->size) { r->bad = 1; return; }
         if (e == 8) { for (uint64_t i = 0; i < k && !r->bad; i++) str(r, x, sizeof x); return; }
-        if (k) { value(r, e, d, x, sizeof x, &z); skip(r, (k - 1) * width[e]); *n = k; } return; }
+        if (k) { double *const a = r->a, v; const uint64_t few = a ? k < 256 ? k : 256 : 1; value(r, e, d, x, sizeof x, &z); if (a) a[0] = *d; for (uint64_t i = 1; i < few; i++) { value(r, e, &v, x, sizeof x, &z); a[i] = v; } skip(r, (k - few) * width[e]); *n = k; } return; }
     if (t > 12) { r->bad = 1; return; }
     uint8_t b[8]; get(r, b, width[t]);
 #define AS(T) { T v; memcpy(&v, b, sizeof v); *d = (double)v; }
@@ -64,36 +87,48 @@ static void decide(struct model_info *m) {
     }
 }
 static int read_one(const char *gguf, struct model_info *m, char *err, size_t cap) {
-    memset(m, 0, sizeof *m); struct rd r = { fopen(gguf, "rb"), 0, 0 }; if (!r.f) { snprintf(err, cap, "cannot open %s", gguf); return -1; }
+    memset(m, 0, sizeof *m); double arr[256]; struct rd r = { fopen(gguf, "rb"), 0, 0, NULL }; if (!r.f) { snprintf(err, cap, "cannot open %s", gguf); return -1; }
     if (fseeko(r.f, 0, SEEK_END) || (r.size = (uint64_t)ftello(r.f)) < 24 || fseeko(r.f, 0, SEEK_SET)) r.bad = 1;
     char k[128], s[96], why[64] = ""; double d; uint64_t n; if (u32(&r) != 0x46554747u) snprintf(why, sizeof why, "it is not a GGUF file"); const uint32_t ver = u32(&r); if (!why[0] && (ver < 2 || ver > 3)) snprintf(why, sizeof why, "GGUF version %u is not supported", ver);
     const uint64_t nt = u64(&r), nk = u64(&r); if (!why[0] && (nt > 1000000 || nk > 1000000)) snprintf(why, sizeof why, "its header is damaged");
     uint32_t blocks = 0; m->tensors = (uint32_t)nt;
-    if (!why[0]) for (uint64_t i = 0; i < nk && !r.bad; i++) { str(&r, k, sizeof k); const uint32_t t = u32(&r); value(&r, t, &d, s, sizeof s, &n); const size_t al = strlen(m->arch);
+    if (!why[0]) for (uint64_t i = 0; i < nk && !r.bad; i++) { str(&r, k, sizeof k); const uint32_t t = u32(&r); r.a = arr; value(&r, t, &d, s, sizeof s, &n); r.a = NULL; const size_t al = strlen(m->arch);
         if (!strcmp(k, "general.architecture")) snprintf(m->arch, sizeof m->arch, "%.31s", s); else if (!strcmp(k, "general.name")) snprintf(m->name, sizeof m->name, "%s", s);
         else if (!strcmp(k, "split.count")) m->split = (uint32_t)d; else if (!strcmp(k, "split.tensors.count")) m->tensors_all = (uint32_t)d;
-        else if (al && !strncmp(k, m->arch, al) && k[al] == '.') { const char *q = k + al + 1; const struct { const char *n; uint32_t *v; } K[] = {{"block_count", &blocks}, {"embedding_length", &m->dim}, {"context_length", &m->ctx}, {"feed_forward_length", &m->ffn}, {"attention.head_count", &m->heads}, {"attention.head_count_kv", &m->kv_heads}, {"attention.key_length", &m->key_len}, {"expert_count", &m->experts}, {"expert_used_count", &m->experts_used}, {"expert_feed_forward_length", &m->moe_ffn}, {"expert_shared_feed_forward_length", &m->shexp_ffn}, {"nextn_predict_layers", &m->extra}, {"hyper_connection.count", &m->hc}};
-            for (size_t j = 0; j < sizeof K / sizeof *K; j++) if (!strcmp(q, K[j].n)) *K[j].v = d >= 0 && d < 4294967296.0 ? (uint32_t)d : 0;
-            if (!strcmp(q, "rope.freq_base")) m->theta = d; if (!strcmp(q, "attention.layer_norm_rms_epsilon")) { const float f = (float)d; memcpy(&m->eps_bits, &f, 4); } } }
+        else if (al && !strncmp(k, m->arch, al) && k[al] == '.') { const char *q = k + al + 1; const struct { const char *n; uint32_t *v; } K[] = {{"block_count", &blocks}, {"embedding_length", &m->dim}, {"context_length", &m->ctx}, {"feed_forward_length", &m->ffn}, {"attention.head_count", &m->heads}, {"attention.head_count_kv", &m->kv_heads}, {"attention.key_length", &m->key_len}, {"attention.value_length", &m->value_len}, {"expert_count", &m->experts}, {"expert_used_count", &m->experts_used}, {"expert_feed_forward_length", &m->moe_ffn}, {"expert_shared_feed_forward_length", &m->shexp_ffn}, {"nextn_predict_layers", &m->extra}, {"hyper_connection.count", &m->hc}, {"hyper_connection.low_rank", &m->hc_rank}, {"attention.key_length_swa", &m->key_len_swa}, {"rope.dimension_count", &m->rope_dim}, {"rope.dimension_count_swa", &m->rope_dim_swa}, {"attention.sliding_window", &m->window}, {"shortconv.l_cache", &m->conv_len},
+                {"ssm.conv_kernel", &m->ssm_conv}, {"ssm.state_size", &m->ssm_state}, {"ssm.group_count", &m->ssm_groups}, {"ssm.time_step_rank", &m->ssm_rank}, {"expert_gating_func", &m->gating}, {"attention.shared_kv_layers", &m->shared_kv}, {"embedding_length_per_layer_input", &m->in_len}};
+            int known = 0; for (size_t j = 0; j < sizeof K / sizeof *K; j++) if (!strcmp(q, K[j].n)) { *K[j].v = d >= 0 && d < 4294967296.0 ? (uint32_t)d : 0; known = 1; }
+            by_layer(m, q, t, d, arr, n); if (!strcmp(q, "rope.freq_base")) m->theta = d; if (!strcmp(q, "rope.freq_base_swa")) m->theta_swa = d; if (!strcmp(q, "final_logit_softcapping")) m->softcap = d; if (!strcmp(q, "logit_scale")) m->logit_scale = d; if (!strcmp(q, "attention.layer_norm_rms_epsilon")) { const float f = (float)d; memcpy(&m->eps_bits, &f, 4); }
+            static const char *const more[] = { "attention.sliding_window_pattern", "attention.recurrent_layers", "rope.freq_base", "rope.freq_base_swa", "final_logit_softcapping", "logit_scale", "attention.layer_norm_rms_epsilon" }; for (size_t j = 0; j < sizeof more / sizeof *more; j++) known |= !strcmp(q, more[j]);
+            if (!known && !harmless(q, d)) { m->unread++; const size_t w = strlen(m->unread_names); if (w + strlen(q) + 2 < sizeof m->unread_names) { strcpy(m->unread_names + w, q); strcat(m->unread_names, " "); } } } }
     if (!why[0] && !r.bad && (blocks > 256 || m->extra > blocks)) snprintf(why, sizeof why, "%u layers", blocks);
     m->layers = blocks - m->extra; uint8_t bad[256] = {0};
     if (!why[0]) for (uint64_t i = 0; i < nt && !r.bad; i++) { str(&r, k, sizeof k); const uint32_t nd = u32(&r); uint64_t dim[4] = {1, 1, 1, 1}; if (nd > 4) { r.bad = 1; break; } for (uint32_t j = 0; j < nd; j++) dim[j] = u64(&r); const uint32_t ty = u32(&r); (void)u64(&r);
         if (!strcmp(k, "per_layer_token_embd.weight") && nd == 2 && dim[0] < 65536 && dim[1] < 1ull << 40) m->table = dim[0] * dim[1] / 32u * (ty == 20 ? 18u : ty == 30 || ty == 1 ? 64u : 0u);
-        unsigned L; int at = 0; if (sscanf(k, "blk.%u.%n", &L, &at) == 1 && at) { if (!blocks && m->split > 1 && L < 256) { m->part[L] |= (uint16_t)part_of(k + at); continue; } if (L >= blocks) { snprintf(why, sizeof why, "a tensor of layer %u, but it says %u layers", L, blocks); break; } if (L >= m->layers) continue; const int p = part_of(k + at); m->part[L] |= (uint16_t)p; if (!p && !bad[L]) { bad[L] = 1; if (!m->odd++) snprintf(m->odd_name, sizeof m->odd_name, "%.*s", (int)sizeof m->odd_name - 1, k); } }
-        else if (!strcmp(k, "token_embd.weight")) m->vocab = (uint32_t)dim[1]; }
+        { struct mi_matrix *x = !strcmp(k, "per_layer_token_embd.weight") ? &m->in_table : !strcmp(k, "per_layer_model_proj.weight") ? &m->in_proj : !strcmp(k, "per_layer_proj_norm.weight") ? &m->in_norm : NULL;
+            if (x) *x = nd < 3 && dim[0] && dim[0] <= UINT32_MAX && dim[1] <= UINT32_MAX ? (struct mi_matrix){ (uint32_t)dim[0], (uint32_t)dim[1], 1u, ty } : (struct mi_matrix){ UINT32_MAX, 0, 0, ty }; }
+        unsigned L; int at = 0; if (sscanf(k, "blk.%u.%n", &L, &at) == 1 && at) { if (!blocks && m->split > 1 && L < 256) { m->part[L] |= (uint16_t)part_of(k + at); tensor_of(m, L, k, k + at, dim, ty); continue; } if (L >= blocks) { snprintf(why, sizeof why, "a tensor of layer %u, but it says %u layers", L, blocks); break; } if (L >= m->layers) continue; tensor_of(m, L, k, k + at, dim, ty); const int p = part_of(k + at); m->part[L] |= (uint16_t)p; if (!p && !bad[L]) { bad[L] = 1; if (!m->odd++) snprintf(m->odd_name, sizeof m->odd_name, "%.*s", (int)sizeof m->odd_name - 1, k); } }
+        else if (!strcmp(k, "token_embd.weight")) m->vocab = (uint32_t)dim[1]; else if (!strcmp(k, "output.weight")) m->has_output = 1; else if (!strcmp(k, "rope_freqs.weight")) m->rope_freqs = dim[0] && dim[0] < 65536 && nd == 1 ? (uint32_t)dim[0] : 1u; else if (!at && !known_outside(k) && !m->strays++) snprintf(m->stray, sizeof m->stray, "%.*s", (int)sizeof m->stray - 1, k); }
     m->weights = r.size; fclose(r.f); if (!why[0] && r.bad) snprintf(why, sizeof why, "it is cut short or damaged"); if (why[0]) { snprintf(err, cap, "%s: %s", gguf, why); return -1; }
     if (!m->tensors_all) m->tensors_all = m->tensors; if (!m->split) m->split = 1; return 0;
+}
+/* what another file of the same model adds: its tensors, and the settings if it has them */
+static void join(struct model_info *m, const struct model_info *o) {
+    for (int L = 0; L < 256; L++) for (int t = 0; t < MI_T_N; t++) if (!m->lay[L].t[t].k) m->lay[L].t[t] = o->lay[L].t[t];
+    if (o->strays && !m->strays) memcpy(m->stray, o->stray, sizeof m->stray);
+    if (!m->in_table.k) m->in_table = o->in_table; if (!m->in_proj.k) m->in_proj = o->in_proj; if (!m->in_norm.k) m->in_norm = o->in_norm;
+    m->strays += o->strays; m->has_output |= o->has_output; if (!m->rope_freqs) m->rope_freqs = o->rope_freqs;
 }
 /* Reads the file, and with "-00001-of-00007" in its name the other parts lying next to it. A missing part shows as missing tensors. */
 int mi_read(const char *gguf, struct model_info *m, char *err, size_t cap) {
     if (read_one(gguf, m, err, cap)) return -1;
     char gone[128] = ""; uint64_t table = m->table; m->here = m->tensors; const size_t n = strlen(gguf); unsigned a, of; int at = 0; const char *t = n > 20 ? gguf + n - 20 : "";
     if (m->split > 1 && m->split < 1000 && sscanf(t, "-%5u-of-%5u.gguf%n", &a, &of, &at) == 2 && at == 20 && of == m->split && n < 4000) {
-        for (unsigned k = 1; k <= of; k++) { char q[4096]; struct model_info o; if (k == a) continue; snprintf(q, sizeof q, "%.*s-%05u-of-%05u.gguf", (int)(n - 20), gguf, k, of);
+        for (unsigned k = 1; k <= of; k++) { char q[4096]; static struct model_info o, was; if (k == a) continue; snprintf(q, sizeof q, "%.*s-%05u-of-%05u.gguf", (int)(n - 20), gguf, k, of);
             FILE *f = fopen(q, "rb"); if (!f) { if (!gone[0]) { const char *b = strrchr(q, '/'); snprintf(gone, sizeof gone, "%.120s", b ? b + 1 : q); } continue; } fclose(f); if (read_one(q, &o, err, cap)) return -1;
             if (o.split != m->split || o.tensors_all != m->tensors_all) { snprintf(err, cap, "%s: it belongs to another model", q); return -1; }
-            table += o.table; m->tensors += o.tensors; m->weights += o.weights; if (!m->arch[0]) { const uint32_t he = m->here, tn = m->tensors, sp = m->split, ta = m->tensors_all, vo = m->vocab; const uint64_t w = m->weights; uint16_t pt[256]; memcpy(pt, m->part, sizeof pt); const int od = m->odd; char on[96]; memcpy(on, m->odd_name, 96); *m = o; m->here = he; m->tensors = tn; m->split = sp; m->tensors_all = ta; m->weights = w; if (vo) m->vocab = vo; for (int i = 0; i < 256; i++) m->part[i] |= pt[i]; m->odd += od; if (od) memcpy(m->odd_name, on, 96); }
-            else { if (o.vocab) m->vocab = o.vocab; for (int i = 0; i < 256; i++) m->part[i] |= o.part[i]; if (o.odd && !m->odd) memcpy(m->odd_name, o.odd_name, sizeof o.odd_name); m->odd += o.odd; } } }
+            table += o.table; m->tensors += o.tensors; m->weights += o.weights; if (!m->arch[0]) { const uint32_t he = m->here, tn = m->tensors, sp = m->split, ta = m->tensors_all, vo = m->vocab; const uint64_t w = m->weights; uint16_t pt[256]; memcpy(pt, m->part, sizeof pt); const int od = m->odd; char on[96]; memcpy(on, m->odd_name, 96); was = *m; *m = o; join(m, &was); m->here = he; m->tensors = tn; m->split = sp; m->tensors_all = ta; m->weights = w; if (vo) m->vocab = vo; for (int i = 0; i < 256; i++) m->part[i] |= pt[i]; m->odd += od; if (od) memcpy(m->odd_name, on, 96); }
+            else { join(m, &o); if (o.vocab) m->vocab = o.vocab; for (int i = 0; i < 256; i++) m->part[i] |= o.part[i]; if (o.odd && !m->odd) memcpy(m->odd_name, o.odd_name, sizeof o.odd_name); m->odd += o.odd; } } }
     m->table = table; memcpy(m->gone, gone, sizeof gone); decide(m); return 0;
 }
 void mi_print(const struct model_info *m, void *file) {

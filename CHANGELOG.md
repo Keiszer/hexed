@@ -2,6 +2,28 @@
 
 Earlier history is not published.
 
+## v0.1.0-pre.4
+
+- New setting `two-stage`, off unless you give it a matrix file made for your model file: about 1 ms less a token. No such file is shipped.
+- Smaller drafters: `hexed brew ... --quant Q4` stores most drafter weights with 4 bits, about half the file size. Older hexed cannot read them.
+- `hexed-room`, installed by the one-line command, frees services and apps at launch and brings them back afterwards.
+- On the 8 Elite, the model starts, reads prompts and writes faster.
+- Long prompts are read a little faster on the X2 Elite.
+- About 0.1 GB less memory on the X2 Elite with the default prompt batches of 4,096, same speed and results.
+- Short chat turns begin a little sooner: about 50 new tokens took 238 ms to the first token instead of 262 (median of 308 turns, X2 Elite, 4-bit cache, clock up to 5 GHz).
+- Repaired: with a 4-bit or 5-bit cache, a short prompt after a longer conversation could stop the engine.
+- Removed: the settings `save-conversations` and `save-over-seconds`, which did nothing.
+- `hexed extensions` (or `familiars`): a list to choose which extensions of your own Pi `hexed here` loads; also in the menu after Ctrl+D.
+- In `hexed here`, Ctrl+D opens a menu (new session, earlier session, close the server); the model stays loaded.
+- The sidebar shows from 80 columns on; below that Alt+S shows the figures above Pi's input.
+- Pi in `hexed here` loads the extensions of your own Pi, read-only in the sandbox and without its keys or chats; `"extensions": false` switches that off.
+- `hexed here` works with plain Pi as well as Pi-Bolt; `--tui` chooses, otherwise the one started last.
+- A batch size you set (`--ubatch-size`) is used or refused, never made smaller.
+- `-n` (predict) defaults to half the context length.
+- `--model-draft ""` on the command line turns the drafter off.
+- The settings page is grouped by topic.
+- Drafting is slightly faster (about 0.4 ms a check), single tokens too (about 0.24 ms). With drafting, one pass, X2 Elite limited to 2.8 GHz, same texts: code 62.9 tokens/s (58.6 before), story 52.1 (51.1), maths 86.8 (84.8).
+
 ## v0.1.0-pre.3
 
 - Reading long prompts is faster: on the X2 Elite 87,118 tokens in 44.8 s instead of 55.2 s of the development version before.

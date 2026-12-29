@@ -147,6 +147,12 @@ void Service::report(uint32_t prompt, uint32_t made) {
 }
 
 // ---- conversations ----
+std::string Service::aside_note() {
+    const std::lock_guard<std::mutex> hold(lock); if (opt.conversations < 2 || info.slots < 2 || !info.aside || info.aside > info.context) return "";
+    const uint32_t n = (info.aside - 1) / 100 * 100; // the memory that is free changes all the time
+    if (n < 1000) return "note: too little free memory to keep a second conversation; after switching, the other one is read again from its beginning";
+    return "note: with the memory that is free now, a conversation of more than about " + std::to_string(n) + " tokens is not kept when you switch to another one; it is then read again from its beginning";
+}
 
 static size_t common(const std::vector<uint32_t> & a, const std::vector<uint32_t> & b) {
     return (size_t) (std::mismatch(a.begin(), a.begin() + (std::ptrdiff_t) std::min(a.size(), b.size()), b.begin()).first - a.begin());

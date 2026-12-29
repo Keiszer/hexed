@@ -7,6 +7,7 @@
  * All float math is IEEE single: no qf32 value is ever stored. Built with -fno-lto, like sc3_qwen4_hc.c. */
 #include "sc3_qwen4_hc.h"
 #include "elem_hvx.h"
+#include "elem_hvx4.h"
 #include <hexagon_protos.h>
 #include <string.h>
 
@@ -159,17 +160,20 @@ int sc3_hc_opt_down_finish(struct sc3_hc_job *j, float *inj_w) {
         j->scale[s] = 1.0f / __builtin_sqrtf(ss / 2048.0f + j->eps);
     }
     float inj[32] __attribute__((aligned(128)));
-    HVX_Vector bad = Q6_V_vzero();
+    HVX_Vector bad = Q6_V_vzero(), low[8]; /* 8 or 9 groups */
     for (uint32_t g = 0; g < j->groups; g++) {
         HVX_Vector a = Q6_V_vzero();
         for (uint32_t s = 0; s < 4u; s++) {
             const HVX_Vector *p = (const HVX_Vector *)(j->part + 2u * s * SC3_HC_MAXG * 32u);
             a = ADD(a, MUL(ADD(p[g], p[g + SC3_HC_MAXG]), elem_splatf(j->scale[s] * 0.25f)));
         }
-        if (g < 8u) ((HVX_Vector *)j->lo)[g] = a = MUL(a, elem_sigmoid_hvx(a));
-        else *(HVX_Vector *)inj = a; /* rows 4-31 are padding: zero */
+        if (g < 8u) { low[g] = a; continue; }
+        *(HVX_Vector *)inj = a; /* rows 4-31 are padding: zero */
         bad = Q6_V_vor_VV(bad, Q6_V_vand_QR(Q6_Q_vcmp_eq_VwVw(Q6_V_vand_VV(a, ex), ex), -1));
     }
+    for (uint32_t g = 0; g < 8u; g += 4u) { HVX_Vector y[4]; elem_sigmoid4_hvx(low + g, y);
+        #pragma unroll
+        for (uint32_t k = 0; k < 4u; k++) { const HVX_Vector a = ((HVX_Vector *)j->lo)[g + k] = MUL(low[g + k], y[k]); bad = Q6_V_vor_VV(bad, Q6_V_vand_QR(Q6_Q_vcmp_eq_VwVw(Q6_V_vand_VV(a, ex), ex), -1)); } }
     for (int s = 64; s >= 4; s >>= 1) bad = Q6_V_vor_VV(bad, Q6_V_vror_VR(bad, s));
     if (Q6_R_vextract_VR(bad, 0)) return -55;
     for (uint32_t s = 0; s < 4u; s++) inj_w[s] = j->groups > 8u ? 2.0f * elem_sigmoid_f32(inj[s]) : 0.0f;
