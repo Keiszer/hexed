@@ -2,6 +2,12 @@
  * A model too large for one connection to the DSP (SESSION_MOST) is shared out by layers over several, a process each (--parts N: at least so many). Every token goes through the layers in batches, at the end in batches of one; scores come from the output layer one token at a time.
  * usage: steps_gen ENGINE.so MODEL.gguf [--context N] [--batch N] [--ids 1,2,3 | --prompt TEXT] [-n N] [--scores FILE] [--from K] [--steps N] [--plan]
  *   --new-place N: an output matrix that is read slowly gets other memory, at most N times (new_place); default 8 from NPU v81 on, 0 before; --every-place: N times in any case (tests)
+ *   --align N: 1, the default from NPU v81 on: areas of weights begin on 2 MB in physical memory (fill_to_2mb()); 0, before v81: they lie as they come; 2, a test: every second pair of them is shifted by 1 MB
+ *   --join MS: weights in pieces of 2 MB joined by the kernel (sc3_heap_join.h), MS: how long it may take at most; 0: not. Default 12000 (0.2 s when large blocks are there), on a system without /dev/udmabuf 500: on the Odin 3 half a second found as much as four. Areas for which there are not enough come from the system heap, with --align
+ *   --join-heap 1: a test, as on a system without /dev/udmabuf
+ *   --share-work 1: one work area for all parts of a model that runs over several connections, the default; 0: each its own
+ *   --align-work 1: the work area as well, after the weights; the default with --align
+ *   --areas: which areas of weights are read slower than others, from the single tokens of the run (areas(); with --plan only what lies where)
  *   -n: tokens to write, the likeliest each time; --scores: of the tokens from K on, as quasar_gen writes them; --steps: only the first N steps (tests), the residuals go to --scores; --plan: sizes, and the numbers of the tokens; nothing touches the DSP
  * Exit codes: 0 done, 1 engine failure, 2 refused. */
 #define _GNU_SOURCE 1
@@ -14,6 +20,7 @@ static unsigned g_raw_act; /* room for staged inputs, by the engine's rule (sc3_
 #define RAW_ACT g_raw_act
 #include "sc3_quasar_dev_main.c"
 #include "sc3_steps.h"
+#include "sc3_heap_join.h"
 #include "sc3_quasar_load.h"
 #include "sc3_gguf_set.h"
 #include "../model_info.h"
@@ -42,7 +49,7 @@ static void floats(const char *name, uint64_t at, uint64_t n, float *to) {
 }
 /* ---- the plan: what lies where. Area 0: header, tables, small numbers; 1: matrices and positions; 2: caches and states; from 3 on extended memory: experts, and matrices that area 1 has no room for ---- */
 static struct sc3_ql_ent qe[SC3_DESC_SLOTS * 2]; static uint64_t qat[SC3_DESC_SLOTS * 2]; static int qar[SC3_DESC_SLOTS * 2], n_q, n_area = 3; static uint64_t used[AR_MAX - 1];
-static double d_read[SC3_DESC_SLOTS]; static uint8_t d_kind[SC3_DESC_SLOTS]; /* bytes of a matrix, as packed, that one token reads (of experts only those it uses), and the kind of step it belongs to */
+static double d_read[SC3_DESC_SLOTS]; static uint8_t d_kind[SC3_DESC_SLOTS]; static uint16_t d_step[SC3_DESC_SLOTS]; /* bytes of a matrix, as packed, that one token reads (of experts only those it uses), and the kind and number of the step it belongs to */
 static struct sc3_desc dsc[SC3_DESC_SLOTS]; static uint32_t n_dsc; static struct sc3_step stp[SC3_STEPS_MAX]; static struct sc3_att_layer att[MS_MAX]; static struct sc3_dense_layer den[MS_MAX]; static struct sc3_conv_layer con[MS_MAX]; static struct sc3_exp_layer xps[MS_MAX]; static struct sc3_gdnx_layer gdx[MS_MAX]; static uint32_t n_att, n_den, n_con, n_xp, n_gdx;
 static struct joined { uint32_t layer, heads, own; uint64_t off; } jnd[MS_MAX]; static int n_jnd; /* matrices of beta and alpha, made into one, in their own format or in halves: the engine reads both at once */
 static struct small { char name[120]; uint64_t off, n; uint32_t turn, pairs, pad; float times; } sm[4096]; static int n_sm; /* numbers to fill in; turn: [width][turn] in the file, [turn][width] here */
@@ -125,12 +132,16 @@ static int batch_fits(uint32_t cap, uint32_t M) {
     return 1;
 }
 /* ---- several connections. One maps at most 14.5 GiB (quasar_gen's split). The layers are cut into parts of about even size before anything touches the DSP; the parts before the last are helpers, processes of
- * their own with a pipe there and one back; the last is this program, with the output layer. The rows of the residual go from part to part through shared memory. One part: none of this happens ---- */
+ * their own with a pipe there and one back; the last is this program, with the output layer. The residual goes from part to part in the work area they share, or through other shared memory (--share-work 0). One part: none of this happens ---- */
 #define SESSION_MOST (far_ok ? 15200000000ull /* of 15,569,256,448: the rest for tables and rounding */ : 2900000000ull /* before v81: 3.15 GB with everything were proven, less for the rounding of the areas */)
 #define PARTS_MOST 6u
-struct ask { uint32_t what /* 1: open the session, 2: a batch, 3: end, 4: empty caches and states */, pos, M, n, half /* of the running text */; };
-static struct shared { struct shared_part { uint32_t n, mode[SC3_DESC_SLOTS]; double read[SC3_DESC_SLOTS]; uint8_t kind[SC3_DESC_SLOTS]; double t_kind[SC3_STEP_KINDS]; uint32_t t[SC3_STEPS_TIMES]; double dsp; } part[PARTS_MOST]; _Alignas(128) float res[]; } *sh;
+struct ask { uint32_t what /* 1: open the session, 2: a batch, 3: end, 4: empty caches and states, 5: print areas() */, pos, M, n, half /* of the running text */; };
+static struct shared { struct shared_part { uint32_t n, mode[SC3_DESC_SLOTS]; double read[SC3_DESC_SLOTS]; uint8_t kind[SC3_DESC_SLOTS]; double t_kind[SC3_STEP_KINDS]; uint32_t t[SC3_STEPS_TIMES]; double dsp; uint64_t res_at, work; /* where this part has the residual in its work area, and how large that is */ } part[PARTS_MOST]; _Alignas(128) float res[]; } *sh;
 static uint32_t n_parts = 1u, part_, parts_least = 1u, n_all /* steps of the whole model */; static struct helper { pid_t pid; int to, from; uint32_t steps; } hp[PARTS_MOST]; static int to_me = -1, from_me = -1, sh_fd = -1; static char **g_av; static int g_ac; static struct ms_list whole;
+static int g_only; /* --plan */ static int g_share = 1; /* --share-work: one work area for all parts, which take turns; a request leaves nothing there that a later one needs, and the engine empties its cache before it answers (as with quasar_gen's sessions, share_area()). The residual then stays where it is */
+static int shares(void) { return g_share && n_parts > 1u; }
+static uint32_t raw_act(int mode, uint32_t K) { return mode == SC3_MODE_BF16_PROBE || mode == SC3_MODE_F32_PROBE ? (uint32_t)align128((uint64_t)K / 32u * 4096u + 8u) : 0u; } /* all other formats are staged in VTCM */
+static int share_work(void); /* the area, before the helpers start; its file, or -1 */
 static uint32_t has_head(void) { return part_ + 1u == n_parts; } /* only the last part has the output layer */
 static int put_all(int fd, const void *p, size_t n) { for (const char *c = p; n; ) { const ssize_t k = write(fd, c, n); if (k < 0 && errno == EINTR) continue; if (k <= 0) return 1; c += k; n -= (size_t)k; } return 0; }
 static int get_all(int fd, void *p, size_t n) { for (char *c = p; n; ) { const ssize_t k = read(fd, c, n); if (k < 0 && errno == EINTR) continue; if (k <= 0) return 1; c += k; n -= (size_t)k; } return 0; }
@@ -163,10 +174,12 @@ static void share_out(void) { /* the matrices are listed, none has a place yet *
     if (sh_fd < 0 && (int)n_parts > g_links) DIE("%u connections to the NPU needed, %d safe ones are free", n_parts, g_links); if (n_parts < 2u) return; /* 2 %: layers are not of one size */
     const size_t z = sizeof *sh + (size_t)sc3_steps_tokens(g_cap, ml.width) * ml.width * 4u; const int me = sh_fd >= 0; /* a helper: a new start of this program with --helper, not a copy of the running one, whose threads a copy would lack; it finds the same cuts */
     if (!me && ((sh_fd = memfd_create("steps_gen parts", 0)) < 0 || ftruncate(sh_fd, (off_t)z))) DIE("no shared memory"); sh = mmap(NULL, z, PROT_READ | PROT_WRITE, MAP_SHARED, sh_fd, 0); if (sh == MAP_FAILED) DIE("out of memory");
+    if (shares()) { g_raw_act = SC3_S_RAW_ACT_BYTES; for (int i = 0; i < n_q; i++) { const uint32_t w = raw_act(qe[i].mode, qe[i].K); if (w > g_raw_act) g_raw_act = w; } } /* by all matrices of the model: every part lays the area out alike */
+    const int work = !me && shares() && !g_only ? share_work() : -1; if (!me && shares() && !g_only && work < 0) DIE("not enough memory for the work area");
     fflush(stdout); fflush(stderr);
-    if (!me) { for (uint32_t k = 0; k + 1u < n_parts; k++) { int a[2], b[2]; if (pipe2(a, O_CLOEXEC) || pipe2(b, O_CLOEXEC)) DIE("no pipe"); char h[80]; snprintf(h, sizeof h, "%u,%u,%d,%d,%d", k, n_parts, a[0], b[1], sh_fd);
+    if (!me) { for (uint32_t k = 0; k + 1u < n_parts; k++) { int a[2], b[2]; if (pipe2(a, O_CLOEXEC) || pipe2(b, O_CLOEXEC)) DIE("no pipe"); char h[80]; snprintf(h, sizeof h, "%u,%u,%d,%d,%d,%d", k, n_parts, a[0], b[1], sh_fd, work);
             char **v = calloc((size_t)g_ac + 3u, sizeof *v); if (!v) DIE("out of memory"); memcpy(v, g_av, (size_t)g_ac * sizeof *v); v[g_ac] = (char *)"--helper"; v[g_ac + 1] = h;
-            const pid_t pid = fork(); if (pid < 0) DIE("no process for part %u", k + 1u); if (!pid) { fcntl(a[0], F_SETFD, 0); fcntl(b[1], F_SETFD, 0); execv("/proc/self/exe", v); _exit(127); }
+            const pid_t pid = fork(); if (pid < 0) DIE("no process for part %u", k + 1u); if (!pid) { fcntl(a[0], F_SETFD, 0); fcntl(b[1], F_SETFD, 0); if (work >= 0) fcntl(work, F_SETFD, 0); execv("/proc/self/exe", v); _exit(127); }
             free(v); close(a[0]); close(b[1]); hp[k] = (struct helper){ pid, a[1], b[0], cut[k + 1u] - cut[k] }; int32_t rc; if (get_all(b[0], &rc, sizeof rc) || rc) DIE("part %u of %u could not be planned", k + 1u, n_parts); }
         part_ = n_parts - 1u; }
     ml.n = cut[part_ + 1u] - cut[part_]; memmove(ml.step, ml.step + cut[part_], ml.n * sizeof *ml.step);
@@ -181,7 +194,7 @@ static void plan(void) {
     sc3_ql_tied(ml.tied); if (sc3_ql_open(gguf, 0, e, sizeof e)) DIE("%s", e); const int max = (int)(sizeof qe / sizeof *qe); static struct sc3_ql_ent all[1024];
     for (int b = -1; b < (int)ml.layers; b++) { const int k = sc3_ql_list(b, b, all, 1024, e, sizeof e); if (k < 0) DIE("%s", e); for (int i = 0; i < k; i++) if (all[i].mode && all[i].R > 1u) { if (n_q == max) DIE("too many matrices"); qat[n_q] = ~0ull; qe[n_q++] = all[i]; } }
     share_out(); near_need = near_rest(0, ml.n); if (far_ok && near_need + near_mats > NEAR_MOST) near_mats = near_need < NEAR_MOST ? NEAR_MOST - near_need : 0; used[0] = 131072u; const uint32_t W = ml.width; uint32_t d0 = 0; const char *const out = ml.tied ? "token_embd.weight" : "output.weight"; for (int i = 0; i < n_q; i++) if (has_head() && !strcmp(qe[i].name, out)) place_matrix(i, 1); if (ml.n + 2u > SC3_STEPS_MAX) DIE("%u steps, more than the engine takes", ml.n);
-    for (uint32_t i = 0; i < ml.n; i++) { const struct ms_step *m = ml.step + i; struct sc3_step *s = stp + i; const uint32_t l = m->layer; for (; d0 < n_dsc; d0++) d_kind[d0] = (uint8_t)stp[i - 1u].kind; /* those of the step before */ if (m->flags & ~(uint32_t)(MS_ADD | MS_WINDOW | MS_FREQS | MS_PLAIN_QK | MS_PAIRS | MS_VALUE_NORM | MS_VALUE_KEY | MS_SCALE | MS_BIAS | MS_CACHE_OF | (m->kind == MS_EXPERTS ? MS_ROUTER_BIAS | MS_ROUTER_OWN | MS_FUSED | MS_EXP_SCALE : m->kind == MS_GDN ? MS_SPLIT_IN : 0))) DIE("step %u, layer %u: a kind the engine does not know yet (flags %u)", i, l, m->flags);
+    for (uint32_t i = 0; i < ml.n; i++) { const struct ms_step *m = ml.step + i; struct sc3_step *s = stp + i; const uint32_t l = m->layer; for (; d0 < n_dsc; d0++) { d_kind[d0] = (uint8_t)stp[i - 1u].kind; d_step[d0] = (uint16_t)(i - 1u); } /* those of the step before */ if (m->flags & ~(uint32_t)(MS_ADD | MS_WINDOW | MS_FREQS | MS_PLAIN_QK | MS_PAIRS | MS_VALUE_NORM | MS_VALUE_KEY | MS_SCALE | MS_BIAS | MS_CACHE_OF | (m->kind == MS_EXPERTS ? MS_ROUTER_BIAS | MS_ROUTER_OWN | MS_FUSED | MS_EXP_SCALE : m->kind == MS_GDN ? MS_SPLIT_IN : 0))) DIE("step %u, layer %u: a kind the engine does not know yet (flags %u)", i, l, m->flags);
         *s = (struct sc3_step){ .flags = (m->flags & MS_ADD ? SC3_STEP_ADD : 0u) | (m->norm_out < 0 ? 0u : SC3_STEP_EPS_OUT(ml.eps_out)), .norm_in = m->norm_in < 0 ? SC3_STEP_NO_NORM : norm_of(in_layer(l, m->norm_in)), .norm_out = m->norm_out < 0 ? SC3_STEP_NO_NORM : norm_of(in_layer(l, m->norm_out)), .eps_bits = wide_eps() };
         if (m->flags & MS_SCALE) { float f; floats(in_layer(l, MI_T_OUT_SCALE), 0, 1, &f); if (!(f > 0.0f)) DIE("layer %u: a scale of %g", l, (double)f); s->scale_bits = bits(f); }
         if (m->kind == MS_INPUTS) { if (n_parts > 1u) DIE("inputs of the layers over several connections are not built yet"); g_in = m->width * mi.layers; s->kind = SC3_STEP_IN; s->norm_in = small_of("per_layer_proj_norm.weight", m->width, 0); sm[n_sm - 1].times = (float)sqrt(0.5); s->norm_out = m->width; float ep; memcpy(&ep, &ml.eps_bits, 4); s->eps_bits = bits((double)ep * W); /* the file's matrix gives sqrt(width) times what is meant */ s->index = matrix("per_layer_model_proj.weight", g_in, W); continue; }
@@ -210,13 +223,13 @@ static void plan(void) {
             jnd[n_jnd] = (struct joined){ l, V, own, place_in(1, (uint64_t)jb) }; g->ba_desc = n_dsc; d_read[n_dsc] = jb; dsc[n_dsc++] = (struct sc3_desc){ .blob_off = (uint32_t)jnd[n_jnd++].off, .R = B, .K = W, .mode = jm, .arena_id = 1u }; }
         else if (m->kind == MS_SUM) s->kind = SC3_STEP_SUM;
         else DIE("step %u, layer %u: a kind that is not connected here yet", i, l); }
-    for (; d0 < n_dsc; d0++) d_kind[d0] = (uint8_t)stp[ml.n - 1u].kind;
-    if (has_head()) { stp[ml.n] = (struct sc3_step){ .kind = SC3_STEP_OUT, .norm_in = norm_of(find("output_norm.weight") ? "output_norm.weight" : "token_embd_norm.weight" /* as LFM2 files call it */), .norm_out = SC3_STEP_NO_NORM, .eps_bits = wide_eps() }; d_kind[matrix(out, ml.vocab, W)] = SC3_STEP_OUT; }
+    for (; d0 < n_dsc; d0++) { d_kind[d0] = (uint8_t)stp[ml.n - 1u].kind; d_step[d0] = (uint16_t)(ml.n - 1u); }
+    if (has_head()) { stp[ml.n] = (struct sc3_step){ .kind = SC3_STEP_OUT, .norm_in = norm_of(find("output_norm.weight") ? "output_norm.weight" : "token_embd_norm.weight" /* as LFM2 files call it */), .norm_out = SC3_STEP_NO_NORM, .eps_bits = wide_eps() }; const uint32_t d = matrix(out, ml.vocab, W); d_kind[d] = SC3_STEP_OUT; d_step[d] = (uint16_t)ml.n; }
     uint64_t kept = 0, near = s_bytes(ml.vocab); for (uint32_t i = 0; i < ml.n; i++) kept += cache_of(ml.step + i); if (kept != used[2]) DIE("caches of %llu bytes were counted, %llu placed", (unsigned long long)kept, (unsigned long long)used[2]);
     for (int a = 0; a < 3; a++) { used[a] = align4k(used[a] + 4096u); near += used[a]; if (used[a] >= AREA_MOST) DIE("area %d needs %.2f GB, more than one can have: a shorter --context, or a smaller file", a, (double)used[a] / 1e9); }
     if (far_ok && near > NEAR_MOST) DIE("%.2f GB of ordinary memory, more than the %.2f one connection has: a shorter --context, a smaller --batch or more --parts", (double)near / 1e9, (double)NEAR_MOST / 1e9);
     double far = 0; for (int a = 3; a < n_area; a++) { used[a] = (used[a] + EXT_UNIT - 1u) / EXT_UNIT * EXT_UNIT; far += (double)used[a]; }
-    g_raw_act = SC3_S_RAW_ACT_BYTES; for (uint32_t i = 0; i < n_dsc; i++) if (dsc[i].mode == SC3_MODE_BF16_PROBE || dsc[i].mode == SC3_MODE_F32_PROBE) { const unsigned z = (unsigned)align128((uint64_t)dsc[i].K / 32u * 4096u + 8u); if (z > g_raw_act) g_raw_act = z; } /* all other formats are staged in VTCM */
+    if (!shares()) g_raw_act = SC3_S_RAW_ACT_BYTES; for (uint32_t i = 0; i < n_dsc; i++) { const uint32_t w = raw_act((int)dsc[i].mode, dsc[i].K); if (w > g_raw_act) { if (shares()) DIE("a matrix of this part needs a larger work area than the list of all says"); g_raw_act = w; } }
     VOC = ml.vocab; pp_cap = g_cap; pp_whole = 1;
     if (!far_ok) { uint64_t p = place_size(s_bytes(VOC)), z = s_bytes(VOC); for (int a = 0; a < n_area; a++) { p += place_size(used[a]); z += used[a]; } printf("NPU v%d: %.2f GB in %d areas, which take %.2f GB of addresses\n", g_dsp, (double)z / 1e9, n_area + 1, (double)p / 1e9); if (p > NEAR_PLACES || z > 3150000000ull) DIE("more than one connection of this NPU can have: a shorter --context, a smaller --batch or more --parts"); }
     if (n_parts > 1u) printf("PART %u of %u: layers %u to %u\n", part_ + 1u, n_parts, ml.step[0].layer, ml.step[ml.n - 1u].layer);
@@ -258,16 +271,59 @@ static void free_mb(double v[6]) {
         for (unsigned long n; n = strtoul(p, &e, 10), e != p; p = e, b *= 2) { const double mb = (double)n * (double)b / 1048576.; v[b >= 4194304u ? 0 : b >= 2097152u ? 1 : b >= 1048576u ? 2 : b >= 65536u ? 3 : 4] += mb; if (strcmp(z, "Normal")) v[5] += mb; } }
     fclose(f);
 }
+/* ---- --align: areas that begin on 2 MB ----
+ * The heap hands out pieces of 1 MB at most: loose ones first, then halves of larger blocks, the lower one first. The DSP's address translation takes 2 MB at once only where physical and device address both lie on 2 MB, else 4 KB at a time. One loose piece before an area shifts all of it by 1 MB,
+ * and leaves one over that shifts the next. So the loose pieces are held by a filler until the areas are there */
+#define FILL_MOST 512
+static int g_align = -1; /* --align N (-1: not given) */ static int g_work = -1; /* --align-work */ static double g_join = -1; /* --join (-1: not given) */ static struct sj_pool pool, wpool; /* of the weights; of the work area, only held */ static int jfd[AR_MAX]; /* dma-buf + 1 of an area in joined pieces, 0: from the system heap */
+/* the dma-buf of area i, and its end */
+static int area_fd(int i) { return i < n_ar && jfd[i] ? jfd[i] - 1 : i == n_ar && s_fd >= 0 ? s_fd : rpcmem_to_fd(i < n_ar ? ar[i] : S.b[3]); }
+static void area_free(int i) { if (jfd[i]) { sj_free(&pool, ar[i], asz[i], jfd[i] - 1); jfd[i] = 0; } else rpcmem_free(ar[i]); } static uint8_t *filler[FILL_MOST]; static int n_filler, blocks_gone;
+static uint64_t mem_free(void);
+static long loose_mb(void) { double v[6]; free_mb(v); blocks_gone |= v[0] + v[1] < 256.; return (long)v[2]; } /* of all zones: when one has no large blocks left, the next is used. The kernel keeps the last 200 MB of large blocks */
+static int fill_take(long mb) { if (n_filler == FILL_MOST) return 0; uint8_t *const p = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, (int)(mb << 20)); if (p) filler[n_filler++] = p; return p != NULL; }
+static void fill_free(void) { while (n_filler) rpcmem_free(filler[--n_filler]); blocks_gone = 0; }
+#define JOIN_SPARE (300u << 20) /* large blocks held beyond the areas: the kernel keeps the last 200 MB, and small tables take some */
+static uint64_t held(const struct sj_pool *P) { return P->hold && P->n ? (uint64_t)(P->got - P->used) * P->piece : 0; }
+/* before an area of n bytes is asked for: gives as much of what is held, and more until so many large blocks are free */
+static void give_for(struct sj_pool *P, uint64_t n) { if (!held(P)) return; double v[6]; sj_give(P, n); free_mb(v); const double more = (double)n / 1048576. + 300. - v[0] - v[1]; if (more > 0) sj_give(P, (uint64_t)(more * 1048576.)); blocks_gone = 0; }
+static int fill_to_2mb(uint64_t need) { /* 1: the next piece asked for begins a block of 2 MB. need: bytes of areas still to come */
+    const uint64_t h = held(&pool) + held(&wpool), f = mem_free(), keep = (need > h ? need - h : 0) + (2ull << 30); /* what is held is there already */ long room = f > keep ? (long)((f - keep) >> 20) : 0, most = 1024;
+    for (int k = 0; k < 64; k++) {
+        const long c = loose_mb(); if (blocks_gone) { fill_free(); blocks_gone = 1; return 0; } /* loose pieces are the best that is left */ long n = (c + 1) / 2; if (n > most) n = most; if (n > room - 1) n = room - 1; if (n < 1) n = 1; if (n + 1 > room || !fill_take(n)) return 0; room -= n; const long d = loose_mb() - c;
+        if (d == -n) continue; /* all of them loose ones */
+        if (n > 1) { rpcmem_free(filler[--n_filler]); room += n; most = n / 2; continue; } /* larger blocks were cut: fewer at a time */
+        if (d == 1 && fill_take(1)) { room--; if (loose_mb() == c) return 1; } } /* one block was cut, and its other half is taken as well */
+    return 0;
+}
 static int unsigned_ok(void) { struct remote_rpc_control_unsigned_module um = { .domain = (int)dom, .enable = 1 }; if (remote_session_control(DSPRPC_CONTROL_UNSIGNED_MODULE, &um, sizeof um)) { fprintf(stderr, "unsigned module refused\n"); return 1; } return 0; }
+static void mem_start(void) { static int on; if (!on) rpcmem_init(); on = 1; } /* once: a second start forgets what was allocated before, and rpcmem_to_fd() no longer finds it */
+static void work_free(void) { if (s_fd < 0) rpcmem_free(S.b[3]); else { remote_register_buf(S.b[3], (int)S.sz[3], -1); munmap(S.b[3], S.sz[3]); } }
+static int share_work(void) { /* taken before all weights: no part's weights can use up the large blocks for it */
+    const uint64_t n = S.sz[3] = s_bytes(ml.vocab); mem_start(); int ok = 0; if (g_join < 0) g_join = !sj_no_pin && !access("/dev/udmabuf", R_OK | W_OK) ? 12000 : 500;
+    if (g_work && g_join > 0) { const int was = sj_no_pin; sj_no_pin = 1; const uint64_t w = sj_open(&wpool, n + JOIN_SPARE, g_join < 1000 ? g_join : 1000, 1ull << 30); sj_no_pin = was; printf("JOIN: %.0f of %.0f MB held for the shared work area after %.2f s (%s), %.0f MB swapped out\n", (double)w / 1048576., (double)(n + JOIN_SPARE) / 1048576., wpool.ms / 1e3, wpool.end, wpool.swapped / 1e6); }
+    if (g_work) { give_for(&wpool, n); ok = fill_to_2mb(n); } S.b[3] = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, (int)n); fill_free(); sj_done(&wpool); if (!S.b[3]) return -1; memset(S.b[3], 0, n);
+    printf("WORK: one area of %.0f MB for all %u parts, %s\n", (double)n / 1048576., n_parts, ok ? "begins on 2 MB" : "lies as it comes"); return rpcmem_to_fd(S.b[3]);
+}
 static int is_off; /* no connection: closed for a new one, or that one failed */
 static int connect_dsp(void);
 static int open_session(void) {
     n_ar = n_area; for (int i = 0; i < n_ar; i++) asz[i] = used[i]; ext = far_ok && n_ar > 3;
     if (ext) { struct remote_rpc_effective_domain_id q = { .domain_name = (char *)"nsp1000", .domain_name_len = 7, .session_id = 0 }; if (remote_session_control(FASTRPC_GET_EFFECTIVE_DOMAIN_ID, &q, sizeof q) || !q.effective_domain_id) { fprintf(stderr, "this DSP has no extended memory\n"); return 1; } dom = q.effective_domain_id; }
-    S.sz[3] = s_bytes(VOC); rpcmem_init(); if (unsigned_ok()) return 1;
-    for (int i = 0; i <= n_ar; i++) { uint8_t **q = i < n_ar ? ar + i : S.b + 3; const uint64_t n = i < n_ar ? asz[i] : S.sz[3]; double f0[6], f1[6]; free_mb(f0); *q = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, (int)n); free_mb(f1); if (!*q) { fprintf(stderr, "no memory for area %d (%llu bytes)\n", i, (unsigned long long)n); return 1; } if (i < 3 || i == n_ar) memset(*q, 0, n); /* the others are filled with weights */ 
-        printf("PIECES area %d: %.0f MB; free memory fell by %.0f MB in blocks of 4 MB and more, %.0f of 2 MB, %.0f of 1 MB, %.0f of 64 KB and more, %.0f smaller (below 0: it grew); %.0f of all that outside the Normal zone\n", i, (double)n / 1048576., f0[0] - f1[0], f0[1] - f1[1], f0[2] - f1[2], f0[3] - f1[3], f0[4] - f1[4], f0[5] - f1[5]); }
-    fill_areas(); S.b[0] = ar[0]; S.sz[0] = asz[0]; S.b[2] = ar[2]; S.sz[2] = asz[2]; return connect_dsp();
+    if (S.b[3] && S.sz[3] != s_bytes(VOC)) { fprintf(stderr, "the shared work area has another size\n"); return 1; } S.sz[3] = s_bytes(VOC); mem_start(); if (unsigned_ok()) return 1;
+    if (s_fd >= 0) { S.b[3] = mmap(NULL, S.sz[3], PROT_READ | PROT_WRITE, MAP_SHARED, s_fd, 0); if (S.b[3] == MAP_FAILED) { fprintf(stderr, "the shared work area cannot be mapped\n"); return 1; } remote_register_buf(S.b[3], (int)S.sz[3], s_fd); }
+    int order[AR_MAX + 1], on_2mb = 0, hit = 0, disturbed = 0, work = 0; const int have = S.b[3] != NULL; /* the work area is there already */ const uint64_t later = have ? 0 : S.sz[3]; uint64_t need = later; for (int i = 0; i < n_ar; i++) need += asz[i]; for (int i = 0; i <= n_ar; i++) order[i] = i;
+    if (g_align) { int k = 1; order[k++] = 2; if (!g_work) order[k++] = n_ar; order[k++] = 1; for (int i = 3; i < n_ar; i++) order[k++] = i; if (g_work) order[k++] = n_ar; } /* what is read little first: it uses up loose pieces */
+    int joined = 0; const int pins = !sj_no_pin && !access("/dev/udmabuf", R_OK | W_OK); if (g_join < 0) g_join = pins ? 12000 : 500; if (g_join > 0) { uint64_t most = asz[1]; for (int i = 3; i < n_ar; i++) most += (asz[i] + (2u << 20) - 1) & ~(uint64_t)((2u << 20) - 1); most += pins ? 2u << 20 : JOIN_SPARE; const uint64_t others = asz[0] + asz[2] + later; const uint64_t there = sj_open(&pool, most, g_join, others + (1ull << 30));
+        for (int i = 1; i < n_ar; i += i == 1 ? 2 : 1) { int f; uint8_t *const p = sj_take(&pool, asz[i], &f); if (p) { ar[i] = p; jfd[i] = f + 1; joined++; } } /* the output matrix and the matrices of every token first */
+        printf("JOIN: %.0f of %.0f MB in pieces of %zu KB after %.2f s and %d rounds (%s), %.0f MB swapped out; ", (double)there / 1048576., (double)most / 1048576., pool.piece >> 10, pool.ms / 1e3, pool.rounds, pool.end, pool.swapped / 1e6);
+        if (pool.hold && pool.n) { puts("no /dev/udmabuf: they go to the system heap area by area"); } else { printf("%d of %d areas of weights lie in them\n", joined, n_ar - 2); sj_done(&pool); }
+        if (g_work && there && !have) { const int was = sj_no_pin; sj_no_pin = 1; const uint64_t w = sj_open(&wpool, S.sz[3] + JOIN_SPARE, pool.got < pool.n ? 1 : 1000, /* one round only when there were too few for the weights already */ asz[0] + asz[2] + (1ull << 30)); sj_no_pin = was; printf("JOIN: %.0f of %.0f MB held for the work area after %.2f s (%s), %.0f MB swapped out\n", (double)w / 1048576., (double)(S.sz[3] + JOIN_SPARE) / 1048576., wpool.ms / 1e3, wpool.end, wpool.swapped / 1e6); } }
+    for (int k = 0; k <= n_ar; k++) { const int i = order[k]; if (i == n_ar && have) continue; if (i < n_ar && jfd[i]) { need -= asz[i]; continue; } if (i == 1 || (i > 2 && i < n_ar)) give_for(&pool, asz[i]); if (i == n_ar) { if (held(&wpool)) blocks_gone = 0; sj_done(&pool); sj_done(&wpool); } const int much = g_align && i != 0 && i != 2 && (i != n_ar || g_work), shift = much && g_align == 2 && i > 2 && i < n_ar && ((i - 3) / 2 & 1); uint8_t **q = i < n_ar ? ar + i : S.b + 3; const uint64_t n = i < n_ar ? asz[i] : S.sz[3]; double f0[6], f1[6];
+        int ok = 0; if (much) { ok = fill_to_2mb(need); if (i == n_ar) work = ok; else on_2mb += ok && !shift; hit += ok && shift && fill_take(1); } need -= n; free_mb(f0); *q = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, (int)n); free_mb(f1); if (!*q) { fprintf(stderr, "no memory for area %d (%llu bytes)\n", i, (unsigned long long)n); return 1; } if (i < 3 || i == n_ar) memset(*q, 0, n); /* the others are filled with weights */ 
+        disturbed += ok && n % (2ull << 20) == 0 && f0[2] != f1[2]; printf("PIECES area %d: %.0f MB; free memory fell by %.0f MB in blocks of 4 MB and more, %.0f of 2 MB, %.0f of 1 MB, %.0f of 64 KB and more, %.0f smaller (below 0: it grew); %.0f of all that outside the Normal zone\n", i, (double)n / 1048576., f0[0] - f1[0], f0[1] - f1[1], f0[2] - f1[2], f0[3] - f1[3], f0[4] - f1[4], f0[5] - f1[5]); }
+    if (g_align) { printf("ALIGN %d: of %d areas of weights %d begin on 2 MB, %d are shifted on purpose, %d were disturbed; %d fillers given back; the work area %s\n", g_align, n_ar - 2, on_2mb, hit, disturbed, n_filler, have ? "is there already" : work ? "begins on 2 MB" : "lies as it comes"); fill_free(); }
+    sj_done(&pool); fill_areas(); S.b[0] = ar[0]; S.sz[0] = asz[0]; S.b[2] = ar[2]; S.sz[2] = asz[2]; return connect_dsp();
 }
 /* header, table and the connection itself, on memory that is there and filled */
 static int connect_dsp(void) {
@@ -293,7 +349,7 @@ static int connect_dsp(void) {
     struct remote_rpc_control_latency lat = { .enable = 1 }; (void)remote_handle64_control(S.h, DSPRPC_CONTROL_LATENCY, &lat, sizeof lat);
     int order[AR_MAX + 1]; for (int i = 0; i <= n_ar; i++) order[i] = i; /* the largest first: the kernel puts each at a multiple of the next power of two, and a small one could lie in the middle of a large one's only place */
     for (int i = 1; i <= n_ar; i++) for (int j = i; j && (order[j] < n_ar ? asz[order[j]] : S.sz[3]) > (order[j - 1] < n_ar ? asz[order[j - 1]] : S.sz[3]); j--) { const int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t; }
-    for (int o = 0; o <= n_ar; o++) { const int i = order[o]; uint8_t *p = i < n_ar ? ar[i] : S.b[3]; const uint64_t n = i < n_ar ? asz[i] : S.sz[3]; const int fd = rpcmem_to_fd(p); if (i < n_ar) afd[i] = fd; else S.fd[3] = fd; if (fastrpc_mmap((int)dom, fd, p, 0, n, ext && i > 2 && i < n_ar ? FASTRPC_MAP_FD_DELAYED_EXTENDED : FASTRPC_MAP_FD_DELAYED)) { fprintf(stderr, "area %d cannot be mapped\n", i); return 1; } }
+    for (int o = 0; o <= n_ar; o++) { const int i = order[o]; uint8_t *p = i < n_ar ? ar[i] : S.b[3]; const uint64_t n = i < n_ar ? asz[i] : S.sz[3]; const int fd = area_fd(i); if (i < n_ar) afd[i] = fd; else S.fd[3] = fd; if (fastrpc_mmap((int)dom, fd, p, 0, n, ext && i > 2 && i < n_ar ? FASTRPC_MAP_FD_DELAYED_EXTENDED : FASTRPC_MAP_FD_DELAYED)) { fprintf(stderr, "area %d cannot be mapped\n", i); return 1; } }
     if (dspqueue_create((int)dom, 0, 16384, 16384, NULL, NULL, NULL, &S.q)) return 1; uint64_t qid = 0; dspqueue_export(S.q, &qid);
     int32_t stage = -1; uint32_t imp = 0, pwr = 0, vrc = 0, arc = 0, wt = 0, vsz = 0; uint64 vb = 0, wv = 0, sv = 0;
     uint32_t F_[8]; uint64_t Z_[8]; const int more = n_ar > 8;
@@ -310,7 +366,7 @@ static int disconnect_dsp(void) {
 }
 static int close_session(void) {
     if (is_off) { puts("CLOSE bad=1"); return 1; } /* the memory may still be mapped: the end of the program gives it back */
-    const int bad = disconnect_dsp(); for (int i = 0; i < n_ar; i++) rpcmem_free(ar[i]); rpcmem_free(S.b[3]); printf("CLOSE bad=%d\n", bad); return bad;
+    const int bad = disconnect_dsp(); for (int i = 0; i < n_ar; i++) area_free(i); work_free(); printf("CLOSE bad=%d\n", bad); return bad;
 }
 /* devices of the NPU's driver this process has open */
 static int links_open(void) { DIR *d = opendir("/proc/self/fd"); const struct dirent *e; char p[300], t[300]; int n = 0; if (!d) return -1;
@@ -324,7 +380,7 @@ static int reconnect(int a, uint8_t *to) {
 }
 /* ---- running ---- */
 static const char *kind_name(uint32_t k) { static const char *const n[] = { "", "GDN", "attention (rows)", "experts", "sum", "dense", "convolution", "attention", "output", "experts", "GDN", "inputs" }; return k < sizeof n / sizeof *n ? n[k] : "?"; }
-static double t_kind[SC3_STEP_KINDS], t_ffn[SC3_STEPS_TIMES]; static uint32_t he_last[2]; /* address of the output matrix on the NPU */
+static double t_kind[SC3_STEP_KINDS], t_ffn[SC3_STEPS_TIMES]; static int g_areas; static uint32_t st_n; static double st_least[SC3_STEPS_MAX], st_sum[SC3_STEPS_MAX]; /* --areas: us of every step of this part, over st_n single tokens */ static uint32_t he_last[2]; /* address of the output matrix on the NPU */
 static int head_after, head_waits; static struct he_est est_layers, est_head; static double head_from; /* head_after: a token is being written, its output layer's request goes out right behind that of the layers */
 static int answer(struct he_est *e, double t0, struct sc3_rsp *r) { /* e NULL: takes any time */
     const double m = e && !waits_long() ? est_get(e) : 0; int late = 0, rc = AEE_EWOULDBLOCK; uint32_t fl = 0, nb = 0, len = 0; memset(r, 0, sizeof *r);
@@ -339,23 +395,51 @@ static int run_steps(uint32_t first, uint32_t pos, uint32_t M, uint32_t n) { /* 
     if (bad || answer(M == 1u && n == ml.n ? &est_layers : NULL, t0, &r)) { fprintf(stderr, "the DSP does not answer (batch of %u at %u)\n", M, pos); _exit(1); }
     head_from = us(); last_dsp += (double)r.dsp_ticks / 19.2; if (r.status && head_waits) { struct sc3_rsp z; (void)answer(NULL, 0, &z); head_waits = 0; } if (r.status) { fprintf(stderr, "batch of %u at %u: status %d, reason %u, step %u (%s, layer %u)\n", M, pos, r.status, r.aux, r.argmax, r.argmax < ml.n ? kind_name(stp[r.argmax].kind) : "?", r.argmax < ml.n ? ml.step[r.argmax].layer : 0u); return 1; }
     const uint32_t *tk = (const uint32_t *)(S.b[3] + SC3_CHAIN_TICKS_OFF(H)); for (uint32_t i = 0; i < n; i++) t_kind[stp[first + i].kind] += tk[i] / 19.2;
+    if (g_areas && M == 1u && !first && n == ml.n) { for (uint32_t i = 0; i < n; i++) { const double t = tk[i] / 19.2; if (!st_n || t < st_least[i]) st_least[i] = t; st_sum[i] += t; } st_n++; }
     const uint32_t *tf = (const uint32_t *)(S.b[3] + SC3_PP_USE_OFF(H, g_cap)); if (M == 1u) for (uint32_t i = 0; i < SC3_STEPS_TIMES; i++) t_ffn[i] += tf[i]; if (M == 1u) memcpy(he_last, tf + 31, sizeof he_last); return 0;
 }
 static int batch(const uint32_t *ids, uint32_t pos, uint32_t M, int need /* rows asked for: 0 none, 1 the last token's, which then stands in row 0, 2 all */) { /* 0, or 1 with the reason on stderr */
-    float *res = sh ? sh->res : (float *)(S.b[3] + SC3_PP_RES_OFF(H, g_cap)); const char *en = "token_embd.weight"; for (uint32_t t = 0; t < M; t++) { floats(en, (uint64_t)ids[t] * g_own, g_own, res + (size_t)t * ml.width); memset(res + (size_t)t * ml.width + g_own, 0, (ml.width - g_own) * 4u); if (ml.emb_scale != 1.0) for (uint32_t i = 0; i < ml.width; i++) res[(size_t)t * ml.width + i] *= (float)ml.emb_scale; if (ml.emb_norm) { double z = 0; float *v = res + (size_t)t * ml.width, ep; memcpy(&ep, &ml.eps_bits, 4); for (uint32_t i = 0; i < ml.width; i++) z += (double)v[i] * v[i]; z = 1.0 / sqrt(z / g_own + ep); for (uint32_t i = 0; i < ml.width; i++) v[i] = (float)(v[i] * z); } }
+    if (head_waits) { fprintf(stderr, "the scores of the token before were not read\n"); return 1; } /* they lie in the area the first part is about to use */
+    float *res = sh && !shares() ? sh->res : (float *)(S.b[3] + SC3_PP_RES_OFF(H, g_cap)); const char *en = "token_embd.weight"; for (uint32_t t = 0; t < M; t++) { floats(en, (uint64_t)ids[t] * g_own, g_own, res + (size_t)t * ml.width); memset(res + (size_t)t * ml.width + g_own, 0, (ml.width - g_own) * 4u); if (ml.emb_scale != 1.0) for (uint32_t i = 0; i < ml.width; i++) res[(size_t)t * ml.width + i] *= (float)ml.emb_scale; if (ml.emb_norm) { double z = 0; float *v = res + (size_t)t * ml.width, ep; memcpy(&ep, &ml.eps_bits, 4); for (uint32_t i = 0; i < ml.width; i++) z += (double)v[i] * v[i]; z = 1.0 / sqrt(z / g_own + ep); for (uint32_t i = 0; i < ml.width; i++) v[i] = (float)(v[i] * z); } }
     if (g_in) { static float *f; if (!f && !(f = malloc(g_in * 4u))) DIE("out of memory"); const float by = sqrtf((float)(g_in / mi.layers) / 2.0f); ggml_fp16_t *d = (ggml_fp16_t *)(S.b[3] + SC3_STEPS_IN_OFF(H, g_cap)); for (uint32_t t = 0; t < M; t++) { floats("per_layer_token_embd.weight", (uint64_t)ids[t] * g_in, g_in, f); for (uint32_t i = 0; i < g_in; i++) f[i] *= by; ggml_fp32_to_fp16_row(f, d + (size_t)t * g_in, g_in); } }
     uint32_t todo = g_steps ? g_steps : n_all; const double t0 = us(); last_dsp = 0;
     for (uint32_t k = 0; k + 1u < n_parts && todo; k++) { const uint32_t n = todo < hp[k].steps ? todo : hp[k].steps; const struct shared_part *q = sh->part + k; if (ask_part(k, (struct ask){ 2u, pos, M, n, g_half })) return 1; todo -= n; last_dsp += q->dsp; for (uint32_t i = 0; i < SC3_STEP_KINDS; i++) t_kind[i] += q->t_kind[i]; if (M == 1u) for (uint32_t i = 0; i < SC3_STEPS_TIMES; i++) t_ffn[i] += q->t[i]; }
-    if (sh) memcpy(S.b[3] + SC3_PP_RES_OFF(H, g_cap), sh->res, (size_t)M * ml.width * 4u); const uint32_t cut = need == 2 || M == 1u || g_steps || (g_half >> 26 & 1u) ? todo : last_only(); int bad = todo ? run_steps(0, pos, M, cut) : 0;
+    if (sh && !shares()) memcpy(S.b[3] + SC3_PP_RES_OFF(H, g_cap), sh->res, (size_t)M * ml.width * 4u); const uint32_t cut = need == 2 || M == 1u || g_steps || (g_half >> 26 & 1u) ? todo : last_only(); int bad = todo ? run_steps(0, pos, M, cut) : 0;
     if (!bad && cut < todo && need) { uint8_t *r = S.b[3] + SC3_PP_RES_OFF(H, g_cap), *in = S.b[3] + SC3_STEPS_IN_OFF(H, g_cap); memcpy(r, r + (size_t)(M - 1u) * ml.width * 4u, ml.width * 4u); if (g_in) memcpy(in, in + (size_t)(M - 1u) * g_in * 2u, g_in * 2u); bad = run_steps(cut, pos + M - 1u, 1u, todo - cut); } else if (!bad && need == 1 && M > 1u) { uint8_t *r = (uint8_t *)(S.b[3] + SC3_PP_RES_OFF(H, g_cap)); memcpy(r, r + (size_t)(M - 1u) * ml.width * 4u, ml.width * 4u); } last_host = us() - t0; return bad;
+}
+/* ---- --areas: is every area of weights read equally fast? ----
+ * Every step's shortest time over the single tokens of the run, against the fastest step alike: the same work on other memory. So a format whose kernel calculates longer than it reads does not look slow, and between two times of a step the token reads all the other weights: nothing comes from a cache */
+static uint32_t next_mat(uint32_t i, uint32_t d) { while (d < n_dsc && d_step[d] != i) d++; return d; } /* of step i, from matrix d on; n_dsc: none */
+static int alike(uint32_t i, uint32_t j) {
+    const struct ms_step *a = ml.step + i, *b = ml.step + j;
+    if (a->kind != b->kind || a->flags != b->flags || a->heads != b->heads || a->kv_heads != b->kv_heads || a->head != b->head || a->rot != b->rot || a->window != b->window || a->gate != b->gate || a->kernel != b->kernel || a->width != b->width || a->act != b->act || a->experts != b->experts || a->used != b->used) return 0;
+    if ((i + 1u < ml.n ? a[1].kind : 0u) != (j + 1u < ml.n ? b[1].kind : 0u)) return 0; /* a step's time has the norm of the next one in it */
+    for (uint32_t x = 0, y = 0;; x++, y++) { x = next_mat(i, x); y = next_mat(j, y); if (x == n_dsc || y == n_dsc) return x == y; if (dsc[x].mode != dsc[y].mode || dsc[x].R != dsc[y].R || dsc[x].K != dsc[y].K || d_read[x] != d_read[y]) return 0; }
+}
+static void areas(void) {
+    static struct { double read, best; uint32_t alike; int home, more; } w[SC3_STEPS_MAX]; double all = 0, mean = 0, best = 0;
+    for (uint32_t i = 0; i < ml.n; i++) { double in[AR_MAX + 1] = { 0 }; w[i].read = 0; w[i].home = -1; w[i].more = 0; w[i].alike = 0; w[i].best = st_least[i];
+        for (uint32_t d = next_mat(i, 0); d < n_dsc; d = next_mat(i, d + 1u)) { in[dsc[d].arena_id] += d_read[d]; w[i].read += d_read[d]; }
+        for (int a = 0; a < n_area; a++) if (in[a] > 0 && (w[i].home < 0 || in[a] > in[w[i].home])) w[i].home = a; /* where most of it lies */
+        for (int a = 0; a < n_area; a++) if (in[a] > 0 && a != w[i].home) w[i].more = 1;
+        for (uint32_t j = 0; j < ml.n; j++) if (j != i && alike(i, j)) { w[i].alike++; if (st_least[j] < w[i].best) w[i].best = st_least[j]; }
+        all += st_least[i]; best += w[i].best; if (st_n) mean += st_sum[i] / st_n; }
+    for (int a = 0; a < n_area; a++) { double read = 0, t = 0, r = 0, z = 0, lo = 1e9, hi = 0; uint32_t k = 0;
+        for (uint32_t i = 0; i < ml.n; i++) if (w[i].home == a) { k++; read += w[i].read; t += st_least[i]; if (st_n && w[i].alike) { const double q = st_least[i] / w[i].best; r += q * w[i].read; z += w[i].read; if (q < lo) lo = q; if (q > hi) hi = q; } }
+        if (!k) continue;
+        printf("AREA %d of part %u: %.0f MB a token in %u steps", a, part_ + 1u, read / 1e6, k); if (st_n) printf(", %.1f GB/s", read / t / 1e3); if (z > 0) printf("; times the fastest alike: %.2f, %.2f to %.2f", r / z, lo, hi); printf(st_n ? ":" : "; steps alike:");
+        for (uint32_t i = 0; i < ml.n; i++) if (w[i].home == a) { printf(" %c", kind_name(stp[i].kind)[0]); if (!w[i].alike) printf("-"); else if (st_n) printf("%.2f", st_least[i] / w[i].best); else printf("%u", w[i].alike + 1u); if (w[i].more) printf("+"); }
+        puts(""); }
+    if (st_n) printf("AREAS of part %u: all steps %.2f ms at their shortest over %u single tokens, %.2f on average; each as fast as the fastest alike: %.2f, so better places bring %.2f ms a token at most\n", part_ + 1u, all / 1e3, st_n, mean / 1e3, best / 1e3, (all - best) / 1e3); else puts("AREAS: no single tokens, no times");
+    fflush(stdout);
 }
 /* a helper: its part of the layers, until the pipe closes */
 static int helper(int only) {
     struct shared_part *q = sh->part + part_; q->n = n_dsc; for (uint32_t i = 0; i < n_dsc; i++) { q->mode[i] = dsc[i].mode; q->read[i] = d_kind[i] == SC3_STEP_OUT ? 0 : d_read[i]; q->kind[i] = d_kind[i]; } /* only the last part's output layer is used */
-    int32_t rc = only ? plan_check() : 0; struct ask a; int is_open = 0; if (put_all(from_me, &rc, sizeof rc) || only) return rc;
+    int32_t rc = only ? plan_check() : 0; struct ask a; int is_open = 0; if (only && g_areas) areas(); if (put_all(from_me, &rc, sizeof rc) || only) return rc;
     struct he_est est = { .n = 0 }; double since = 0; int one = 0; /* the wait between a token and the next is as even as the token itself */
     while ((one ? await_fd(to_me, &est, since, 1) : (void)0, !get_all(to_me, &a, sizeof a)) && a.what != 3u) { float *res = is_open ? (float *)(S.b[3] + SC3_PP_RES_OFF(H, g_cap)) : NULL;
-        if (a.what == 1u) { rc = open_session(); is_open = !rc; } else if (a.what == 4u) { memset(ar[2], 0, asz[2]); rc = 0; } else { g_half = a.half; const size_t z = (size_t)a.M * ml.width * 4u; memcpy(res, sh->res, z); memset(t_kind, 0, sizeof t_kind); memset(t_ffn, 0, sizeof t_ffn); last_dsp = 0; rc = run_steps(0, a.pos, a.M, a.n); memcpy(sh->res, res, z); memcpy(q->t_kind, t_kind, sizeof t_kind); for (uint32_t i = 0; i < SC3_STEPS_TIMES; i++) q->t[i] = (uint32_t)t_ffn[i]; q->dsp = last_dsp; }
+        if (a.what == 1u) { rc = open_session(); is_open = !rc; if (is_open) { q->res_at = SC3_PP_RES_OFF(H, g_cap); q->work = S.sz[3]; } } else if (a.what == 4u) { memset(ar[2], 0, asz[2]); rc = 0; } else if (a.what == 5u) { areas(); rc = 0; } else { g_half = a.half; const size_t z = (size_t)a.M * ml.width * 4u; if (!shares()) memcpy(res, sh->res, z); memset(t_kind, 0, sizeof t_kind); memset(t_ffn, 0, sizeof t_ffn); last_dsp = 0; rc = run_steps(0, a.pos, a.M, a.n); if (!shares()) memcpy(sh->res, res, z); memcpy(q->t_kind, t_kind, sizeof t_kind); for (uint32_t i = 0; i < SC3_STEPS_TIMES; i++) q->t[i] = (uint32_t)t_ffn[i]; q->dsp = last_dsp; }
         one = a.what == 2u && a.M == 1u; since = us(); if (put_all(from_me, &rc, sizeof rc)) break; }
     return is_open ? close_session() : 1;
 }
@@ -371,13 +455,15 @@ static uint64_t mem_free(void) { FILE *m = fopen("/proc/meminfo", "r"); char l[1
 static int new_place(void) {
     uint32_t d = 0; while (d < n_dsc && !(d_kind[d] == SC3_STEP_OUT && d_read[d] > 0)) d++; if (d == n_dsc) return 0; const int a = (int)dsc[d].arena_id; const uint64_t n = asz[a]; if (a == 0 || a == 2) return 0;
     double t = head_us(); uint8_t *spare = NULL; int bad = t < 0; if (!bad) printf("PLACE 0: %.2f ms, %.1f GB/s\n", t / 1e3, d_read[d] / t / 1e3);
-    for (int k = 1; k <= g_places && !bad && (g_every || d_read[d] / t / 1e3 < 0.85 * MEM_GBS); k++) {
+    for (int k = 1; k <= g_places && !bad && !jfd[a] && (g_every || d_read[d] / t / 1e3 < 0.85 * MEM_GBS); k++) {
         if (mem_free() < n + (1ull << 30)) { printf("PLACE %d: not tried, too little free memory\n", k); break; }
-        const double t0 = us(); uint8_t *const p = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, (int)n), *const old = ar[a]; if (spare) { rpcmem_free(spare); spare = NULL; } if (!p) { printf("PLACE %d: no memory\n", k); break; }
+        const double t0 = us(); if (g_align) fill_to_2mb(n); uint8_t *const p = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, (int)n), *const old = ar[a]; fill_free(); if (spare) { rpcmem_free(spare); spare = NULL; } if (!p) { printf("PLACE %d: no memory\n", k); break; }
         memcpy(p, old, n); if (reconnect(a, p)) return 1; const double u = head_us(); if (u < 0) return 1; printf("PLACE %d: %.2f ms, %.1f GB/s; the move took %.0f ms\n", k, u / 1e3, d_read[d] / u / 1e3, (us() - t0) / 1e3);
         if (u > t * 1.03) { if (reconnect(a, old)) return 1; spare = p; } else { spare = old; t = u; } }
     if (spare) rpcmem_free(spare); return bad; }
-static int open_all(void) { int bad = 0; for (uint32_t k = 0; k + 1u < n_parts && !bad; k++) bad = ask_part(k, (struct ask){ .what = 1u }) != 0; if (!bad) bad = open_session() || (g_places && new_place()); if (bad) (void)end_parts(); return bad; }
+static int open_all(void) { int bad = 0; for (uint32_t k = 0; k + 1u < n_parts && !bad; k++) bad = ask_part(k, (struct ask){ .what = 1u }) != 0; if (!bad) bad = open_session();
+    for (uint32_t k = 0; k + 1u < n_parts && !bad && shares(); k++) if (sh->part[k].res_at != SC3_PP_RES_OFF(H, g_cap) || sh->part[k].work != S.sz[3]) { fprintf(stderr, "part %u lays the shared work area out differently\n", k + 1u); bad = 1; }
+    if (!bad) bad = g_places && new_place(); if (bad) (void)end_parts(); return bad; }
 static int close_all(void) { const int bad = close_session(); return end_parts() | bad; }
 static double head_dsp; /* us of the DSP in the last output layer */
 static const float *scores(uint32_t t, uint32_t *top, int all) { /* of token t of the last batch; all 0: only the highest is asked for, which the DSP finds, and the scores stay as the matrix gives them */
@@ -414,15 +500,15 @@ static int one_text(const struct text *t_) { const uint32_t *ids = t_->ids; cons
 }
 int main(int ac, char **av) {
     static uint32_t ids[262144]; uint32_t n = 0, from = ~0u, more = 0; const char *sf = NULL, *wf = NULL, *text = NULL, *runs = NULL; int only = 0; if (ac < 3) DIE("usage: steps_gen ENGINE.so MODEL.gguf [options], see the source"); so_ = av[1]; gguf = av[2]; g_av = av; g_ac = ac;
-    for (int i = 3; i < ac; i++) { const char *a = av[i], *v = i + 1 < ac ? av[i + 1] : NULL; if (!strcmp(a, "--plan")) { only = 1; continue; } if (!strcmp(a, "--every-place")) { g_every = 1; continue; } if (!v) DIE("%s: a value is missing", a); i++;
-        if (!strcmp(a, "--context")) g_ctx = (uint32_t)atoi(v); else if (!strcmp(a, "--parts")) { parts_least = (uint32_t)atoi(v); if (parts_least < 1u || parts_least > PARTS_MOST) DIE("--parts: 1 to %u", PARTS_MOST); } else if (!strcmp(a, "--helper")) { if (sscanf(v, "%u,%u,%d,%d,%d", &part_, &parts_least, &to_me, &from_me, &sh_fd) != 5) DIE("--helper: only this program itself uses it"); } else if (!strcmp(a, "--new-place")) { g_places = atoi(v); if (g_places < 0 || g_places > 16) DIE("--new-place: 0 to 16"); } else if (!strcmp(a, "--batch")) g_most = (uint32_t)atoi(v); else if (!strcmp(a, "--scores")) sf = v; else if (!strcmp(a, "--work")) wf = v; else if (!strcmp(a, "--from")) from = (uint32_t)atoi(v); else if (!strcmp(a, "--half")) g_half = (uint32_t)strtoul(v, NULL, 0); /* tests: bits of SC3_STEP_* whose matrices run in halves in batches */ else if (!strcmp(a, "--steps")) g_steps = (uint32_t)atoi(v); else if (!strcmp(a, "-n")) more = (uint32_t)atoi(v); else if (!strcmp(a, "--prompt")) text = v; else if (!strcmp(a, "--rules")) g_rules_text = v; else if (!strcmp(a, "--runs")) runs = v;
+    for (int i = 3; i < ac; i++) { const char *a = av[i], *v = i + 1 < ac ? av[i + 1] : NULL; if (!strcmp(a, "--plan")) { only = g_only = 1; continue; } if (!strcmp(a, "--every-place")) { g_every = 1; continue; } if (!strcmp(a, "--areas")) { g_areas = 1; continue; } if (!v) DIE("%s: a value is missing", a); i++;
+        if (!strcmp(a, "--align")) { g_align = atoi(v); if (g_align < 0 || g_align > 2) DIE("--align: 0 to 2"); } else if (!strcmp(a, "--join")) { g_join = atof(v); if (g_join < 0 || g_join > 60000) DIE("--join: 0 to 60000 ms"); } else if (!strcmp(a, "--share-work")) { g_share = atoi(v); if (g_share < 0 || g_share > 1) DIE("--share-work: 0 or 1"); } else if (!strcmp(a, "--join-heap")) sj_no_pin = atoi(v); else if (!strcmp(a, "--align-work")) { g_work = atoi(v); if (g_work < 0 || g_work > 1) DIE("--align-work: 0 or 1"); } else if (!strcmp(a, "--context")) g_ctx = (uint32_t)atoi(v); else if (!strcmp(a, "--parts")) { parts_least = (uint32_t)atoi(v); if (parts_least < 1u || parts_least > PARTS_MOST) DIE("--parts: 1 to %u", PARTS_MOST); } else if (!strcmp(a, "--helper")) { if (sscanf(v, "%u,%u,%d,%d,%d,%d", &part_, &parts_least, &to_me, &from_me, &sh_fd, &s_fd) != 6) DIE("--helper: only this program itself uses it"); } else if (!strcmp(a, "--new-place")) { g_places = atoi(v); if (g_places < 0 || g_places > 16) DIE("--new-place: 0 to 16"); } else if (!strcmp(a, "--batch")) g_most = (uint32_t)atoi(v); else if (!strcmp(a, "--scores")) sf = v; else if (!strcmp(a, "--work")) wf = v; else if (!strcmp(a, "--from")) from = (uint32_t)atoi(v); else if (!strcmp(a, "--half")) g_half = (uint32_t)strtoul(v, NULL, 0); /* tests: bits of SC3_STEP_* whose matrices run in halves in batches */ else if (!strcmp(a, "--steps")) g_steps = (uint32_t)atoi(v); else if (!strcmp(a, "-n")) more = (uint32_t)atoi(v); else if (!strcmp(a, "--prompt")) text = v; else if (!strcmp(a, "--rules")) g_rules_text = v; else if (!strcmp(a, "--runs")) runs = v;
         else if (!strcmp(a, "--ids")) { for (char *e; *v; v = *e == ',' ? e + 1 : e) { ids[n++] = (uint32_t)strtoul(v, &e, 10); if (e == v || n == 262144u) DIE("--ids: numbers with commas between them"); } } else DIE("unknown option %s", a); }
     if (g_every && g_places < 1) DIE("--every-place needs --new-place");
     if (g_most < 1u || g_most > 8192u) DIE("--batch: 1 to 8192"); /* sc3_ppt_reset, sc3_ppc_reset; SC3_PP_MAX_M is larger */ signal(SIGPIPE, SIG_IGN); setvbuf(stdout, NULL, _IOLBF, 0); if (only) g_steps = 0;
     g_dsp = dsp_library_version(so_); if (!only && sh_fd < 0) { /* never a connection without memory protection: using one stops the whole device */
         int before; if (nl_unsafe(NL_ROOT, &before)) { g_links = before - nl_taken("/proc"); if (g_links < 1) DIE("%s", DSP_CHIP_FULL); }
         static char lib[PATH_MAX]; char w[400]; int ver = 0; if (dsp_library(so_, 1, lib, &ver, w, sizeof w)) DIE("%s", w); }
-    far_ok = g_dsp >= 81; if (g_places < 0) g_places = far_ok ? 8 : 0; /* measured on v81 only */ sc3_ql_dsp(g_dsp); plan(); if (part_ + 1u < n_parts) return helper(only); if (g_steps > n_all) DIE("--steps: at most %u", n_all); if (only) { if (plan_check()) return 1; ms_print(&whole, stdout); bandwidth(NULL, 0); if (!n && !text) return 0; }
+    far_ok = g_dsp >= 81; if (g_places < 0) g_places = far_ok ? 8 : 0; if (g_align < 0) g_align = 1; if (g_work < 0) g_work = g_align != 0; if (g_work && !g_align) DIE("--align-work needs --align"); sc3_ql_dsp(g_dsp); plan(); if (part_ + 1u < n_parts) return helper(only); if (g_steps > n_all) DIE("--steps: at most %u", n_all); if (only) { if (plan_check()) return 1; ms_print(&whole, stdout); bandwidth(NULL, 0); if (g_areas) areas(); if (!n && !text) return 0; }
     char e[400]; v = he_vocab_open(gguf, e, sizeof e); if (text) { if (!v) DIE("%s", e); const int32_t k = he_vocab_encode(v, text, strlen(text), 1, ids, 200000); if (k < 1) DIE("--prompt: no tokens"); n = (uint32_t)k; /* with a first token if the file asks for one */ }
     if (runs) { if (n || g_steps) DIE("--runs: without --ids, --prompt and --steps"); FILE *q = fopen(runs, "r"); if (!q) DIE("%s cannot be read", runs); char l[400]; while (fgets(l, sizeof l, q)) { l[strcspn(l, "\n")] = 0; if (!*l || *l == '#') continue; if (n_txt == 64u) DIE("--runs: at most 64"); struct text *t = txt + n_txt++; *t = (struct text){ .from = ~0u, .half = g_half }; strcpy(t->line, l); char *w = strtok(l, " "); FILE *k = fopen(w, "r"); if (!k) DIE("%s cannot be read", w); if (!(t->ids = malloc(g_ctx * 4ull))) DIE("out of memory"); unsigned x; while (fscanf(k, "%u%*[, \n]", &x) == 1) { if (t->n == g_ctx || x >= ml.vocab) DIE("%s: too long, or a token that is not in the vocabulary", w); t->ids[t->n++] = x; } fclose(k);
             while ((w = strtok(NULL, " "))) { if (!strncmp(w, "from=", 5)) t->from = (uint32_t)atoi(w + 5); else if (!strncmp(w, "scores=", 7)) t->sf = strdup(w + 7); else if (!strncmp(w, "n=", 2)) t->more = (uint32_t)atoi(w + 2); else if (!strncmp(w, "batch=", 6)) t->most = (uint32_t)atoi(w + 6); else if (!strncmp(w, "half=", 5)) t->half = (uint32_t)strtoul(w + 5, NULL, 0); else if (!strncmp(w, "again=", 6)) t->again = (uint32_t)atoi(w + 6); else if (!strncmp(w, "steps=", 6)) { t->steps = (uint32_t)atoi(w + 6); if (t->steps > n_all) DIE("--runs: steps: at most %u", n_all); } else DIE("--runs: %s", w); }
@@ -432,5 +518,6 @@ int main(int ac, char **av) {
     if (open_all()) return 1;
 go:; const struct text t = { .ids = ids, .n = n, .from = from, .more = more, .half = g_half, .sf = (char *)sf, .wf = wf }; int bad = 0;
     if (!n_txt) bad = one_text(&t); else for (uint32_t i = 0; i < n_txt && !bad; i++) { printf("RUN %u of %u: %s\n", i + 1u, n_txt, txt[i].line); if (i && (bad = clear_all())) break; if (txt[i].again && (bad = reconnect(0, NULL))) break; g_half = txt[i].half; g_steps = txt[i].steps; bad = one_text(txt + i); fflush(stdout); }
+    if (g_areas && !bad) { for (uint32_t k = 0; k + 1u < n_parts; k++) bad |= ask_part(k, (struct ask){ .what = 5u }) != 0; areas(); }
     return close_all() | bad;
 }
