@@ -345,10 +345,10 @@ static void ai_banks(const struct sc3_ppa *o) { /* once a layer: the banks of th
 static void hmx_twice(uint8_t *out, const uint8_t *act, const uint8_t *wgt, uint32_t wstep, const uint8_t *bank, uint32_t pairs, uint32_t kt) {
     const uint32_t loops = kt / 32u, rem = kt % 32u, rng = rem ? TILE * rem - 1u : 0u; asm volatile("mxclracc" ::: "memory");
     for (uint32_t n = 0; n < pairs; n++, wgt += wstep, bank += 1024u) { const uint8_t *a = act, *w = wgt;
-        for (uint32_t i = 0; i < 4u; i++) asm volatile("bias = mxmem2(%0)" :: "r"((uint32_t)(uintptr_t)(bank + i * 256u) | i) : "memory");
+        BANKS(for (uint32_t i = 0; i < 4u; i++) asm volatile("bias = mxmem2(%0)" :: "r"((uint32_t)(uintptr_t)(bank + i * 256u) | i) : "memory");)
         for (uint32_t l = 0; l < loops; l++, a += 65536u, w += 65536u) asm volatile("{ activation.ub = mxmem(%0, %1):deep:cm\n weight.b = mxmem(%2, %1):deep }" :: "r"(a), "r"(65535u), "r"(w) : "memory");
         if (rem) asm volatile("{ activation.ub = mxmem(%0, %1):deep:cm\n weight.b = mxmem(%2, %1):deep }" :: "r"(a), "r"(rng), "r"(w) : "memory");
-        for (uint32_t i = 0; i < 4u; i++, out += TILE) { asm volatile("cvt.uh = acc(%0):2x1" :: "r"(1u << 15 | i << 12 | (~i & 1u)) : "memory"); asm volatile("mxmem(%0, %1) = cvt" :: "r"(out), "r"(0u) : "memory"); } }
+        for (uint32_t i = 0; i < 4u; i++, out += TILE) { BANK(bank + i * 256u, i); asm volatile("cvt.uh = acc(%0):2x1" :: "r"(1u << 15 | i << 12 | (~i & 1u)) : "memory"); asm volatile("mxmem(%0, %1) = cvt" :: "r"(out), "r"(0u) : "memory"); } }
     asm volatile("syncht" ::: "memory");
 }
 #else

@@ -40,7 +40,7 @@ INL void few_tile(HVX_Vector *d, HVX_Vector *v, HVX_Vector f, HVX_Vector odd) { 
 }
 INL HVX_Vector *few_wd(const struct sc3_pph *o, uint32_t g, uint32_t k) { return (HVX_Vector *)(o->vtcm + H1_WD + (size_t)(g / 2u) * 0x80000u + (g & 1u) * 1024u + (size_t)k * 2048u); }
 /* unit u of the first matrix at raw: columns 4 u to 4 u + 3 */
-static __attribute__((noinline)) void few_down(const struct sc3_pph *o, uint32_t u, const uint8_t *raw) {
+static __attribute__((noinline)) void few_down(const struct sc3_pph *o, uint32_t u, const uint8_t *raw) { SC3_V73_PAD(32)
     const HVX_Vector odd = Q6_Vh_vsplat_R(0xFF00), *inv = (const HVX_Vector *)(o->vtcm + H1_INV), *restrict a = (const HVX_Vector *)raw;
     for (uint32_t k = 4u * u; k < 4u * u + 4u; k++) { HVX_Vector f = few_factor(a[8], inv[0]), v[8]; /* the next tile's factors beside this tile */
         for (uint32_t g = 0; g < 8u; g++, a += 9) { HVX_Vector *d = few_wd(o, g, k); const HVX_Vector n = few_factor(a[17], inv[g + 1u]);

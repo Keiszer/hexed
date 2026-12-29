@@ -1,5 +1,5 @@
 # Functions that a library may ask for on the NPU of a Snapdragon X Elite, first generation (X1E80100, Hexagon v73; cDSP, unsigned process), as found on a Lenovo Yoga Slim 7x on 2026-12-29:
-# the Quasar library for v73 that asks for exactly these loaded there and generated text. Only names this engine uses.
+# the Quasar library for v73 that asks for exactly these loaded there and generated text. Only names this engine uses. memcmp: the library with the fast options (drafting), 2026-12-29 night.
 calloc
 compute_resource_acquire
 compute_resource_acquire_cached
@@ -47,6 +47,7 @@ __hexagon_umoddi3
 __hexagon_umodsi3
 log1p
 lrintf
+memcmp
 memalign
 memcpy
 memset

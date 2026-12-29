@@ -246,7 +246,7 @@ static int unit_step(struct sc3_pph *o, uint32_t np) {
     return 0;
 }
 /* a vector thread: step 2, step 3, then step 1 of its own pairs, whose residuals it loads and stores as pair_step does */
-static int one_step(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t np) {
+static int one_step(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t np) { SC3_V73_PAD(32)
     const uint32_t ns = tid + 1u == SC3_PPH_HVX ? 2u : 3u, all = 16u * np; uint32_t *held = &o->th[tid].held, *cur = &o->th[tid].cur, *in = o->th[tid].in, *out = o->th[tid].out, *pushed = &o->th[tid].pushed, k, lim; int rc;
     lim = get(&o->low); if ((k = claim(&o->nmid, lim)) < lim) { SC3_PPH_PART(o, tid, SC3_PPH_D_LOAD + 1u, mid_int(o, k)); set(&o->pass[k % 4u].mid, k + 1u); return 1; }
     for (uint32_t turn = 0; turn < 2u; turn++) {
@@ -300,7 +300,7 @@ static int step(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t phase) { 
         up_mul(o, m); SYNC(); atomic_store_explicit(&o->hmx, m + 1u, memory_order_release); return 1; }
     }
 }
-int sc3_pph_poll(struct sc3_pph *o, dma_ring *r, uint32_t tid) {
+int sc3_pph_poll(struct sc3_pph *o, dma_ring *r, uint32_t tid) { SC3_V73_PAD(32)
     int rc = atomic_load_explicit(&o->err, memory_order_acquire); if (rc) return rc;
     uint32_t *p = &o->th[tid].phase, *there = &o->th[tid].there; const uint32_t now = get(&o->phase);
     if (*there) { if (now == *p) return 0; *p = now; *there = 0u; }

@@ -292,11 +292,11 @@ INL int here(struct sc3_df2 *o, uint32_t s) { return get(&o->landed[s % SLOTS]) 
 /* two tiles of results from one row of input tiles; the weights in pieces of 64 KB (32 tiles), or one shorter piece; four: 4 bits a weight, pieces half as large */
 static void df2_pair(uint8_t *out, const uint8_t *act, uint8_t *const *w, uint32_t loops, uint32_t range, const uint8_t *bank, uint32_t four) {
     asm volatile("mxclracc" ::: "memory");
-    asm volatile("bias = mxmem2(%0)" :: "r"(bank) : "memory"); asm volatile("bias = mxmem2(%0)" :: "r"((uint32_t)(uintptr_t)(bank + 256u) | 2u) : "memory");
+    BANKS(asm volatile("bias = mxmem2(%0)" :: "r"(bank) : "memory"); asm volatile("bias = mxmem2(%0)" :: "r"((uint32_t)(uintptr_t)(bank + 256u) | 2u) : "memory");)
     if (four) for (uint32_t l = 0; l < loops; l++, act += 65536u) asm volatile("{ activation.ub = mxmem(%0, %1):deep:cm\n weight.n = mxmem(%2, %3):deep }" :: "r"(act), "r"(range - 1u), "r"(w[l]), "r"(range / 2u - 1u) : "memory");
     else for (uint32_t l = 0; l < loops; l++, act += 65536u) asm volatile("{ activation.ub = mxmem(%0, %1):deep:cm\n weight.b = mxmem(%2, %1):deep }" :: "r"(act), "r"(range - 1u), "r"(w[l]) : "memory");
-    asm volatile("cvt.uh = acc(%0):2x1" :: "r"(1u << 15) : "memory"); asm volatile("mxmem(%0, %1) = cvt" :: "r"(out), "r"(0u) : "memory");
-    asm volatile("cvt.uh = acc(%0):2x1" :: "r"(1u << 15 | 2u << 12) : "memory"); asm volatile("mxmem(%0, %1) = cvt" :: "r"(out + TILE), "r"(0u) : "memory");
+    BANK(bank, 0u); asm volatile("cvt.uh = acc(%0):2x1" :: "r"(1u << 15) : "memory"); asm volatile("mxmem(%0, %1) = cvt" :: "r"(out), "r"(0u) : "memory");
+    BANK(bank + 256u, 2u); asm volatile("cvt.uh = acc(%0):2x1" :: "r"(1u << 15 | 2u << 12) : "memory"); asm volatile("mxmem(%0, %1) = cvt" :: "r"(out + TILE), "r"(0u) : "memory");
 }
 #else
 void df2_pair(uint8_t *out, const uint8_t *act, uint8_t *const *w, uint32_t loops, uint32_t range, const uint8_t *bank, uint32_t four);

@@ -46,7 +46,7 @@ SC3_DSP=${SC3_DSP:-v81}
 case $SC3_DSP in
   v81|v79) ;;
   v73) # four vector units. Qwen3: four threads. Quasar: its eight shares in pairs on four threads, one of them the session's (SC3_TWINS, dsp/sc3_twin.h).
-    if [ "${SC3_UNIVERSAL:-0}" = "1" ] || [ "${SC3_QWEN4_QUASAR:-0}" = "1" ] || env | grep -qE '^SC3_(QWEN4_[A-Z0-9_]+|MULTI_PD_EXTVA|PP_BATCH)=[^0]'; then export SC3_TWINS=1; : "${SC3_PP_INT:=0}"; export SC3_PP_INT; else export SC3_HVX4=1; fi ;; # integer prompt batches: their byte loops (sc3_ib_loops.inc) are scheduled for two shifts a packet
+    if [ "${SC3_UNIVERSAL:-0}" = "1" ] || [ "${SC3_QWEN4_QUASAR:-0}" = "1" ] || env | grep -qE '^SC3_(QWEN4_[A-Z0-9_]+|MULTI_PD_EXTVA|PP_BATCH)=[^0]'; then export SC3_TWINS=1; else export SC3_HVX4=1; fi ;; # the hand-scheduled loops go in with packets split for one shift (sim-test/chip/split73.py)
   *) echo "build_sc3_session: SC3_DSP is v81, v79 or v73, not $SC3_DSP" >&2; exit 2 ;;
 esac
 sc3_given=$(env | grep -E '^SC3_[A-Z0-9_]+=' | grep -vE '^SC3_(SESSION_BUILD_DIR|DEFAULTS|QUASAR_FAST|DSP|HVX4|TWINS)=|=0?$' || true)
@@ -69,6 +69,8 @@ if [ -n "$sc3_model" ]; then
   # The same for v79 as they passed on an 8 Elite (2026-12-29), without IQ3_SCALAR, which was not measured there; TWO_STAGE only acts for a model file that asks for it. PP_FIVE: six vector units, prompt batches in five shares, one a
   # thread (sc3_pp_vec.h; 11 % faster). SC3_PP_FIVE=0: seven, as on v81
   if [ "$sc3_fast" = "1" ] && [ "$SC3_DSP" = v79 ]; then for sc3_x in PP_FIVE PP_SMALL DFLASH2 S_LEAN DF2_OWN QK_SCALAR QK_ACT_FAST PP_BYTES_FAST CALM_WAITS QK_SWITCH TWO_STAGE; do eval ": \"\${SC3_$sc3_x:=1}\"; export SC3_$sc3_x"; done; fi
+  # The same for v73 as they ran on a Yoga Slim 7x (X1E80100, 2026-12-29): integer products with one bank of zero points (sc3_pp_int.h), the hand-scheduled loops split for one shift a packet
+  if [ "$sc3_fast" = "1" ] && [ "$SC3_DSP" = v73 ]; then for sc3_x in PP_SMALL DFLASH2 S_LEAN DF2_OWN QK_SCALAR QK_ACT_FAST IQ3_SCALAR PP_BYTES_FAST CALM_WAITS QK_SWITCH TWO_STAGE; do eval ": \"\${SC3_$sc3_x:=1}\"; export SC3_$sc3_x"; done; fi
   echo "build_sc3_session: default switches for $sc3_model$([ "$sc3_fast" != "1" ] || echo ", with the fastest tested options")"
 fi
 # --- end of default switches

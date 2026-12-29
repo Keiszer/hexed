@@ -59,17 +59,27 @@ INL void int_norm(const HVX_Vector *restrict x, uint32_t step, uint32_t nv, HVX_
 }
 INL HVX_Vector to16(HVX_Vector x, HVX_Vector f) { return Q6_V_vxor_VV(Q6_Vh_vcvt_Vhf(FMULH(x, f)), SGN16); }
 #ifndef SC3_PPM_SOFT_HMX
+/* Banks of exponents and zero points: v79 and v81 hold four, chosen by the low bits of the load's address and by bits 12 and 13 of a cvt. v73 holds one, the last
+ * loaded, and takes the output tiles of the accumulator in order, as the others do (sim-test/ihmx, on the NPU of an X1E80100, 2026-12-29). There each bank is loaded
+ * right before its cvt: BANKS() loads them all up front where there are four, BANK() the one a cvt is about to use where there is one */
+#if __HVX_ARCH__ < 75
+#define BANKS(...)
+#define BANK(b, i) asm volatile("bias = mxmem2(%0)" :: "r"(b) : "memory")
+#else
+#define BANKS(...) __VA_ARGS__
+#define BANK(b, i)
+#endif
 /* nt output tiles, even; two at a time: their weights lie in turns, 1,024 bytes each for 32 inputs */
 static void hmx_int(uint8_t *out, const uint8_t *act, const uint8_t *wgt, const uint8_t *bank, uint32_t mt, uint32_t nt, uint32_t kt) {
     const uint32_t loops = kt / 32u, rem = kt % 32u, rng = rem ? TILE * rem - 1u : 0u;
     asm volatile("mxclracc" ::: "memory");
     for (uint32_t n = 0; n < nt; n += 2u) {
-        asm volatile("bias = mxmem2(%0)" :: "r"(bank + n * 256u) : "memory"); asm volatile("bias = mxmem2(%0)" :: "r"((uint32_t)(uintptr_t)(bank + (n + 1u) * 256u) | 2u) : "memory");
+        BANKS(asm volatile("bias = mxmem2(%0)" :: "r"(bank + n * 256u) : "memory"); asm volatile("bias = mxmem2(%0)" :: "r"((uint32_t)(uintptr_t)(bank + (n + 1u) * 256u) | 2u) : "memory");)
         for (uint32_t m = 0; m < mt; m++) { const uint8_t *a = act + m * kt * TILE, *w = wgt + n / 2u * kt * TILE; uint8_t *d = out + (m * nt + n) * TILE;
             for (uint32_t l = 0; l < loops; l++, a += 65536u, w += 65536u) asm volatile("{ activation.ub = mxmem(%0, %1):deep:cm\n weight.b = mxmem(%2, %1):deep }" :: "r"(a), "r"(65535u), "r"(w) : "memory");
             if (rem) asm volatile("{ activation.ub = mxmem(%0, %1):deep:cm\n weight.b = mxmem(%2, %1):deep }" :: "r"(a), "r"(rng), "r"(w) : "memory");
-            asm volatile("cvt.uh = acc(%0):2x1" :: "r"(1u << 15) : "memory"); asm volatile("mxmem(%0, %1) = cvt" :: "r"(d), "r"(0u) : "memory");
-            asm volatile("cvt.uh = acc(%0):2x1" :: "r"(1u << 15 | 2u << 12) : "memory"); asm volatile("mxmem(%0, %1) = cvt" :: "r"(d + TILE), "r"(0u) : "memory"); }
+            BANK(bank + n * 256u, 0u); asm volatile("cvt.uh = acc(%0):2x1" :: "r"(1u << 15) : "memory"); asm volatile("mxmem(%0, %1) = cvt" :: "r"(d), "r"(0u) : "memory");
+            BANK(bank + (n + 1u) * 256u, 2u); asm volatile("cvt.uh = acc(%0):2x1" :: "r"(1u << 15 | 2u << 12) : "memory"); asm volatile("mxmem(%0, %1) = cvt" :: "r"(d + TILE), "r"(0u) : "memory"); }
     }
     asm volatile("syncht" ::: "memory");
 }
