@@ -90,6 +90,17 @@ C7 HVX_Vector c7_toint(HVX_Vector h) { const HVX_VectorPair p = c7_widen(h); ret
 #define Q6_Vhf_vfmin_VhfVhf(a, b) Q6_Vhf_vmin_VhfVhf(a, b)
 #undef Q6_Vsf_vabs_Vsf
 #define Q6_Vsf_vabs_Vsf(a) Q6_V_vand_VV(a, Q6_V_vsplat_R(0x7FFFFFFF))
+/* The two IEEE half operations the steps loader needs (2026-12-29, sc3_pp_elem.c and sc3_pp_att_one.inc), over the same sf steps as the products above:
+ * a sum of halves, widened, added and narrowed once; and a pairwise product of halves into an sf sum, what vdmpy does in one step. The last steps of the
+ * sums are inexact before v79, as everywhere here: a few places of sf, never a place of hf, and the engine checks the finite ones only. */
+C7 HVX_Vector c7_hadd(HVX_Vector a, HVX_Vector b) { const HVX_VectorPair A = c7_widen(a), B = c7_widen(b);
+    return c7_narrow(Q6_Vsf_vadd_VsfVsf(Q6_V_lo_W(A), Q6_V_lo_W(B)), Q6_Vsf_vadd_VsfVsf(Q6_V_hi_W(A), Q6_V_hi_W(B))); }
+C7 HVX_Vector c7_vdpa(HVX_Vector x, HVX_Vector a, HVX_Vector b) { const HVX_VectorPair A = c7_widen(a), B = c7_widen(b);
+    return Q6_Vsf_vadd_VsfVsf(x, Q6_Vsf_vadd_VsfVsf(Q6_Vsf_vmpy_VsfVsf(Q6_V_lo_W(A), Q6_V_lo_W(B)), Q6_Vsf_vmpy_VsfVsf(Q6_V_hi_W(A), Q6_V_hi_W(B)))); }
+#undef Q6_Vhf_vadd_VhfVhf
+#define Q6_Vhf_vadd_VhfVhf(a, b) c7_hadd(a, b)
+#undef Q6_Vsf_vdmpyacc_VsfVhfVhf
+#define Q6_Vsf_vdmpyacc_VsfVhfVhf(x, a, b) c7_vdpa(x, a, b)
 #undef C7
 #endif /* before v79 */
 #ifdef SC3_CHIP_NPU /* the library itself, not the tests in the simulator */

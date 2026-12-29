@@ -20,6 +20,6 @@ for k in a:
                 if n.startswith('sf.wmpyacc'): big = max(big, abs(f(a['in.a' if n.endswith('lo') else 'in.b', k[1]][i])))
                 d = 9e9 if p != p or q != q or abs(p) == 9e999 or abs(q) == 9e999 else abs(p-q) if u is None else abs(p-q)/(big*u)
                 if d > w[2]: w[2] = d; w[3] = f'lane {i} of {k[1]}: {p!r} {q!r}'
-LIM = {'sf.wmpyacc.lo': 3, 'sf.wmpyacc.hi': 3, 'sf.widen.lo': 0, 'sf.widen.hi': 0, 'in.a': 0, 'in.b': 0, 'in.x': 0, 'in.y': 0}
+LIM = {'sf.wmpyacc.lo': 3, 'sf.wmpyacc.hi': 3, 'sf.vdpa': 24, 'sf.widen.lo': 0, 'sf.widen.hi': 0, 'in.a': 0, 'in.b': 0, 'in.x': 0, 'in.y': 0} # sf.vdpa: two products and two sums, the last inexact before v79; a wrong pairing is orders of magnitude worse
 for n, (c, d, m, s) in W.items(): ok = m <= LIM.get(n, 2 if n[0] != 'i' else 0); bad += not ok; print(f'{"ok  " if ok else "FAIL"} {n:14} {c} numbers, {d} differ, worst {m:.3g} {s}')
 print('OPS', 'FAIL' if bad else 'PASS'); sys.exit(bad > 0)
