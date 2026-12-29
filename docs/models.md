@@ -1,8 +1,9 @@
 # Models
 
-The aim is to run a wide variety of GGUF models. Today the engine behind `hexed` has **two layer sequences**, so two kinds of model run.
-`hexed` as released refuses a file of another layout and says why. A build from source with the general loader
-([development.md](development.md#models-of-the-universal-loader-in-hexed)) starts other families, too; on the NPU this was tried with one model, LFM3-1.7B.
+The aim is to run a wide variety of GGUF models. `hexed` runs Quasar with its own engine, and other models through the universal loader, if it has the rules for their
+architecture (for example Gemma 4, LFM2.5, LFM3, Muse-Glimmer, Qwen2.5, Qwen3, Qwen3.8). `hexed describe FILE` says
+whether a file runs, and why not. The other models run without drafting, one conversation at a time, and few of them
+have been run through `hexed` on an NPU.
 
 ## What runs today
 
@@ -19,7 +20,7 @@ The aim is to run a wide variety of GGUF models. Today the engine behind `hexed`
 | Free memory | see [tuning.md](tuning.md#memory) | not measured |
 | Speed and accuracy | [benchmarks.md](benchmarks.md) | [benchmarks.md](benchmarks.md#qwen3-17b) |
 | State of testing | most of the development and testing | an earlier engine version passed speed and accuracy tests; little use since |
-| In `hexed` | yes | not connected yet; needs setup data that is not published |
+| In `hexed` | yes | through the universal loader |
 
 Other fine-tunes and quantisations with exactly the same layout may run. They have not been tested.
 
@@ -37,8 +38,8 @@ program `quasar_gen` ignores them and picks the likeliest token without `--temp`
 
 ## What the engine checks
 
-A model runs only if layer count, width, head counts and sizes, vocabulary, rope base and normalisation epsilon match
-one of the two sequences, and every tensor is one the engine knows. To see it:
+A model runs only if the loader has the rules for its architecture and its tensors and sizes fit them; `hexed describe`
+asks the loader itself.
 
 ```sh
 hexed describe MODEL.gguf
@@ -69,8 +70,9 @@ Limits:
 
 ## The attention cache
 
-The cache of past tokens is 8 bit (Q8). Quasar can also keep it in 5 or 4 bits (`--cache-type-k`, `--cache-type-v`): less memory, probably a
-little less accurate ([tuning.md](tuning.md#smaller-cache)). Qwen3 uses Q8 with a correction for its keys that was fitted to Qwen3 1.7B only.
+Quasar keeps its cache of past tokens in 8 bits, or in 5 or 4 bits (`--cache-type-k`, `--cache-type-v`): less memory,
+probably a little less accurate ([tuning.md](tuning.md#smaller-cache)). Other models use `q8_0` too by default; `q5_0` and `q4_0`
+are smaller, and `f16` is there for reference ([config.md](config.md)).
 
 ## The engram table
 
@@ -80,7 +82,7 @@ See [getting-models.md](getting-models.md#the-engram-table).
 
 No dates. In rough order:
 
-- More architectures in `hexed` itself.
+- More of the supported architectures tried on the NPU.
 - More formats tested for accuracy.
 
 ## Asking for a model

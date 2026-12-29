@@ -34,13 +34,26 @@ Read once, when the model is loaded. A change needs a new start.
 | `-m, --model` | `model` |  |  | GGUF file to load |
 | `--table` | `table` |  |  | engram table, only for models with engram layers and only if it is not found by itself |
 | `-c, --ctx-size` | `ctx-size` | `32768` | 16 to 1048576 | tokens of context, prompt and answer together, rounded up to a multiple of 16; about 15 KB of memory each, 11 KB with q5_0 for keys and values |
-| `-ctk, --cache-type-k` | `cache-type-k` | `"q8_0"` | q8_0, q5_0, q4_0 | format of the cached keys; q5_0 and q4_0 save memory in long contexts and are less exact |
-| `-ctv, --cache-type-v` | `cache-type-v` | `"q8_0"` | q8_0, q5_0, q4_0 | format of the cached values; as for the keys |
+| `-ctk, --cache-type-k` | `cache-type-k` | `"q8_0"` | f16, q8_0, q5_0, q4_0 | format of the cached keys, from exact to small; f16 is not rounded and only there for reference, to compare the others with; Quasar does not have it. The ones below q8_0 save more memory in long contexts; how much accuracy they cost depends on the model |
+| `-ctv, --cache-type-v` | `cache-type-v` | `"q8_0"` | f16, q8_0, q5_0, q4_0 | format of the cached values; as for the keys |
+| `--cache-rotation` | `cache-rotation` | `"on"` | on, off | with cached keys in q8_0, q5_0 or q4_0: rotates them before they are rounded, so that a few large numbers cost less accuracy. Not for f16, which is not rounded, and not for Quasar |
 | `--compact` | `compact` | `false` |  | smaller kernels: less memory, slower |
 | `--sessions` | `sessions` | `0` | 0 to 10 | DSP sessions, 0 or 2 to 10; 0: as few as fit. More sessions are slower |
 | `--shared-memory` | `shared-memory` | `"on"` | on, off | one work area for all DSP sessions, which never work at the same time: about 560 MB less with two sessions; off: one for each, as before; also the variable `HOST_ENGINE_SHARED_MEMORY` |
 | `--ram-headroom` | `ram-headroom` |  | 0 to 64 | GB of memory that stay free beside the model; idle memory of other programs goes to zram and swap for it. Given: at least that much, or no start; otherwise 1, or what the others can give up |
 | `-t, --threads` | `threads` | `0` | 0 to 64 | threads that pack the weights while loading; 0: all |
+
+**Models other than Quasar** ignore `model-draft`, `draft-text`, `two-stage`, `compact`, `table`, `load-power-mode`,
+`threads` and `ssd-awake`, and take at most 8192 for `ubatch-size`.
+
+**Which cache format.** The cache grows with the context, not with the text: `ctx-size` tokens are set aside at the start. `q8_0` is the default of every model. `f16` is not rounded: it is there for reference, to see what another format costs a model, and Quasar does not have it. Against `f16`, `q8_0` takes 53 % of the memory, `q5_0` 34 % and `q4_0` 28 %; reading and writing are a little slower with all three.
+
+- `q8_0`: close to `f16` in every model tried here, as close as llama.cpp's own `q8_0`. The models with experts from LFM2.5 differ most: they choose another word now and then, but rate a given text the same.
+- `q5_0`: fine for Quasar, LFM, Llama 3.2 and Gemma 4; Qwen3 loses a little.
+- `q4_0`: fine for Quasar, usable for LFM and Llama 3.2; Gemma 4 loses a little, Qwen3 clearly.
+- Qwen2.5-0.5B is not usable with either of the last two.
+
+These come from short comparisons with `f16` on a few texts, so try your own texts before you rely on a small format.
 
 ## Speed, power and the SSD
 
@@ -63,6 +76,8 @@ Faster writing by guessing ahead: [drafting.md](drafting.md).
 | `-md, --model-draft` | `model-draft` |  |  | drafter's file (.df2, with its .books beside it): a small second model guesses tokens, the model checks them; faster for most texts, the same probabilities |
 | `--draft-text` | `draft-text` | `false` |  | guess from the conversation itself: text that comes again is written faster; needs no second model, and is always on with one |
 | `--draft-max` | `draft-max` | `5` | 0 to 7 | most tokens guessed at a time; 0: no drafting |
+
+Drafting works with Quasar only.
 
 ## Answers
 

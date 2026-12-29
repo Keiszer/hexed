@@ -83,7 +83,7 @@ Which model, and which defaults:
 | You give | You get |
 |---|---|
 | `SC3_QWEN4_QUASAR=1` | Quasar with its default switches |
-| `SC3_UNIVERSAL=1` | one library for Quasar and Qwen3-1.7B |
+| `SC3_UNIVERSAL=1` | one library for Quasar, every model that is a list of steps, and Qwen3-1.7B |
 | nothing, or only `SC3_x=0` | Qwen3-1.7B with its default switches |
 | other switches without the two above | exactly what you give |
 | `SC3_DEFAULTS=0` | exactly what you give, for Quasar too |

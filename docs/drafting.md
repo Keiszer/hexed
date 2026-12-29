@@ -105,7 +105,7 @@ before it loads anything else. Drafters of other kinds (DFlash 1, DSpark, EAGLE,
 | `--draft-max N` | 5 | most tokens guessed at a time, 0 to 7; 0 turns drafting off. Passages from the conversation itself: up to 7 |
 
 **Recommended: leave `draft-max` at 5.** hexed decides at every step how far to guess, by how sure the drafter is: the first guess
-needs a chance of at least 40 % to be kept, all further ones together at least 25 %. If the first is too unlikely, it writes a single token.
+needs a chance of at least 40 % to be kept, all further ones together at least 25 % (30 and 22 % on the 8 Elite). If the first is too unlikely, it writes a single token.
 
 - **Memory:** about 460 MB more, and the 254 MB of tables, which Linux can drop when memory is short.
 - **Without drafting** hexed goes on by itself, with a note in its log, if the model needs more than two DSP sessions, prompt batches are

@@ -59,7 +59,7 @@ NPU connections were free.
 ## Output layer in two stages
 
 `--two-stage FILE` (config: `two-stage`) takes a small matrix made for exactly one model file and scores only the tokens that can matter: about 1 ms less a token. It is used
-with `top-k` from 1 to 20 and no repetition penalty, and is off without a file. **No such file is shipped**, and the scripts that make one are not published yet.
+at temperature 0 or with `top-k` from 1 to 20, with no repetition or presence penalty, and is off without a file. **No such file is shipped**, and the scripts that make one are not published yet.
 
 ## Heat and battery
 

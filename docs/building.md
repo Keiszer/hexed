@@ -57,7 +57,7 @@ tar --zstd -cf out/hexed-portable.tar.zst -C out hexed-portable
 
 ## For work on the engine
 
-`HEXED=1 bash cli/quasar/build-quasar.sh OUT BUILD` also makes `quasar_gen`, a test program that answers one prompt and ends:
+`bash cli/quasar/build-quasar.sh OUT BUILD` makes `quasar_gen`, a test program that answers one prompt and ends:
 
 ```sh
 OUT/quasar_gen --help

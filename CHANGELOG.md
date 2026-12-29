@@ -2,13 +2,19 @@
 
 Earlier history is not published.
 
-## Next
+## v0.1.0-pre.5
 
+- While it answers, the engine picks up to four processor cores of one kind and keeps them out of deep sleep
+  (`HEXED_CORES=off` turns it off). Measured on the X2 Elite only.
+- Quasar's weights lie in joined memory when possible (X2 Elite).
 - Prompts are read a little faster (both chips), and draft checks are a little shorter (X2 Elite).
 - Draft checks read their table rows while the NPU computes (X2 Elite).
-- Drafting on the 8 Elite is faster.
+- Drafting on the 8 Elite is faster, and long prompts are read about 11 % faster there.
 - `hexed here` uses a copy of tmux from hexed's own folder if there is one, and says so when there is none.
-- A build from source can start other model families through the general loader (not in the release packages).
+- `hexed` runs other model families through the universal loader, too: one library and one engine for each chip.
+- `--cache-type-k` and `--cache-type-v` take `q8_0`, `q5_0` and `q4_0` for every model, and `q8_0` is the default of
+  all of them; `f16` is for reference. New setting `cache-rotation`.
+- Repaired: on the 8 Elite, Qwen3 1.7B with an `f16` cache did not start at 32,768 tokens.
 - A model's start token is put before a prompt once.
 
 ## v0.1.0-pre.4

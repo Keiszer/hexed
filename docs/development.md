@@ -39,14 +39,14 @@ differs from the table, or when the generated header is stale. Run it before cal
   Since 2026-12-25 that includes prompt batches with whole-number products (`SC3_TWO_TOK`, `SC3_PP_BATCH`, `SC3_PP_INT`, `SC3_QWEN4_QSA_BLOCKS`, `SC3_QWEN4_QSA_Q8`) and the newer options for single tokens (`SC3_QWEN4_FA_ROWS`, `SC3_QWEN4_MOE_LEAN`, `SC3_QWEN4_GDN_LAZY`, `SC3_QWEN4_MOE_STREAM`, `SC3_QWEN4_AHEAD`, `SC3_QWEN4_FA_TILES`): the recipe `q8ppahdint` of `sim-test/b.sh`. An option left out also leaves out what needs it. `SC3_QUASAR_FAST=0` builds without this group, as before.
 - No switches, or only `SC3_x=0`: Qwen3-1.7B with every optimization that applies to it, all formats and the corrected 8-bit cache. `SC3_M6_KV_Q8=0` keeps the cache in BF16.
 - Any other switch without `SC3_QWEN4_QUASAR=1`: exactly the switches given.
-- `SC3_UNIVERSAL=1`: with the group above, too. Qwen3-1.7B gives the same 992 tokens from the shared library as from its own, at the same speed (`2026-12-25-a1-q3uni-dev`).
+- `SC3_UNIVERSAL=1`: with the group above, too, and with `SC3_STEPS`: models as a list of steps (`sc3_steps.h`), which is every model but Quasar. `SC3_STEPS=0` leaves it out; programs must then be built against that library again, because the header differs. Qwen3-1.7B gives the same 992 tokens from the shared library as from its own, at the same speed (`2026-12-25-a1-q3uni-dev`).
 - `SC3_DEFAULTS=0`: exactly the switches given, for Quasar too. Use it in comparisons with older builds, or with one part left out of a partial list.
 
 GDN, MoE, hyper-connections, chained layers and the lean cache work on Qwen4's blocks, so they do nothing for Qwen3. A new optimization that becomes a default belongs in the list at the top of the script.
 
 ### One library for every model
 
-`SC3_UNIVERSAL=1` builds the Quasar library, its fast options included, with Qwen3-1.7B's corrected cache as well; each session's header picks the model. `cli/build-universal.sh OUT ENGINE_BUILD` puts it in one folder with `hexrun`, which reads a GGUF's settings and tensors (`cli/model_info.c`), never its file name, and starts the right program:
+`SC3_UNIVERSAL=1` builds one library for Quasar, for every model that is a list of steps and for Qwen3-1.7B's older program; each session's header picks the model. What only suits a list of steps (Q4_0 and Q4_K in 8 bits, more than 4,096 inputs in 8 bits: `sc3_qk_more`) is off in Quasar's sessions, whose results are to stay the same to the last bit. `sim-test/qk/choice.sh` checks that choice. `cli/build-universal.sh OUT ENGINE_BUILD` puts it in one folder with `hexrun`, which reads a GGUF's settings and tensors (`cli/model_info.c`), never its file name, and starts the right program:
 
     hexrun --model M --describe      what the model needs, and what is missing if it cannot run
     hexrun --model M --prompt TEXT   run it (Quasar also needs --table)
@@ -68,6 +68,10 @@ The v79 library ran on a Snapdragon 8 Elite (2026-12-26 and 27) and on the NPU o
 - **Six vector units.** The steps cut their work into eight fixed shares (64 rows of an expert, 256 hidden values, two heads). With `SC3_TWINS` (always with v79) the eight shares stay, but two of them can live on one thread and
   change over wherever one waits for a thread or a transfer (`dsp/sc3_twin.h`, `sc3_twin.inc`). A new loop that waits for another thread needs `SC3_YIELD()`, or it hangs for ever when both shares sit on one thread. Same tokens as
   with eight threads; on an X2 (IQ3_S, 60 tokens, 2 sessions) 27.9 tokens/s with six and 38.8 with eight. `QUASAR_THREADS=6` tries it with a v81 library built with `SC3_TWINS=1`.
+- **Prompt batches in five shares** (`SC3_PP_FIVE`, on by default for v79; `SC3_PP_FIVE=0` leaves it out). Batches have seven vector shares and one for the matrix unit; on six threads two threads have two shares each, and the others wait for them.
+  With five, every thread has one. The ways for up to 8 tokens (checks of drafts, `SC3_PP_SMALL`) are cut for seven and keep them, so with both switches the number is a variable, `sc3_pp_vec_now`: `SC3_PP_VEC_SET` before a request's first step, while no
+  other thread is at work. Sizes take `SC3_PP_VEC_MOST` (room for every share) or `SC3_PP_VEC_LEAST` (the largest part a share can get). A new kind of batch step needs its number in `sc3_tok_share` or `SC3_STEPS_FIVE`: a step that is not listed there gets the
+  worker's number, and the wrong thread drives the matrix unit. On a Snapdragon 8 Elite (2026-12-29, three starts each in turns, 26,342 tokens in batches of 4,096): 1,309 tokens/s with seven, 1,457 with five.
 - **Memory.** Weights cannot go to swap, other programs can. If less is available than the model needs and 1 GB beside it (`--ram-headroom`), `he_room.h` has idle memory of other programs moved to zram and swap, first through the user's
   control groups (`memory.reclaim`), else with a helper that takes DMA memory piece by piece and gives it back. The helper uses up nearly all free memory for a moment, so below v81
   it runs only if the least that a start needs is missing, not for the usual reserve of 1 GB; that may then be smaller. The need of `he_plan.h` was compared on an X2 (IQ3_S, 7 sessions): 17.3 GB calculated without what is kept to spare, 16.8 to 17.5 used.
@@ -235,7 +239,11 @@ On the DSP (IQ3_S, `2026-12-23-a1-quasar-iq3s-load-dev` and `2026-12-23-a1-quasa
 
 ## Key and value cache
 
-`--cache-type-k TYPE` and `--cache-type-v TYPE` (Qwen4 models) choose how the attention's cached keys and values are stored: `q8_0` (the default), `q5_0` or `q4_0`, each for itself. Per token and attention layer the rows take 1,152 bytes with both in `q8_0`, 704 in `q5_0` and 576 in `q4_0`; the row search beside them stays at 362. The gain is memory, not speed. Rounding is ggml's (one scale for 32 numbers); the layout of a group of four rows and the functions that store and unpack it are in `candidate/engine/sc2/sc3_kv_rows.h` and `sc3_session_dsp/sc3_kv_rows.c`. A saved state holds the types it was written with and is refused with others. All attention paths read all types; the ordinary one, taken when the key or value matrix is not in the usual format, unpacks every row for every token and is slower with `q5_0` and `q4_0`. Tests: `sim-test/kvrows/run.sh`, and `KIND="K V"` (0, 1, 2 for 8, 5, 4 bits) with `sim-test/ppfa/run.sh` and `sim-test/fa-early/run.sh`.
+`--cache-type-k TYPE` and `--cache-type-v TYPE` choose how the attention's cached keys and values are stored, each for itself. `q8_0` is the default of every model; `q5_0` and `q4_0` are smaller. The universal loader also has `f16`, which is not rounded and only there for reference: comparisons with a reference engine's scores, or with older results of this one, need `--cache-type-k f16 --cache-type-v f16`.
+
+Qwen4 models: per token and attention layer the rows take 1,152 bytes with both in `q8_0`, 704 in `q5_0` and 576 in `q4_0`; the row search beside them stays at 362. The gain is memory, not speed. Rounding is ggml's (one scale for 32 numbers); the layout of a group of four rows and the functions that store and unpack it are in `candidate/engine/sc2/sc3_kv_rows.h` and `sc3_session_dsp/sc3_kv_rows.c`. A saved state holds the types it was written with and is refused with others. All attention paths read all types; the ordinary one, taken when the key or value matrix is not in the usual format, unpacks every row for every token and is slower with `q5_0` and `q4_0`. Tests: `sim-test/kvrows/run.sh`, and `KIND="K V"` (0, 1, 2 for 8, 5, 4 bits) with `sim-test/ppfa/run.sh` and `sim-test/fa-early/run.sh`.
+
+Universal loader: keys and values lie as the matrix unit's tiles, 32 positions and 32 numbers of a head. In half precision a tile takes 2,048 bytes, in `q8_0` 1,088, in `q5_0` 704, in `q4_0` 576. Each position has a scale for every 32 numbers, so a row is rounded once, whether a batch or a single token stores it. Packed tiles are loaded into the ends of their places in VTCM and unpacked there; the arithmetic is the same for all formats. Layers that read the keys and values of another layer (Gemma 4 E2B) need its format, which the engine checks. Before keys are rounded, they and the queries go through a Walsh-Hadamard matrix (`spread()` in `sc3_pp_att.c`), as in llama.cpp: products of the two stay the same, and a few large numbers no longer take the codes from the other 31 under their scale. That happens once a token and head, not once a cached position. `--cache-rotation off` leaves it out (`plain_keys` in the layer's table); keys in `f16` are never rotated. Code: `sc3_session_dsp/sc3_kv_tiles.h`, `sc3_pp_att.c`; tests: `sim-test/steps/att.sh` (cases with `+` and a digit each for keys and values, `p` for keys not rotated), `sim-test/steps/area.sh`.
 
 ## Power level
 
@@ -437,14 +445,13 @@ Qualcomm's tools are x86-64 programs. Run them through FEX (`/usr/bin/FEX TOOL .
 
 ## Drafting with DFlash2 (off by default)
 
-A small second model proposes a few tokens, the target checks them in one request, and only what passes is kept. Needs a library built with `SC3_PP_SMALL=1 SC3_DFLASH2=1` (on by default for v81); without them nothing of this is compiled, and without `QUASAR_DFLASH` it does nothing.
+A small second model proposes a few tokens, the target checks them in one request, and only what passes is kept. Needs a library built with `SC3_PP_SMALL=1 SC3_DFLASH2=1` (on by default for v81 and v79); without them nothing of this is compiled, and without `QUASAR_DFLASH` it does nothing.
 
 - **Parts.** `SC3_PP_SMALL`: batches of 2 to 8 tokens with kernels of their own (`sc3_pp_small.h` names the parts), drafts that can be taken back (`SC3_PP_DRAFT` in the mode of `SC3_OP_QWEN4_CHAIN_BATCH`), and the output layer for every token of a draft (`SC3_PP_SCORES`). `SC3_DFLASH2`: the drafter itself (`sc3_dflash2.*`, `SC3_OP_QWEN4_DRAFT` = 21), in the session with the output layer.
 - **Taking back.** There is no request for it: the position of the next request tells how many tokens of the last draft stay.
 - **Which tokens stay.** `cli/quasar/he_draft.h`: a token x drawn from the drafter's probabilities q stays with min(1, p(x) / q(x)); otherwise one is drawn from what p has more than q. The text keeps the target's probabilities. Whether to go on drafting is decided before a token is drawn, never from the token itself: anything else would change them.
 - **Weights.** `df2_short` and `df2_pack` make the drafter's file from its `.safetensors`.
 - **Use:** `--model-draft FILE.df2` (hexed: also in its config file) with the selector's two tables beside it as `FILE.books`, and `--draft-max N` (5; 0: off). In `quasar_gen` also `QUASAR_DFLASH=FILE.df2 QUASAR_DFLASH_BOOKS=FILE.safetensors`; `QUASAR_DFLASH_MOST` (5; 0 = single tokens chosen the same way), `_FIRST` (0.4), `_LIMIT` (0.25) and `_TEMP` (0.8, the drafter's temperature against the model's): how likely the first and the further tokens have to be, `_TOPK` (20), `_LOG`. `QUASAR_DRAFT_RULE` (0) decides how long a draft gets: 0 those two limits; 1 a guess has to bring more tokens than its time brings otherwise, by the measured times of checks of 1 to 8 tokens (X2 Elite), the speed of the answer so far and how many guesses stayed in it lately. `0,1` takes them in turns, an answer each. At temperature 0 drafts of the drafter keep the limits.
-- **Fast cores** (`cli/quasar/he_cores.h`, off by default): `QUASAR_FAST_CORES=1` keeps the threads that pass a token between the NPU sessions on the fast cores that the user and the power profile allow; `=N` switches it on and off every N requests and prints the time outside the NPU for both. For power-saving profiles, in which Linux may prefer the slow cores. Not measured yet.
 - **In hexed:** `Sampler::judge` keeps or replaces a drafted token, so every setting of a request counts. The drafter's own context belongs to the conversation in the engine: going back or changing over makes it anew from what this session has read (about 60 ms at most). `STATE_SYNC` with `SC3_SYNC_AT` tells how many tokens a state holds before it is saved. Tokens go out one by one, spread over a step (`hx_pace`). Without two DSP sessions, batches of 128 or enough memory it writes without drafting.
 - **Not yet:** one session or more than two, other targets than Quasar, NPUs before v81 (the waiting loops of the small batches have no `SC3_YIELD`), making the `.df2` and `.books` files from a download.
 - **Tests.** `sim-test/df2` (drafter; `judge.py`: the rule for keeping tokens), `sim-test/ppgdn/undo.sh`, `sim-test/ppfew`, `sim-test/moefew`.
@@ -536,6 +543,47 @@ So the gain is in reading (2.4 %, in each of the six batches), and most of it co
 
 Each session's log says how many areas are in place: `ALIGN 1: 16 of 16 areas of weights begin on 2 MB, ...`. Test on this computer's real memory, without the NPU: `cli/quasar/test/align_test.c` (its head says how). NPU test (script not published), parts `o b s w` (off, the defaults, all shifted, work area alone shifted).
 
+## Weights in joined memory (`QUASAR_JOIN`, on from v81 on)
+
+After hours of use the free memory is scattered. The system heap then hands out 64 KB and 4 KB, no area begins on 2 MB, and `QUASAR_ALIGN` cannot help: on 2026-12-29 1 of 16 areas of a session was in place, where it had been 16 of 16 the evening before. Single tokens had become up to 0.9 ms slower in the same hours. Scattered memory costs time, as shown below, but not reliably for single tokens.
+
+- `QUASAR_JOIN=MS`: the kernel joins free memory into pieces of 2 MB (`sc3_heap_join.h`, as in the universal loader), at most MS milliseconds a process. 12000 is the default from v81 on, 0 (not) before, where it has not been measured, and in the stand-in.
+- Only what the NPU reads and never writes lies in them: weights, experts, drafter, small matrix of the output layer (`sc3_area_join.h`). States and tables come from the heap. The shared work area comes from the heap, too; the kernel is only asked for large blocks before.
+- Two processes: one after the other. The first takes what every token reads, holds back as much for the second, then its experts.
+- An area without pieces, or a system without `/dev/udmabuf`, goes the old way. Only speed depends on it.
+- The log says `JOIN: 16 of 16 areas of weights in pieces of 2 MB; ...`.
+
+Tests without the NPU: `cli/quasar/test/join-check.sh OUT` (this computer's real memory, scattered on purpose; places, bytes and return of the memory; three planted faults), `lean-check.sh` with `VARIANTS=join` (scores), fault `join-twice` of `lean-mutants.sh`. At QUASAR's size on scattered memory: 32 of 32 areas in 1 s, 0 of 32 without; with other programs at work 9.7 s and 237 MB swapped out.
+
+NPU: `a script not published`, part `j`: off, on, on, off with one library, memory scattered anew before each load by `cli/quasar/test/scatter.c` (every 128 KB one page is kept, 0.8 GB in all). That is worse than real use, so the gain there is an upper limit.
+
+Measured on the X2 (2026-12-29 03:17 to 03:20, library 49, 24,576 tokens read, 420 single tokens, 500 in checks of 5, no drafter, the same bytes in all four):
+
+| | Off | On | On | Off |
+|---|---|---|---|---|
+| Areas of weights in large blocks | 2 of 32 | 12 of 32 | 32 of 32 | 1 of 32 |
+| Single token, median | 25.31 ms | 24.73 ms | 24.42 ms | 25.46 ms |
+| Check of 5 tokens, median | 44.73 ms | 45.36 ms | 43.78 ms | 44.60 ms |
+| Batch of 4,096, median | 1,810 ms | 1,849 ms | 1,803 ms | 1,846 ms |
+
+The same test again (03:34 to 03:37, all areas joined in both loads, in 0.6 to 1.9 s with 7 to 78 MB swapped out):
+
+| | Off | On | On | Off |
+|---|---|---|---|---|
+| Areas of weights in large blocks | 1 of 32 | 32 of 32 | 32 of 32 | 5 of 32 |
+| Single token, median | 24.68 ms | 24.92 ms | 24.48 ms | 24.88 ms |
+| Check of 5 tokens, median | 44.19 ms | 43.81 ms | 43.71 ms | 44.38 ms |
+| 25,076 tokens read | 15,469 ms | 15,073 ms | 15,098 ms | 15,227 ms |
+
+(The first test read them in 15,267, 15,514, 15,117 and 15,423 ms.) All eight loads, four without and the three with all areas joined; the errors are those between loads, which the +- within a load (0.03 to 0.1 ms) does not show:
+
+- Checks of 5 tokens: 44.48 -> 43.77 ms, -0.71 +- 0.12 ms (-1.6 %); no load with it is slower than any without.
+- Reading: 1,634 -> 1,661 tokens/s (+1.7 %); the same holds.
+- Single tokens: -0.48 +- 0.24 ms, NOT clear: the ranges overlap (24.68 to 25.46 against 24.42 to 24.92), and the second test alone shows nothing. The first test's "up to 1 ms" did not repeat. Loads without it differ by 0.8 ms although the memory was scattered alike, so something else decides about single tokens, too.
+- The one load that was joined in part (12 of 32) had no gain in checks (45.36 ms) and reading. It had stopped early ("too much swapped out for what was joined", 256 and 364 MB); that happened in one of four loads.
+
+The installed package 2efc1c83 in hexed, as the user runs it (03:31, one load: drafter, two stages, 200,000 tokens of context, cache in 4 bits; 8.3 GB free in large blocks): ten answers with the usual endings, no fault; 60 to 101 tokens/s, a prompt of 9,909 tokens at 2,417 tokens/s. Two hours before, on a scattered laptop, 56dbb9c7 needed 1.0 ms more a single token and 1.7 to 2.6 ms more a check: the new parts and the restart in between together, not to be told apart here. In hexed the lines `JOIN` and `ALIGN` of the sessions go to files that are gone at the end, so this run does not say how many areas were joined.
+
 ## Early requests to the second session (`QUASAR_EARLY`, on)
 
 The model lies in two NPU sessions that take turns. Session 1 used to get its request only after session 0 had answered; now the program sends it while session 0 is still at work, and the engine starts it the moment the fast memory is free.
@@ -551,11 +599,53 @@ The model lies in two NPU sessions that take turns. Session 1 used to get its re
 
 Measured on the X2 Elite (2026-12-27, IQ3_S): 24.63 to 24.42 ms a token without a drafter, 1,800 tokens byte-equal. Tests without the NPU cover scores, requests that come too early and planted faults (scripts not published).
 
+## Cores (`cli/quasar/he_cores.h`, `HEXED_CORES`, on)
+
+While it answers, the engine works on up to four processor cores of one kind, for every model. The NPU does the calculating; the processor hands a token from process to process, and each time a core has to wake up and see it.
+
+- **Which ones:** the fastest kind that has at least two cores the user (`taskset`) and the power profile allow; those that share a cache first. Cores of one kind are within 10 % of the best of them by the kernel's `cpu_capacity`, or by the highest clock where the capacities say nothing. Kinds are never mixed, and a single prime core above the others (many phone chips) is left out. On the X2 Elite: 4 of 12 fast cores, in Power Saver the 2 that it leaves.
+- **When:** asked again before every request, so a change of the power profile counts from the next answer on. Loading a model uses all cores. hexed's server itself is not bound.
+- **Each process that runs a part of the model has cores of its own** among them (two of four, one of two). It watches for its answer, and two that watch on one core wait for each other's time slice. Helper threads of a request may use all chosen cores (`cores_helper()`): one that starts later would otherwise begin on the core of the thread that waits for it.
+- **Kept awake:** a thread on each chosen core asks for a wake-up every 0.8 ms, so the core stays in light sleep (1 us to wake up instead of 500). Only while a request is at work; 0.3 % of the core, no rights needed. What it costs in battery power is not measured.
+- **Settings:** `HEXED_CORES` is `auto`, `off`, or how many cores at most (1 also takes a single prime core); in the settings file under `env`. `HEXED_CORES_AWAKE=0` lets them sleep. `HEXED_CORES=turns` is for tests: free, chosen, chosen and awake, one request each.
+
+Measured from outside (threads moved by `a script not published`, one load, 2026-12-29, X2 Elite, QUASAR IQ3_S, 4 GHz limit, plugged in, two answers each, all texts equal). Tokens/s:
+
+| Cores | Without drafting | With drafting | 9,342 tokens read |
+|---|---|---|---|
+| free (0-17) | 49.7 | 107.9 | 2,276 |
+| 4 fast, awake | 49.7 | 107.5 | 2,365 |
+| 2 fast, awake | 48.0 | 106.9 | |
+| 1 fast, awake | 48.2 | 105.3 | 2,319 |
+| 2 efficient, awake | 49.5 | 106.5 | 2,362 |
+| Power Saver, free (0-7) | 49.4 | 106.8 | |
+| Power Saver, 2 fast | 48.9 | 107.4 | |
+| Power Saver, 2 fast, awake | 48.0 | 106.5 | |
+| Power Saver, 1 fast, awake | 47.9 | 105.0 | |
+
+The time on the NPU was the same everywhere (20.9 ms a single token). What one core loses, and what two lost here, is one gap: from the moment the second process has its answer until the first goes on, 25 us as a rule, 530 to 920 us where both watched on one core. Cores of their own for each process are the answer to that and came after this measurement. Two efficient cores beat a single fast one, hence the rule for single prime cores.
+
+Then the engine by itself (`HEXED_CORES=turns`, `TURNS=1 a script not published`, one load, 2026-12-29, four answers each, all texts equal, no fault). Tokens/s, and behind it the mean time outside the NPU a step in ms:
+
+| Where | Drafting | Free, as before | Chosen | Chosen and awake (default) |
+|---|---|---|---|---|
+| Full speed | off | 48.8 (0.52) | 49.7 (0.20) | 49.6 (0.21) |
+| Full speed | on | 107.6 (0.60) | 107.7 (0.46) | 107.9 (0.46) |
+| Power Saver | off | 48.6 (0.67) | 49.2 (0.39) | 49.3 (0.31) |
+| Power Saver | on | 106.7 (0.74) | 107.2 (0.64) | 107.5 (0.57) |
+| Power Saver, three programs of 40 % beside it | off | 48.1 (0.89) | 48.9 (0.51) | 49.2 (0.41) |
+| the same | on | 105.5 (0.95) | 106.5 (0.80) | 107.2 (0.65) |
+
+9,343 tokens read, two passes each: full speed 3.94 and 4.03 s free, 4.17 and 3.94 chosen, 4.18 and 4.03 awake (together with the first load no difference); Power Saver 4.01 and 4.02 free, 4.19 and 4.19 chosen, 4.04 and 4.04 awake. Not measured: on battery, the Snapdragon 8 Elite, models of the general loader.
+
+Test: `cli/quasar/test/cores_test.c` (13 made-up processors, a real request with a child process, 8 planted errors).
+
 ## Models of the universal loader in hexed
 
-`cli/steps/steps_serve.h` makes `steps/hexed-engine` of the universal loader: the same protocol as Quasar's engine program (`cli/hexed/engine_protocol.h`), one conversation at a time. hexed keeps no list of models: `hexed-engine --model FILE --check` makes the plan without the NPU and prints `runs` or `NO: reason` (`cli/hexed/engine_ask.cpp`).
+`hexed-engine` is one program for all models. `cli/engine/engine_main.c` reads the head of the model file and hands over to one of two drivers: `cli/quasar/quasar_gen.c` for layers with GDN, experts, hyper-connections and an engram table, `cli/steps/steps_gen.c` (the universal loader) for everything else. It goes by the tensors in the file, not by names. `cli/steps/steps_serve.h` gives the loader the same protocol as Quasar's driver (`cli/hexed/engine_protocol.h`), with one conversation at a time. hexed keeps no list of models: `hexed-engine --model FILE --check` makes the plan without the NPU and prints `runs` or `NO: reason` (`cli/hexed/engine_ask.cpp`).
 How an answer is taken apart (reasoning, tool calls) follows from the markers in the vocabulary (`cli/hexed/answer.cpp`), not from the model's name.
 
-- Build: `HEXED=1 cli/steps/build-steps.sh OUT ENGINE_BUILD`, the engine built with `SC3_STEPS=1`. Package: `STEPS_BUILDS="BUILD..." cli/hexed/dist.sh ...`.
-- Tests without an NPU: a check that conversations gone back in give the answers of a prompt read anew (script not published), and `cli/hexed/test/all.sh`.
+- Build: `HEXED=1 cli/quasar/build-quasar.sh OUT ENGINE_BUILD`; both drivers go into one program, each with its `main` renamed and all its other names hidden. `cli/steps/build-steps.sh` makes `steps_gen` alone, for development. Package: `cli/hexed/dist.sh OUT ENGINE_BUILD...`, one library and one program for each NPU.
+- Which driver a file gets, without an NPU: `cli/engine/test/pick.sh OUT MODEL...`.
+- Tests without an NPU: a check (script not published) that conversations gone back in give the answers of a prompt read anew, and `cli/hexed/test/all.sh`.
 - Known limit: the work of Gemma 4's chat template grows with the square of the messages; between 1,000 and 2,000 messages it goes over the limit for templates and the request is refused.

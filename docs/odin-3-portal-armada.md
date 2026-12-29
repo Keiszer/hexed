@@ -88,8 +88,8 @@ Still in the container:
 
 ```sh
 cd ~
-curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.4/hexed-v0.1.0-pre.4-linux-arm64.tar.gz
-tar -xzf hexed-v0.1.0-pre.4-linux-arm64.tar.gz
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.5/hexed-v0.1.0-pre.5-linux-arm64.tar.gz
+tar -xzf hexed-v0.1.0-pre.5-linux-arm64.tar.gz
 ~/hexed/hexed-engine --npu
 ```
 
@@ -116,5 +116,5 @@ D=~/Downloads/Swift-Qwen4-35B-A3B-QUASAR-IQ2_XXS
 
 ## What to expect
 
-About 24 tokens per second writing and about 1,270 reading a prompt of 9,348 tokens; loading 12 to 13 seconds (measured with pre.3). All figures:
+About 24 tokens per second writing and about 1,270 reading a prompt of 9,348 tokens; loading 12 to 13 seconds (test builds, pre.3 and pre.4). All figures:
 [benchmarks.md](benchmarks.md#v010-pre4-on-the-8-elite). Why only some NPU connections are used: [snapdragon-8-elite.md](snapdragon-8-elite.md#why-only-some-connections-are-used).
