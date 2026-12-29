@@ -834,6 +834,8 @@ static inline int sc3_pp_size_ok(uint64_t z, uint64_t base, uint32_t flags) {
 #define SC3_PP_PICK_INT 128u /* the same place, with SC3_PP_LEVELS and SC3_PP_QUICK: the scores for the choice of rows are products of whole numbers, the pooled keys in 8 bits as the one-token step has them. Rounding differs, so pools with nearly the same score change places */
 #define SC3_PP_ADD_DMA 256u /* the same place: a block's results that no mix takes up (before the engram step, after the last layer) are added to residuals that come and go by DMA. The same bytes */
 #define SC3_PP_ENG_FAST 512u /* the same place, not for a draft: the engram step's vector loops in the DSP's own number format. Other last digits */
+#define SC3_PP_SOFT_TWO 2048u /* the same place: the softmax of attention over lists in whole numbers takes two pairs of tokens at a time, the maximum of the second in the loop that makes the weights of the first. The same bytes */
+#define SC3_PP_KV_TABLE 1024u /* the same place, with SC3_PP_DIRECT: where the values, or keys and values, have 4 bits, attention over lists looks the finished bytes up in tables. The same bytes */
 #define SC3_PP_DIRECT    8u /* the same place: attention over lists with whole numbers takes rows in 5 and 4 bits apart while it arranges them, not before. The same results */
 #ifdef SC3_DFLASH2
 /* The drafter's memory (sc3_dflash2.h), the last bytes of a session with SC3_MA_FLAG_DF2, page-aligned: what it reads from the target, fp16[2048][5][2048], the row of position p

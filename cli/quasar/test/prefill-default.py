@@ -1,4 +1,4 @@
-"""prefill-default.py BUILD OUT: how prompts are cut (QUASAR_PREFILL), on the CPU stand-in (mock-build.sh with HEXED=1 HS_FAULTS=1): without the variable (15215, on chips before v81 111), with 0, and with a library that refuses
+"""prefill-default.py BUILD OUT: how prompts are cut (QUASAR_PREFILL), on the CPU stand-in (mock-build.sh with HEXED=1 HS_FAULTS=1): without the variable (113519, on chips before v81 111), with 0, and with a library that refuses
 batches of odd size (MOCK_BUG=66), and with the end of a prompt in one step (4), which the stand-in does not take: the usual way must follow, once and for all. The stand-in reads token by token, so all scores must be the same bytes, and only the cuts differ. turns: another largest batch for every prompt (QUASAR_BATCH_TURNS)."""
 import os, re, sys
 from concurrent.futures import ThreadPoolExecutor

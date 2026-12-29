@@ -14,7 +14,7 @@ P
 [ -z "${LISTS:-}" ] || LD="-DLISTS=$LISTS -DSC3_PPA_ALL=${LISTS}u -DSC3_PPA_SLOTS=${SLOTS:-24}u -DSC3_QWEN4_QSA_BLOCKS=1"; export LD
 # KIND="K V": the cached keys and values in 8 (0), 5 (1) or 4 (2) bits; faults for them: k-flush | k-stride | k-unpack
 [ -z "${KIND:-}" ] || { export KINDK=${KIND% *} KINDV=${KIND#* }; LD="$LD -DKIND=$((KINDK + KINDV * 65536))u"; }
-# EXTRA: more for the compiler: -DHELP=1, -DDIRECT=1, -DKVONLY=1 (see main.c)
+# EXTRA: more for the compiler: -DHELP=1, -DDIRECT=1, -DTABLE=1 (with it and KIND="2 2": tables), -DTWO=1 (two rows of the softmax at a time), -DKVONLY=1 (see main.c)
 LD="$LD ${EXTRA:-}"
 export I="${FIVE:+-DSC3_PP_FIVE=1} $LD -I$S -DSC3_QWEN4_QUASAR=1 -DSC3_ALL_FORMATS=1 -DSC3_PP_DMA_ONE=1 -DSC3_QWEN4_MOE_POOL=1 -DSC3_QWEN4_MOE_OPT=1 -DSC3_PPM_SOFT_HMX=1 ${INT:+-DSC3_PP_INT=1} ${LEAN:+-DLEAN=1} -I$W/sc2 -I$P -I$W/dsp -I$Q -I$Q/.. -I$SDK/incs -I$SDK/incs/stddef" F="-mcpu=v81 -mv81 -mhvx=v81 -mhmx -fvectorize -fno-zero-initialized-in-bss -G0 -fdata-sections -fpic -mllvm -enable-xqf-gen=true -O2 -fPIC -w"
 ${X86-/usr/bin/FEX} $B/hexagon-clang $F $I -c gemv_kernels.c -o gk.o & ${X86-/usr/bin/FEX} $B/hexagon-clang $F -fno-lto $I -c $P/sc3_quasar_kern.c -o qk.o & ${X86-/usr/bin/FEX} $B/hexagon-clang $F $I -c $W/dsp/elem_hvx.c -o el.o & ${X86-/usr/bin/FEX} $B/hexagon-clang $F -fno-lto -DSC3_QWEN4_FA=1 -DSC3_QWEN4_FA_OPT=1 $I -c $P/sc3_qwen4_fa_opt.c -o fa.o & ${X86-/usr/bin/FEX} $B/hexagon-clang $F -fno-lto -DSC3_QWEN4_FA=1 -DSC3_QWEN4_FA_OPT=1 $I -c $P/sc3_kv_rows.c -o kv.o & wait

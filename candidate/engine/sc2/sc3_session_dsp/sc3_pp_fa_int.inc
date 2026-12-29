@@ -76,6 +76,8 @@ INL HVX_Vector ai_scale(uint32_t t, const uint8_t *p) { const HVX_Vector *g = (c
     if (t == SC3_KV_Q8) { const HVX_VectorPair a = Q6_W_vshuff_VVR(Q6_V_vror_VR(g[6], 64), g[2], -4), b = Q6_W_vshuff_VVR(Q6_V_vror_VR(g[8], 96), Q6_V_vror_VR(g[4], 32), -4); return Q6_V_lo_W(Q6_W_vshuff_VVR(Q6_V_lo_W(b), Q6_V_lo_W(a), -4)); }
     const HVX_VectorPair w = Q6_Wsf_vcvt_Vhf(g[t == SC3_KV_Q5 ? 5u : 4u]); const HVX_Vector s = MUL(Q6_V_vand_VV(Q6_V_lo_W(Q6_W_vshuff_VVR(Q6_V_hi_W(w), Q6_V_lo_W(w), -4)), Q6_V_vsplat_R(0x7FFFFFFF)), fl(t == SC3_KV_Q5 ? 1.0f / 7.0f : 1.0f / 15.0f)); /* 8 r + d */
     const HVX_Vector a = Q6_V_lo_W(Q6_W_vshuff_VVR(Q6_V_vror_VR(s, 64), s, -4)); return Q6_V_lo_W(Q6_W_vshuff_VVR(Q6_V_vror_VR(a, 64), a, -4)); }
+/* the signs of 32 scales of a pool in 4 bits, in the same order */
+INL HVX_Vector ai_signs(const uint8_t *p) { const HVX_VectorPair w = Q6_Wsf_vcvt_Vhf(((const HVX_Vector *)p)[4]); const HVX_Vector s = Q6_V_lo_W(Q6_W_vshuff_VVR(Q6_V_hi_W(w), Q6_V_lo_W(w), -4)), a = Q6_V_lo_W(Q6_W_vshuff_VVR(Q6_V_vror_VR(s, 64), s, -4)); return Q6_V_vand_VV(Q6_V_lo_W(Q6_W_vshuff_VVR(Q6_V_vror_VR(a, 64), a, -4)), Q6_V_vsplat_R((int32_t)0x80000000)); }
 struct ai_all { HVX_Vector vt, kt, e, inv, w, b0, zero, sum; };
 INL HVX_VectorPred ai_at(uint32_t l) { return Q6_Q_and_QQn(Q6_Q_vsetq2_R(16u * l + 16u), l ? Q6_Q_vsetq_R(16u * l) : Q6_Q_and_QQn(Q6_Q_vsetq_R(16), Q6_Q_vsetq_R(16))); }
 static void ai_scales(uint32_t tk, uint32_t tv, const uint8_t *k, const uint8_t *v, uint32_t l, HVX_Vector s[2], struct ai_all *t) { const HVX_VectorPred at = ai_at(l);
@@ -97,11 +99,57 @@ static void ai_factors(struct ai_all *t) { const HVX_Vector vt = t->vt, kt = t->
     t->e = e; t->inv = inv; t->w = w; t->b0 = Q6_Vw_vsub_VwVw(Q6_Vuw_vlsr_VuwR(g, 13), Q6_V_vsplat_R(103 << 10));
     t->zero = Q6_Vw_equals_Vsf(MUL(MUL(ADD(Q6_Vsf_equals_Vw(L), fl(32768.5f)), inv), fl(1.0f / 256.0f)));
 }
-INL void ai_pool(const struct sc3_ppa *o, uint32_t tk, uint32_t tv, const uint8_t *k, const uint8_t *v, uint32_t tile, uint32_t l, HVX_Vector *restrict kc, const HVX_Vector s[2], struct ai_all *all) {
+/* A pool whose keys and values both have 4 bits, faster and to the same bytes (SC3_PP_KV_TABLE). A code has only 16 values and 32 dimensions of a row share one factor, so the finished bytes come from
+ * tables: made with the multiplications and roundings of ai_scaled, 4 rows of 16 results for a strip in the even bytes of a vector and for the strip four further on in the odd ones, looked up with
+ * (row << 4 | code). And the codes are sorted while two of them still share a byte. The scales in s have their signs here: the table holds the sign, too */
+#define T1(s, n) (uint8_t)((((n) & 0x78) ^ 8 * (s)) | (((n) >> 5 ^ (n) >> 1) & 3) << 1)
+#define T4(s, n) T1(s, n), T1(s, n + 1), T1(s, n + 2), T1(s, n + 3)
+#define T16(s, n) T4(s, n), T4(s, n + 4), T4(s, n + 8), T4(s, n + 12)
+#define T128(s) { T16(s, 0), T16(s, 16), T16(s, 32), T16(s, 48), T16(s, 64), T16(s, 80), T16(s, 96), T16(s, 112) }
+static const uint8_t ai_fac[16][128] __attribute__((aligned(128))) = { /* for vdelta: half r of piece s of 8 bytes, 16 times each */
+    T128(0), T128(1), T128(2), T128(3), T128(4), T128(5), T128(6), T128(7), T128(8), T128(9), T128(10), T128(11), T128(12), T128(13), T128(14), T128(15) };
+static const int16_t ai_code[64] __attribute__((aligned(128))) = { /* 15 (code - 8), as ai_take makes them, times 256 */
+#define C1(n) ((n) - 8) * 15 * 256
+#define C16 C1(0), C1(1), C1(2), C1(3), C1(4), C1(5), C1(6), C1(7), C1(8), C1(9), C1(10), C1(11), C1(12), C1(13), C1(14), C1(15)
+    C16, C16, C16, C16 };
+static const uint8_t ai_row4[128] __attribute__((aligned(128))) = { /* 16 times the row of a key's byte: words of rows 0 to 3 */
+#define R16 P4(0), P4(16), P4(32), P4(48)
+    R16, R16, R16, R16, R16, R16, R16, R16 };
+#ifndef AI_FAULT
+#define AI_FAULT 0 /* sim-test/ppfa/table.sh plants some */
+#endif
+/* as ai_scales, for both kinds at once: 32 scales of the values and 32 of the keys fit into one vector as halves, word 4 d + r with the value's scale below the key's. The largest of halves is
+ * the largest of the floats made from them. s: with their signs */
+static void ai_scales_t4(const uint8_t *k, const uint8_t *v, uint32_t l, HVX_Vector s[2], struct ai_all *t) { const HVX_VectorPred at = ai_at(l); const HVX_Vector mag = Q6_V_vsplat_R(0x7FFFFFFF), top = Q6_V_vsplat_R((int32_t)0x80000000), part = fl(1.0f / 15.0f);
+    HVX_Vector h = Q6_V_lo_W(Q6_W_vshuff_VVR(((const HVX_Vector *)k)[4], ((const HVX_Vector *)v)[4], -2)); /* word 8 r + d */
+    h = Q6_V_lo_W(Q6_W_vshuff_VVR(Q6_V_vror_VR(h, 64), h, -4)); h = Q6_V_lo_W(Q6_W_vshuff_VVR(Q6_V_vror_VR(h, 64), h, -4)); HVX_Vector m = Q6_V_vand_VV(h, Q6_V_vsplat_R(0x7FFF7FFF)); const HVX_VectorPair w = Q6_Wsf_vcvt_Vhf(h);
+    #pragma unroll
+    for (int z = 64; z >= 16; z >>= 1) m = Q6_Vhf_vfmax_VhfVhf(m, Q6_V_vror_VR(m, z));
+    const HVX_VectorPair b = Q6_Wsf_vcvt_Vhf(m); const HVX_Vector x = Q6_V_lo_W(w), y = Q6_V_hi_W(w);
+    s[0] = Q6_V_vor_VV(MUL(Q6_V_vand_VV(x, mag), part), Q6_V_vand_VV(x, top)); s[1] = Q6_V_vor_VV(MUL(Q6_V_vand_VV(y, mag), part), Q6_V_vand_VV(y, top));
+    t->vt = Q6_V_vmux_QVV(at, MUL(Q6_V_lo_W(b), part), t->vt); t->kt = Q6_V_vmux_QVV(at, MUL(Q6_V_hi_W(b), part), t->kt);
+}
+/* the 256 bytes of codes at p, sorted into pieces of w bytes a row: strip j's in the low halves of the bytes of c[j], strip j + 4's in the high ones */
+INL void ai_sort(const uint8_t *p, int w, HVX_Vector *restrict c) { const HVX_Vector *g = (const HVX_Vector *)p;
+    const HVX_VectorPair x = Q6_W_vshuff_VVR(g[2], g[0], w), y = Q6_W_vshuff_VVR(g[3], g[1], w), z0 = Q6_W_vshuff_VVR(Q6_V_lo_W(y), Q6_V_lo_W(x), w), z1 = Q6_W_vshuff_VVR(Q6_V_hi_W(y), Q6_V_hi_W(x), w);
+    c[0] = Q6_V_lo_W(z0); c[1] = Q6_V_hi_W(z0); c[2] = Q6_V_lo_W(z1); c[3] = Q6_V_hi_W(z1);
+}
+/* the results of sorted codes c, 8 vectors: strip j in out[j]; f: factors as halves, those of strip j's four rows at 8 (first + j) bytes; row: 16 times the row of every byte */
+INL void ai_look(const HVX_Vector *c, HVX_Vector row, HVX_Vector f, uint32_t first, HVX_Vector out[8]) { const HVX_Vector *u = (const HVX_Vector *)ai_fac[first], code = CV(ai_code), low = Q6_Vb_vsplat_R(0x0F), up = Q6_V_vor_VV(row, Q6_Vb_vsplat_R(0x40));
+    #pragma unroll
+    for (uint32_t j = 0; j < 4u; j++) { const HVX_Vector t = Q6_Vb_vasr_VhVhR_rnd_sat(Q6_Vh_vmpy_VhVh_s1_rnd_sat(code, Q6_V_vdelta_VV(f, u[j + 4u])), Q6_Vh_vmpy_VhVh_s1_rnd_sat(code, Q6_V_vdelta_VV(f, u[j])), 7);
+        const HVX_Vector a = Q6_V_vor_VV(Q6_V_vand_VV(c[j], low), row), b = Q6_V_vor_VV(Q6_V_vand_VV(Q6_Vuh_vlsr_VuhR(c[j], 4), low), up);
+        out[j] = Q6_Vb_vlut32or_VbVbVbR(Q6_Vb_vlut32_VbVbR(a, t, 0), a, t, 1); out[j + 4u] = Q6_Vb_vlut32or_VbVbVbR(Q6_Vb_vlut32_VbVbR(b, t, 2), b, t, 3); }
+}
+INL void ai_pool(const struct sc3_ppa *o, uint32_t tk, uint32_t tv, const uint8_t *k, const uint8_t *v, uint32_t tile, uint32_t l, HVX_Vector *restrict kc, const HVX_Vector s[2], struct ai_all *all, const int look) { /* look: values of 4 bits by tables, their scales in s[0] with signs */
     const HVX_Vector p16 = CV(ai_place[0]), p4 = CV(ai_place[1]), one = Q6_Vb_vsplat_R(1); const HVX_VectorPred at = ai_at(l);
-    HVX_Vector R[4][2]; ai_take(tv, v, R);
-    const HVX_Vector vs = s[0], ks = s[1], e = ai_every(all->e, p16, 16u * l), inv = ai_every(all->inv, p16, 16u * l);
+    HVX_Vector R[4][2]; if (!look) ai_take(tv, v, R);
+    const HVX_Vector vs = look ? Q6_V_vand_VV(s[0], Q6_V_vsplat_R(0x7FFFFFFF)) : s[0], ks = s[1], e = ai_every(all->e, p16, 16u * l), inv = ai_every(all->inv, p16, 16u * l);
     const HVX_Vector f = Q6_Vw_equals_Vsf(SF(QMUL(Q6_Vqf32_vmpy_VsfVsf(vs, e), QF(fl(16384.0f))))), q = Q6_Vw_equals_Vsf(SF(QMUL(Q6_Vqf32_vmpy_VsfVsf(ks, inv), QF(fl(AI_UNIT * 16384.0f))))), ff = Q6_V_vor_VV(f, Q6_Vw_vasl_VwR(Q6_V_vror_VR(f, 8), 16)), qq = Q6_V_vor_VV(q, Q6_Vw_vasl_VwR(q, 16)); /* ff: words 4 d and 4 d + 1: the factors of rows 0 and 2, of 1 and 3 */
+    if (look) { const HVX_Vector m = Q6_Vw_vasr_VwR(s[0], 31), fv = Q6_Vw_vsub_VwVw(Q6_V_vxor_VV(f, m), m); HVX_Vector c[4], r[8]; ai_sort(v, -1, c); ai_look(c, Q6_V_vsplat_R(0x30201000), Q6_Vh_vpacke_VwVw(fv, fv), 0u, r);
+        #pragma unroll
+        for (uint32_t d = 0; d < 8u; d++) ai_val(o, d, tile)[l] = r[d]; }
+    else
     #pragma unroll
     for (uint32_t h = 0; h < 2u; h++) { const HVX_VectorPair x = Q6_W_vshuff_VVR(R[2][h], R[0][h], -1), y = Q6_W_vshuff_VVR(R[3][h], R[1][h], -1), z0 = Q6_W_vshuff_VVR(Q6_V_lo_W(y), Q6_V_lo_W(x), -1), z1 = Q6_W_vshuff_VVR(Q6_V_hi_W(y), Q6_V_hi_W(x), -1);
         const HVX_Vector c[4] = { Q6_V_lo_W(z0), Q6_V_hi_W(z0), Q6_V_lo_W(z1), Q6_V_hi_W(z1) };
@@ -119,36 +167,63 @@ INL void ai_pool(const struct sc3_ppa *o, uint32_t tk, uint32_t tv, const uint8_
     all->sum = Q6_V_vmux_QVV(at, sum, all->sum);
 }
 /* one function for each kind that is worth it: with the kind a constant, the others' code falls away */
-static __attribute__((noinline)) void ai_pool_q8(const struct sc3_ppa *o, const uint8_t *k, const uint8_t *v, uint32_t tile, uint32_t l, HVX_Vector *restrict kc, const HVX_Vector s[2], struct ai_all *all) { ai_pool(o, SC3_KV_Q8, SC3_KV_Q8, k, v, tile, l, kc, s, all); }
-static __attribute__((noinline)) void ai_pool_q4(const struct sc3_ppa *o, const uint8_t *k, const uint8_t *v, uint32_t tile, uint32_t l, HVX_Vector *restrict kc, const HVX_Vector s[2], struct ai_all *all) { ai_pool(o, SC3_KV_Q4, SC3_KV_Q4, k, v, tile, l, kc, s, all); }
-static __attribute__((noinline)) void ai_pool_any(const struct sc3_ppa *o, uint32_t tk, uint32_t tv, const uint8_t *k, const uint8_t *v, uint32_t tile, uint32_t l, HVX_Vector *restrict kc, const HVX_Vector s[2], struct ai_all *all) { ai_pool(o, tk, tv, k, v, tile, l, kc, s, all); }
+static __attribute__((noinline)) void ai_pool_q8(const struct sc3_ppa *o, const uint8_t *k, const uint8_t *v, uint32_t tile, uint32_t l, HVX_Vector *restrict kc, const HVX_Vector s[2], struct ai_all *all) { ai_pool(o, SC3_KV_Q8, SC3_KV_Q8, k, v, tile, l, kc, s, all, 0); }
+static __attribute__((noinline)) void ai_pool_q4(const struct sc3_ppa *o, const uint8_t *k, const uint8_t *v, uint32_t tile, uint32_t l, HVX_Vector *restrict kc, const HVX_Vector s[2], struct ai_all *all) { ai_pool(o, SC3_KV_Q4, SC3_KV_Q4, k, v, tile, l, kc, s, all, 0); }
+static __attribute__((noinline)) void ai_pool_any(const struct sc3_ppa *o, uint32_t tk, uint32_t tv, const uint8_t *k, const uint8_t *v, uint32_t tile, uint32_t l, HVX_Vector *restrict kc, const HVX_Vector s[2], struct ai_all *all) { ai_pool(o, tk, tv, k, v, tile, l, kc, s, all, 0); }
+/* values in 4 bits, keys in 8 or 5 */
+static __attribute__((noinline)) void ai_pool_q8v4(const struct sc3_ppa *o, const uint8_t *k, const uint8_t *v, uint32_t tile, uint32_t l, HVX_Vector *restrict kc, const HVX_Vector s[2], struct ai_all *all) { ai_pool(o, SC3_KV_Q8, SC3_KV_Q4, k, v, tile, l, kc, s, all, 1); }
+static __attribute__((noinline)) void ai_pool_q5v4(const struct sc3_ppa *o, const uint8_t *k, const uint8_t *v, uint32_t tile, uint32_t l, HVX_Vector *restrict kc, const HVX_Vector s[2], struct ai_all *all) { ai_pool(o, SC3_KV_Q5, SC3_KV_Q4, k, v, tile, l, kc, s, all, 1); }
+/* val: strip 0's place for this pool */
+static __attribute__((noinline)) void ai_pool_t4(uint8_t *restrict val, const uint8_t *restrict k, const uint8_t *restrict v, uint32_t l, HVX_Vector *restrict kc, const HVX_Vector *restrict s, struct ai_all *restrict all) {
+    const HVX_Vector p16 = CV(ai_place[0]), one = Q6_Vb_vsplat_R(1), mag = Q6_V_vsplat_R(0x7FFFFFFF), move = Q6_V_vxor_VV(p16, Q6_Vb_vsplat_R((int32_t)(16u * l))); const HVX_VectorPred at = ai_at(l); HVX_Vector r[8], q_[8], cv[4], ck[4], sum;
+    ai_sort(v, -1, cv); ai_sort(k, -4, ck);
+    const HVX_Vector e = Q6_V_vdelta_VV(all->e, move), inv = Q6_V_vdelta_VV(all->inv, move), mv = Q6_Vw_vasr_VwR(s[0], 31), mk = Q6_Vw_vasr_VwR(AI_FAULT == 1 ? Q6_V_vzero() : s[1], 31);
+    const HVX_Vector f = Q6_Vw_equals_Vsf(SF(QMUL(Q6_Vqf32_vmpy_VsfVsf(Q6_V_vand_VV(s[0], mag), e), QF(fl(16384.0f))))), q = Q6_Vw_equals_Vsf(SF(QMUL(Q6_Vqf32_vmpy_VsfVsf(Q6_V_vand_VV(s[1], mag), inv), QF(fl(AI_UNIT * 16384.0f)))));
+    const HVX_Vector fq = Q6_Vh_vpacke_VwVw(Q6_Vw_vsub_VwVw(Q6_V_vxor_VV(q, mk), mk), Q6_Vw_vsub_VwVw(Q6_V_vxor_VV(f, mv), mv)); /* the values' factors, then the keys' */
+    ai_look(cv, Q6_V_vsplat_R(AI_FAULT == 2 ? 0x30102000 : 0x30201000), fq, 0u, r);
+    #pragma unroll
+    for (uint32_t d = 0; d < 8u; d++) *(HVX_Vector *)(val + d / 2u * (size_t)AI_TB + d % 2u * 1024u) = r[d];
+    *(HVX_Vector *)(val + 4u * (size_t)AI_TB) = bytes_to(Q6_V_vdelta_VV(all->w, move), 4u);
+    ai_look(ck, CV(ai_row4), fq, AI_FAULT == 3 ? 7u : 8u, q_);
+    #pragma unroll
+    for (uint32_t d = 0; d < 8u; d++) kc[8u * d + l] = q_[d];
+    sum = Q6_Vw_vrmpy_VbVb(q_[0], one);
+    #pragma unroll
+    for (uint32_t d = 1; d < 8u; d++) sum = Q6_Vw_vrmpyacc_VwVbVb(sum, q_[d], one);
+    #pragma unroll
+    for (int z = 64; z >= 16; z >>= 1) sum = Q6_Vw_vadd_VwVw(sum, Q6_V_vror_VR(sum, z));
+    all->sum = Q6_V_vmux_QVV(at, sum, all->sum);
+}
 /* the collected keys of a tile's new pools into the tile: vector i of dimension block d has piece i of every pool, 16 bytes each. Other slots keep what they have */
 static void ai_keys(const struct sc3_ppa *o, uint32_t tile, const HVX_Vector *restrict kc, const HVX_Vector bk[2], HVX_VectorPred at) {
-    for (uint32_t d = 0; d < 8u; d++, kc += 8) { HVX_VectorPair w[4]; HVX_Vector a[8], b[8]; HVX_Vector *restrict p = ai_key(o, tile, d);
+    uint8_t *restrict t = (uint8_t *)ai_key(o, tile, 0u);
+    for (uint32_t d = 0; d < 4u; d++, kc += 16, t += 4096) { HVX_VectorPair w[4]; HVX_Vector a[8], b[8]; /* two blocks side by side: the loads and stores of one go with the shuffles of the other */
         #pragma unroll
-        for (uint32_t i = 0; i < 4u; i++) w[i] = Q6_W_vshuff_VVR(kc[i + 4u], kc[i], -16);
-        #pragma unroll
-        for (uint32_t i = 0; i < 4u; i++) { a[i] = Q6_V_lo_W(w[i]); a[i + 4u] = Q6_V_hi_W(w[i]); }
-        #pragma unroll
-        for (uint32_t i = 0; i < 4u; i++) { const uint32_t x = i / 2u * 4u + i % 2u; w[i] = Q6_W_vshuff_VVR(a[x + 2u], a[x], -16); }
-        #pragma unroll
-        for (uint32_t i = 0; i < 4u; i++) { b[i] = Q6_V_lo_W(w[i]); b[i + 4u] = Q6_V_hi_W(w[i]); } /* b[0], b[1]: pieces 0 and 1 of the even and of the odd pools; b[4], b[5]: 2 and 3; b[2], b[3]: 4 and 5; b[6], b[7]: 6 and 7 */
-        #pragma unroll
-        for (uint32_t i = 0; i < 4u; i++) { const uint32_t x = i % 2u * 4u + i / 2u * 2u; w[i] = Q6_W_vshuff_VVR(b[x + 1u], b[x], -16); }
-        #pragma unroll
-        for (uint32_t i = 0; i < 4u; i++) { Q6_vmem_QRIV(at, p + 2u * i, Q6_V_lo_W(w[i])); Q6_vmem_QRIV(at, p + 2u * i + 1u, Q6_V_hi_W(w[i])); } }
+        for (uint32_t e = 0; e < 16u; e += 8u) { const HVX_Vector *restrict c = kc + e; HVX_Vector *restrict p = (HVX_Vector *)(t + e * 256u);
+            #pragma unroll
+            for (uint32_t i = 0; i < 4u; i++) w[i] = Q6_W_vshuff_VVR(c[i + 4u], c[i], -16);
+            #pragma unroll
+            for (uint32_t i = 0; i < 4u; i++) { a[i] = Q6_V_lo_W(w[i]); a[i + 4u] = Q6_V_hi_W(w[i]); }
+            #pragma unroll
+            for (uint32_t i = 0; i < 4u; i++) { const uint32_t x = i / 2u * 4u + i % 2u; w[i] = Q6_W_vshuff_VVR(a[x + 2u], a[x], -16); }
+            #pragma unroll
+            for (uint32_t i = 0; i < 4u; i++) { b[i] = Q6_V_lo_W(w[i]); b[i + 4u] = Q6_V_hi_W(w[i]); } /* b[0], b[1]: pieces 0 and 1 of the even and of the odd pools; b[4], b[5]: 2 and 3; b[2], b[3]: 4 and 5; b[6], b[7]: 6 and 7 */
+            #pragma unroll
+            for (uint32_t i = 0; i < 4u; i++) { const uint32_t x = i % 2u * 4u + i / 2u * 2u; w[i] = Q6_W_vshuff_VVR(b[x + 1u], b[x], -16); }
+            #pragma unroll
+            for (uint32_t i = 0; i < 4u; i++) { Q6_vmem_QRIV(at, p + 2u * i, Q6_V_lo_W(w[i])); Q6_vmem_QRIV(at, p + 2u * i + 1u, Q6_V_hi_W(w[i])); } } }
     HVX_Vector *bank = (HVX_Vector *)AI(o, AI_KB + tile * 256u); Q6_vmem_QRIV(at, bank, bk[0]); Q6_vmem_QRIV(at, bank + 1, bk[1]);
 }
 /* the rows of group g, keys and values, on their way to s: the number of transfers, or -41 */
 static int ai_load(const struct sc3_ppa *o, dma_ring *r, uint32_t tid, uint32_t s, uint32_t g) { const int a = list_load(o, r, ai_slot(o, tid, s), g, 0u), b = a < 0 ? a : list_load(o, r, ai_slot(o, tid, s) + 9216u, g, 1u); return b < 0 ? b : a + b; }
 static __attribute__((noinline)) void ai_group( /* its vectors must not add to the stack of the norms, which start from the same function */
-    const struct sc3_ppa *o, uint32_t tid, uint32_t s, uint32_t g) { SC3_LOOP_SHIFT
-    struct plan *p = plan_at(o, o->bt); const uint32_t *w = plan_news(p), tile = PLAN_SLOT(w[p->group[g]]) / 8u; const uint8_t *c = ai_slot(o, tid, s); HVX_Vector *kc = (HVX_Vector *)(o->near + tid * SC3_PPA_NEAR_B), *sc = kc + 64, bk[2]; struct ai_all all = { Q6_V_vzero(), Q6_V_vzero() }; /* sc: their scales, two vectors a slot */ const HVX_VectorPred q16 = Q6_Q_vsetq_R(16); HVX_VectorPred at = Q6_Q_and_QQn(q16, q16); uint32_t n = 0; /* at: none yet */ const uint32_t tk = o->direct ? SC3_KV_K(o->kinds) : SC3_KV_Q8, tv = o->direct ? SC3_KV_V(o->kinds) : SC3_KV_Q8; /* otherwise list_full has made them 8 bits */
-    for (uint32_t x = p->group[g]; x < p->group[g + 1u]; x++) { const uint32_t l = PLAN_SLOT(w[x]) % 8u; if (!(w[x] & PLAN_ZERO)) { ai_scales(tk, tv, c + l * 1152u, c + 9216u + l * 1152u, l, sc + 2u * l, &all); at = Q6_Q_or_QQ(at, ai_at(l)); n++; } }
+    const struct sc3_ppa *o, uint32_t tid, uint32_t s, uint32_t g) { SC3_LOOP_SHIFT SC3_LOOP_SHIFT
+    struct plan *p = plan_at(o, o->bt); const uint32_t *w = plan_news(p), tile = PLAN_SLOT(w[p->group[g]]) / 8u; const uint8_t *c = ai_slot(o, tid, s); HVX_Vector *kc = (HVX_Vector *)(o->near + tid * SC3_PPA_NEAR_B), *sc = kc + 64, bk[2]; struct ai_all all = { Q6_V_vzero(), Q6_V_vzero() }; /* sc: their scales, two vectors a slot */ const HVX_VectorPred q16 = Q6_Q_vsetq_R(16); HVX_VectorPred at = Q6_Q_and_QQn(q16, q16); uint32_t n = 0; /* at: none yet */ const uint32_t tk = o->direct ? SC3_KV_K(o->kinds) : SC3_KV_Q8, tv = o->direct ? SC3_KV_V(o->kinds) : SC3_KV_Q8; /* otherwise list_full has made them 8 bits */ const uint32_t t4 = o->table && tk == SC3_KV_Q4 && tv == SC3_KV_Q4, v4 = o->table && tk != SC3_KV_Q4 && tv == SC3_KV_Q4; /* tables: for both, for the values only */
+    for (uint32_t x = p->group[g]; x < p->group[g + 1u]; x++) { const uint32_t l = PLAN_SLOT(w[x]) % 8u; if (!(w[x] & PLAN_ZERO)) { if (t4) ai_scales_t4(c + l * 1152u, c + 9216u + l * 1152u, l, sc + 2u * l, &all); else { ai_scales(tk, tv, c + l * 1152u, c + 9216u + l * 1152u, l, sc + 2u * l, &all); if (v4) sc[2u * l] = Q6_V_vor_VV(sc[2u * l], ai_signs(c + 9216u + l * 1152u)); } at = Q6_Q_or_QQ(at, ai_at(l)); n++; } }
     if (!n) return;
     ai_factors(&all);
     for (uint32_t x = p->group[g]; x < p->group[g + 1u]; x++) { const uint32_t l = PLAN_SLOT(w[x]) % 8u; if (w[x] & PLAN_ZERO) continue; const uint8_t *k = c + l * 1152u, *v = k + 9216u;
-        if (tk == SC3_KV_Q8 && tv == SC3_KV_Q8) ai_pool_q8(o, k, v, tile, l, kc, sc + 2u * l, &all); else if (tk == SC3_KV_Q4 && tv == SC3_KV_Q4) ai_pool_q4(o, k, v, tile, l, kc, sc + 2u * l, &all); else ai_pool_any(o, tk, tv, k, v, tile, l, kc, sc + 2u * l, &all); }
+        if (t4) ai_pool_t4((uint8_t *)(ai_val(o, 0u, tile) + l), k, v, l, kc, sc + 2u * l, &all); else if (v4 && tk == SC3_KV_Q8) ai_pool_q8v4(o, k, v, tile, l, kc, sc + 2u * l, &all); else if (v4) ai_pool_q5v4(o, k, v, tile, l, kc, sc + 2u * l, &all); else if (tk == SC3_KV_Q8 && tv == SC3_KV_Q8) ai_pool_q8(o, k, v, tile, l, kc, sc + 2u * l, &all); else if (tk == SC3_KV_Q4 && tv == SC3_KV_Q4) ai_pool_q4(o, k, v, tile, l, kc, sc + 2u * l, &all); else ai_pool_any(o, tk, tv, k, v, tile, l, kc, sc + 2u * l, &all); }
     bk[0] = all.b0; bk[1] = Q6_Vw_vsub_VwVw(all.zero, Q6_Vw_vasl_VwR(all.sum, 7)); ai_keys(o, tile, kc, bk, at);
 }
 static void ai_query(const struct sc3_ppa *o, uint32_t h) {
@@ -166,7 +241,7 @@ static void ai_masks(const struct sc3_ppa *o, uint32_t q) { /* the rows tokens 2
     for (uint32_t t = 0; t < nt; t++) { const uint32_t a = b0[t], b = b1[t]; const HVX_Vector x = Q6_V_vmux_QVV(low, Q6_V_vsplat_R((int32_t)((a & 0xFFFFu) | b << 16)), Q6_V_vsplat_R((int32_t)(a >> 16 | (b & 0xFFFF0000u)))); m[t] = Q6_V_vand_QR(Q6_Q_vcmp_gt_VuhVuh(Q6_V_vand_VV(x, bit), z), -1); }
 }
 /* the scores of two tokens to weights, at most 32,768, as an activation: 2^-(y / 256) with y at most 4,096, where the shift by 16 counts as -16 and leaves 0 */
-static int ai_soft(const struct sc3_ppa *o, uint32_t tid, uint32_t h, uint32_t q) {
+static int ai_soft1(const struct sc3_ppa *o, uint32_t tid, uint32_t h, uint32_t q) {
     struct plan *p = plan_at(o, o->bt); const uint32_t nt = p->words; if (2u * q >= p->n) return 1;
     HVX_Vector *restrict v = (HVX_Vector *)ai_sc(o, h) + q, top = Q6_V_vzero(); const HVX_Vector *restrict m = (const HVX_Vector *)AI(o, AI_MASK) + q * SC3_PPL_ST_I; HVX_Vector *restrict w = (HVX_Vector *)(o->near + tid * SC3_PPA_NEAR_B); /* the scores that count, for the second pass: from VTCM both would be slow, as HMX is busy there */
 #define H(x) Q6_Vh_vsplat_R(x)
@@ -196,6 +271,52 @@ static int ai_soft(const struct sc3_ppa *o, uint32_t tid, uint32_t h, uint32_t q
 #undef H
     return 1;
 }
+/* Two rows q and q + 1 (SC3_PP_SOFT_TWO). The first pass only loads and compares, the second only calculates, and each leaves the thread idle where the other would work: so the second row's
+ * maximum is found in the same loop that makes the first row's weights. w holds the first row's scores where the loop has not been and the second's where it has. The same bytes */
+INL int ai_top(const HVX_Vector a[4], HVX_Vector *top) { HVX_Vector t = Q6_Vuh_vmax_VuhVuh(Q6_Vuh_vmax_VuhVuh(a[0], a[1]), Q6_Vuh_vmax_VuhVuh(a[2], a[3])); for (int r = 64; r >= 4; r >>= 1) t = Q6_Vuh_vmax_VuhVuh(t, Q6_V_vror_VR(t, r));
+    const uint32_t b = (uint32_t)Q6_R_vextract_VR(t, 0); *top = t; return (b & 0xFFFFu) < 4096u || b >> 16 < 4096u || (b & 0xFFFFu) == 0xFFFFu || b >> 16 == 0xFFFFu; }
+INL HVX_Vector ai_exp1(HVX_Vector top, HVX_Vector s) { const HVX_Vector y = Q6_Vuh_vmin_VuhVuh(Q6_Vh_vsub_VhVh(top, s), Q6_Vh_vsplat_R(4096)), f = Q6_Vh_vasl_VhR(y, 8), c = Q6_Vh_vsub_VhVh(Q6_Vh_vsplat_R(15126), Q6_Vuh_vmpy_VuhVuh_rs16(f, Q6_Vh_vsplat_R(2588)));
+    const HVX_Vector b = Q6_Vh_vsub_VhVh(Q6_Vh_vsplat_R((int16_t)45305), Q6_Vuh_vmpy_VuhVuh_rs16(f, c)), e = Q6_Vh_vsub_VhVh(Q6_Vh_vsplat_R((int16_t)65531), Q6_Vuh_vmpy_VuhVuh_rs16(f, b));
+    return Q6_Vb_vdeal_Vb(Q6_Vb_vdeal_Vb(Q6_Vuh_vavg_VuhVuh_rnd(Q6_Vh_vlsr_VhVh(e, Q6_Vuh_vlsr_VuhR(y, 8)), Q6_V_vzero()))); }
+static int ai_soft2(const struct sc3_ppa *o, uint32_t tid, uint32_t h, uint32_t q) {
+    struct plan *p = plan_at(o, o->bt); const uint32_t nt = p->words, n4 = nt & ~3u; if (2u * q >= p->n) return 1; if (2u * q + 2u >= p->n) return ai_soft1(o, tid, h, q);
+    HVX_Vector *restrict v = (HVX_Vector *)ai_sc(o, h) + q, *restrict v2 = v + 1, *restrict w = (HVX_Vector *)(o->near + tid * SC3_PPA_NEAR_B); const HVX_Vector *restrict m = (const HVX_Vector *)AI(o, AI_MASK) + q * SC3_PPL_ST_I, *restrict m2 = m + SC3_PPL_ST_I, zero = Q6_V_vzero();
+    HVX_Vector a[4] = { zero, zero, zero, zero }, b[4] = { zero, zero, zero, zero }, top, top2;
+#define FOUR _Pragma("unroll") for (uint32_t k = 0; k < 4u; k++)
+    for (uint32_t t = 0; t < n4; t += 4u) { HVX_Vector s[4], n[4]; FOUR s[k] = v[16u * (t + k)]; FOUR n[k] = m[t + k]; FOUR s[k] = Q6_V_vand_VV(s[k], n[k]); FOUR a[k] = Q6_Vuh_vmax_VuhVuh(a[k], s[k]); FOUR w[t + k] = s[k]; }
+    for (uint32_t t = n4; t < nt; t++) a[0] = Q6_Vuh_vmax_VuhVuh(a[0], w[t] = Q6_V_vand_VV(v[16u * t], m[t]));
+    if (ai_top(a, &top)) return -55;
+    const HVX_Vector lim = Q6_Vh_vsplat_R(4096), c3 = Q6_Vh_vsplat_R(2588), c2 = Q6_Vh_vsplat_R(15126), c1 = Q6_Vh_vsplat_R((int16_t)45305), c0 = Q6_Vh_vsplat_R((int16_t)65531);
+    for (uint32_t t = 0; t < n4; t += 4u) { HVX_Vector y[4], f[4], x[4], s[4], n[4];
+        FOUR y[k] = w[t + k];
+        FOUR s[k] = v2[16u * (t + k)];
+        FOUR y[k] = Q6_Vuh_vmin_VuhVuh(Q6_Vh_vsub_VhVh(top, y[k]), lim);
+        FOUR n[k] = m2[t + k];
+        FOUR { f[k] = Q6_Vh_vasl_VhR(y[k], 8); y[k] = Q6_Vuh_vlsr_VuhR(y[k], 8); }
+        FOUR s[k] = Q6_V_vand_VV(s[k], n[k]);
+        FOUR x[k] = Q6_Vh_vsub_VhVh(c2, Q6_Vuh_vmpy_VuhVuh_rs16(f[k], c3));
+        FOUR w[t + k] = s[k];
+        FOUR x[k] = Q6_Vh_vsub_VhVh(c1, Q6_Vuh_vmpy_VuhVuh_rs16(f[k], x[k]));
+        FOUR b[k] = Q6_Vuh_vmax_VuhVuh(b[k], s[k]);
+        FOUR x[k] = Q6_Vh_vsub_VhVh(c0, Q6_Vuh_vmpy_VuhVuh_rs16(f[k], x[k]));
+        FOUR x[k] = Q6_Vuh_vavg_VuhVuh_rnd(Q6_Vh_vlsr_VhVh(x[k], y[k]), zero);
+        FOUR v[16u * (t + k)] = Q6_Vb_vdeal_Vb(Q6_Vb_vdeal_Vb(x[k])); }
+    for (uint32_t t = n4; t < nt; t++) { v[16u * t] = ai_exp1(top, w[t]); b[0] = Q6_Vuh_vmax_VuhVuh(b[0], w[t] = Q6_V_vand_VV(v2[16u * t], m2[t])); }
+    if (ai_top(b, &top2)) return -55;
+    for (uint32_t t = 0; t < n4; t += 4u) { HVX_Vector y[4], f[4], x[4];
+        FOUR y[k] = Q6_Vuh_vmin_VuhVuh(Q6_Vh_vsub_VhVh(top2, w[t + k]), lim);
+        FOUR { f[k] = Q6_Vh_vasl_VhR(y[k], 8); y[k] = Q6_Vuh_vlsr_VuhR(y[k], 8); }
+        FOUR x[k] = Q6_Vh_vsub_VhVh(c2, Q6_Vuh_vmpy_VuhVuh_rs16(f[k], c3));
+        FOUR x[k] = Q6_Vh_vsub_VhVh(c1, Q6_Vuh_vmpy_VuhVuh_rs16(f[k], x[k]));
+        FOUR x[k] = Q6_Vh_vsub_VhVh(c0, Q6_Vuh_vmpy_VuhVuh_rs16(f[k], x[k]));
+        FOUR x[k] = Q6_Vuh_vavg_VuhVuh_rnd(Q6_Vh_vlsr_VhVh(x[k], y[k]), zero);
+        FOUR v2[16u * (t + k)] = Q6_Vb_vdeal_Vb(Q6_Vb_vdeal_Vb(x[k])); }
+#undef FOUR
+    for (uint32_t t = n4; t < nt; t++) v2[16u * t] = ai_exp1(top2, w[t]);
+    return 1;
+}
+/* part q of 16 of head h: one pair of tokens, or two pairs and nothing for the last 8 parts */
+static int ai_soft(const struct sc3_ppa *o, uint32_t tid, uint32_t h, uint32_t q) { return !o->two ? ai_soft1(o, tid, h, q) : q < 8u ? ai_soft2(o, tid, h, 2u * q) : 1; }
 /* rows r to e - 1 (r even) of head h: sums divided by the softmax's own sum, times the sigmoid of the gate */
 static void ai_gate(const struct sc3_ppa *o, uint32_t h, uint32_t r, uint32_t e) {
     const uint32_t hh = o->kv * 8u + h; const uint8_t *ot = AI(o, AI_OT + h * 20u * TILE); const HVX_Vector *gt = (const HVX_Vector *)AI(o, AI_GATE), sgn = Q6_Vh_vsplat_R(0x8000), t2 = Q6_Vh_vsub_VhVh(Q6_V_vzero(), gt[2]);

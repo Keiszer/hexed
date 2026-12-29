@@ -62,8 +62,14 @@ int main(void) {
     ((__fp16 *)work)[(MM - 1) * 8192 + 700] = BADX;
 #endif
     o.vtcm = vt; o.vtcm_size = SC3_PPA_VTCM; o.M = MM; o.pos = PP; o.seq_max = SEQ; o.x = x; o.lean = LEAN; o.y = LEAN ? x : y; o.eps = 1e-6f; o.scale = SCALE; o.k_cache = kc; o.v_cache = vc; static uint8_t near_[8 * SC3_PPA_NEAR_B] A; o.near = near_;
+#ifdef TWO
+    o.two = 1u;
+#endif
 #ifdef DIRECT
     o.direct = 1u;
+#ifdef TABLE
+    o.table = 1u;
+#endif
 #endif
 #ifdef HELP
     o.help = 1u; /* the thread of the matrix unit does vector work, too */

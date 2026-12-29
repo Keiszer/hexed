@@ -186,7 +186,7 @@ static void sc3_pp_chain_request(struct sc3_ctx *c, const struct sc3_req *req, s
 #ifdef SC3_DFLASH2
     sc3_df2_no_tap = req->K & SC3_PP_NO_TAP;
 #endif
-    c->pp_opt = req->K & (SC3_PP_HELP | SC3_PP_DIRECT | SC3_PP_QUICK | SC3_PP_LEVELS | SC3_PP_PICK_INT | SC3_PP_ADD_DMA | (draft ? 0u : SC3_PP_ENG_FAST) | SC3_PP_DEEP | (draft ? 0u : SC3_PP_NO_RESULT)); /* a draft has scores, or something has to be taken back */
+    c->pp_opt = req->K & (SC3_PP_HELP | SC3_PP_DIRECT | SC3_PP_KV_TABLE | SC3_PP_SOFT_TWO | SC3_PP_QUICK | SC3_PP_LEVELS | SC3_PP_PICK_INT | SC3_PP_ADD_DMA | (draft ? 0u : SC3_PP_ENG_FAST) | SC3_PP_DEEP | (draft ? 0u : SC3_PP_NO_RESULT)); /* a draft has scores, or something has to be taken back */
     uint32_t at = req->token; struct sc3_req two = *req; two.R = 0u; two.mode = 2u;
     if (!(hdr->ma_flags & SC3_MA_FLAG_CHAIN)) rsp->status = SC3_ST_BAD_OP;
     else if (cap > SC3_PP_MAX_M || M < 2u || M > cap || 

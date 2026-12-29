@@ -131,59 +131,68 @@ void sc3_ppl_conv(const struct sc3_ppl *o, uint32_t tid) {
 INL const HVX_Vector *pair_at(const uint8_t *src, uint32_t r) { return (const HVX_Vector *)(src + (size_t)(r / 32u) * 4u * TILE) + (r % 32u >> 1); }
 /* the sums of neighbours, of a in the lower half and of b in the upper */
 INL HVX_Vector two_sums(HVX_Vector a, HVX_Vector b) { const HVX_VectorPair w = Q6_W_vdeal_VVR(b, a, -4); return ADD(Q6_V_lo_W(w), Q6_V_hi_W(w)); }
-/* the norms of n <= 32 tokens at once; y: the first one's row, st: their values, q2: a vector of sums for every two tokens. st and q2 are in cached memory: in VTCM, where HMX works at the same time, this took a quarter longer */
+/* the norms of n <= 32 tokens at once; y: the first one's row, st: their values (zeros after an odd last token), q2: a vector of sums for every two tokens. st and q2 are in cached memory: in VTCM, where HMX works at the same time, this took a quarter longer */
+#ifdef SC3_PP_SMALL
+#define KEEP_OF(o) ((o)->keep)
+#else
+#define KEEP_OF(o) ((__fp16 *)NULL)
+#endif
 #ifdef SC3_PP_INT
 #define REAL(x, s, r) (kf ? real(x, both(s, Q6_Vh_vsplat_R(kf[r]))) : (x)) /* results of an integer product */
 #else
 #define REAL(x, s, r) (x)
 #endif
-static void norms(HVX_Vector *y, const HVX_Vector *st, HVX_Vector *q2, uint32_t n, float eps) {
-    for (uint32_t i = (n + 1u) / 2u; i < 16u; i++) q2[i] = Q6_V_vzero();
+/* Every step for several tokens: alone, each would wait for the one before it */
+static void norms(HVX_Vector *restrict y, const HVX_Vector *restrict st, HVX_Vector *restrict q2, uint32_t n, float eps) { const uint32_t pairs = (n + 1u) / 2u;
+#define ALL(k, n) _Pragma("unroll") for (uint32_t k = 0; k < (n); k++)
+    for (uint32_t i = 0; i < pairs; i += 2u) { const HVX_Vector *v = st + 4u * i; const uint32_t m = i + 1u < pairs ? 2u : 1u; HVX_Vector a[4]; /* a pair past the end is read and not used */
+        ALL(k, 4u) { const HVX_VectorPair e = Q6_Wqf32_vmpy_VhfVhf(v[2u * k], v[2u * k]), f = Q6_Wqf32_vmpy_VhfVhf(v[2u * k + 1u], v[2u * k + 1u]); a[k] = Q6_Vsf_equals_Vqf32(QADD(QADD(Q6_V_lo_W(e), Q6_V_hi_W(e)), QADD(Q6_V_lo_W(f), Q6_V_hi_W(f)))); }
+        const HVX_Vector s0 = two_sums(a[0], a[1]), s1 = two_sums(a[2], a[3]); q2[i] = s0; if (m > 1u) q2[i + 1u] = s1; }
+    for (uint32_t i = pairs; i < 16u; i++) q2[i] = Q6_V_vzero();
     for (uint32_t m = 8u; m; m /= 2u) for (uint32_t i = 0; i < m; i++) q2[i] = two_sums(q2[2u * i], q2[2u * i + 1u]);
-    q2[0] = scales(q2[0], eps); const int32_t *inv = (const int32_t *)q2;
-    for (uint32_t i = 0; i < n; i++, y += 192, st += 2) { const HVX_Vector sc = Q6_V_vsplat_R(inv[i]); y[0] = times(st[0], sc); y[1] = times(st[1], sc); }
+    q2[0] = scales(q2[0], eps); const int32_t *inv = (const int32_t *)q2; uint32_t i = 0;
+    for (; i + 4u <= n; i += 4u, y += 4u * 192u, st += 8) { HVX_Vector z[8]; ALL(k, 8u) z[k] = times(st[k], Q6_V_vsplat_R(inv[i + k / 2u])); ALL(k, 8u) y[k / 2u * 192u + k % 2u] = z[k]; }
+    for (; i < n; i++, y += 192, st += 2) { const HVX_Vector sc = Q6_V_vsplat_R(inv[i]); y[0] = times(st[0], sc); y[1] = times(st[1], sc); }
+#undef ALL
 }
 /* Head j of a pass. Every thread has a run of tokens and finds the three before it in the same chunk, or at the start of a pass in the history the
  * pass before left (chunk c - nc is finished long before). A pass writes the other history than it reads, so no thread waits for another. */
-INL void conv_run(const struct sc3_ppl *o, const struct sc3_ppx *m, const uint32_t p, const uint32_t j, const uint32_t n, const uint32_t r0, const uint32_t r1, const uint8_t *src, const HVX_Vector *sw, __fp16 *hist, HVX_Vector *restrict st) { /* hist NULL: from the layer's history, and into it at the end */
-    const HVX_Vector *gt = (const HVX_Vector *)(o->vtcm + SC3_PPL_CV_GATE);
-    HVX_Vector *restrict q2 = st + 64, w[4][2], h[3][2]; uint32_t k = 0; /* h: the three tokens before */
+/* In groups of 32 tokens and three small loops, each with few constants: in one loop there were not registers enough, and most packets fetched things from the stack. b: the three tokens before the group, then
+ * the group, 2 vectors a token; the convolution of token i needs tokens i to i + 3 there and takes the place of i, so the group's last three stay for the next */
+INL void conv_run(const int norm, const struct sc3_ppl *o, const struct sc3_ppx *m, const uint32_t p, const uint32_t j, const uint32_t n, const uint32_t r0, const uint32_t r1, const uint8_t *src, const HVX_Vector *sw, __fp16 *hist, HVX_Vector *restrict b) { /* norm: heads of q and k, a constant for the compiler; hist NULL: from the layer's history, and into it at the end */
+    const HVX_Vector *gt = (const HVX_Vector *)(o->vtcm + SC3_PPL_CV_GATE), t2 = Q6_Vh_vsub_VhVh(Q6_V_vzero(), gt[2]); HVX_Vector *restrict q2 = b + 72, h[6]; __fp16 *const keep = KEEP_OF(o);
 #ifdef SC3_PP_INT
     const uint16_t *const kf = m->ints ? m->kf[SC3_PPX_KF(p)] : NULL; const HVX_Vector s0 = kf ? two_strips(sw) : Q6_V_vzero(), s1 = kf ? two_strips(sw + 2) : Q6_V_vzero();
 #endif
-    for (uint32_t i = 0; i < 4u; i++) { const HVX_Vector *a = (const HVX_Vector *)(o->conv + i * 8192u + j * 128u); w[i][0] = pack(a[0], a[1]); w[i][1] = pack(a[2], a[3]); }
     for (uint32_t i = 0; i < 3u; i++) {
-        if (r0 + i < 3u) { const uint32_t b = r0 + i; /* b tokens after the oldest in the history */
-            if (p) { const HVX_Vector *a = (const HVX_Vector *)(hist + ((p & 1u) * 3u + b) * 8192u); h[i][0] = a[0]; h[i][1] = a[1]; }
-            else { const HVX_Vector *a = (const HVX_Vector *)(o->ring + b * 8192u + j * 128u); h[i][0] = pack(a[0], a[1]); h[i][1] = pack(a[2], a[3]); } }
-        else { const uint32_t r = r0 + i - 3u; const HVX_Vector *t = pair_at(src, r); const HVX_VectorPair u = Q6_W_vdeal_VVR(t[16], t[0], -2), v = Q6_W_vdeal_VVR(t[48], t[32], -2); h[i][0] = REAL(r & 1u ? Q6_V_hi_W(u) : Q6_V_lo_W(u), s0, r); h[i][1] = REAL(r & 1u ? Q6_V_hi_W(v) : Q6_V_lo_W(v), s1, r); }
+        if (r0 + i < 3u) { const uint32_t k = r0 + i; /* k tokens after the oldest in the history */
+            if (p) { const HVX_Vector *a = (const HVX_Vector *)(hist + ((p & 1u) * 3u + k) * 8192u); b[2u * i] = a[0]; b[2u * i + 1u] = a[1]; }
+            else { const HVX_Vector *a = (const HVX_Vector *)(o->ring + k * 8192u + j * 128u); b[2u * i] = pack(a[0], a[1]); b[2u * i + 1u] = pack(a[2], a[3]); } }
+        else { const uint32_t r = r0 + i - 3u; const HVX_Vector *t = pair_at(src, r); const HVX_VectorPair u = Q6_W_vdeal_VVR(t[16], t[0], -2), v = Q6_W_vdeal_VVR(t[48], t[32], -2); b[2u * i] = REAL(r & 1u ? Q6_V_hi_W(u) : Q6_V_lo_W(u), s0, r); b[2u * i + 1u] = REAL(r & 1u ? Q6_V_hi_W(v) : Q6_V_lo_W(v), s1, r); }
     }
-    HVX_Vector *y = (HVX_Vector *)(m->y + (size_t)(p * m->P + r0) * m->ys + j * 128u); HVX_Vector *y0 = y; const HVX_Vector t2 = Q6_Vh_vsub_VhVh(Q6_V_vzero(), gt[2]); const int norm = j < 32u; /* q and k */
-    HVX_Vector a0 = h[0][0], a1 = h[0][1], b0 = h[1][0], b1 = h[1][1], c0 = h[2][0], c1 = h[2][1]; /* 3, 2 and 1 tokens ago; two tokens a round, so that all stay in registers */
-#define PUT(d, s) do { (d)[0] = (s)[0]; (d)[1] = (s)[1]; } while (0)
-#ifdef SC3_PP_SMALL
-#define KEEP(i, a, b) do { if (o->keep) { HVX_Vector *k_ = (HVX_Vector *)(o->keep + (size_t)(i) * 8192u + j * 128u); k_[0] = (a); k_[1] = (b); } } while (0)
-#else
-#define KEEP(i, a, b) do { } while (0)
-#endif
-    if (!r0) { KEEP(0, a0, a1); KEEP(1, b0, b1); KEEP(2, c0, c1); }
-    for (uint32_t r = r0; r < r1; r += 2u) {
-        const HVX_Vector *t = pair_at(src, r); const HVX_VectorPair u = Q6_W_vdeal_VVR(t[16], t[0], -2), v = Q6_W_vdeal_VVR(t[48], t[32], -2); const HVX_Vector x0 = REAL(Q6_V_lo_W(u), s0, r), x1 = REAL(Q6_V_lo_W(v), s1, r), e0 = REAL(Q6_V_hi_W(u), s0, r + 1u), e1 = REAL(Q6_V_hi_W(v), s1, r + 1u);
-        const HVX_Vector z[4] = { taps(a0, b0, c0, x0, w[0][0], w[1][0], w[2][0], w[3][0]), taps(a1, b1, c1, x1, w[0][1], w[1][1], w[2][1], w[3][1]), taps(b0, c0, x0, e0, w[0][0], w[1][0], w[2][0], w[3][0]), taps(b1, c1, x1, e1, w[0][1], w[1][1], w[2][1], w[3][1]) }; HVX_Vector s[4]; silu4(s, z, gt, t2); const int two = r + 1u < r1;
-        KEEP(3u + r, x0, x1); if (two) KEEP(4u + r, e0, e1);
-        if (norm) { PUT(st + 2u * k, s); PUT(st + 2u * k + 2u, s + 2); q2[k / 2u] = two_sums(squares(s), two ? squares(s + 2) : Q6_V_vzero()); k += 1u + (uint32_t)two; } else PUT(y, s);
-        y += 192;
-        if (!two) { a0 = b0; a1 = b1; b0 = c0; b1 = c1; c0 = x0; c1 = x1; break; } /* e: no token */
-        if (!norm) PUT(y, s + 2);
-        y += 192;
-        a0 = c0; a1 = c1; b0 = x0; b1 = x1; c0 = e0; c1 = e1; if (k == 32u) { norms(y0, st, q2, k, o->eps); y0 = y; k = 0u; }
+#define KEEP(i, a) do { HVX_Vector *k_ = (HVX_Vector *)(keep + (size_t)(i) * 8192u + j * 128u); k_[0] = (a)[0]; k_[1] = (a)[1]; } while (0)
+    if (keep && !r0) for (uint32_t i = 0; i < 3u; i++) KEEP(i, b + 2u * i);
+    HVX_Vector *restrict y = (HVX_Vector *)(m->y + (size_t)(p * m->P + r0) * m->ys + j * 128u);
+#define ALL(k, n) _Pragma("unroll") for (uint32_t k = 0; k < (n); k++)
+    for (uint32_t r = r0, g; r < r1; r += g, y += g * 192u) { g = le(32u, r1 - r); HVX_Vector *restrict x = b + 6;
+        for (uint32_t i = 0; i < g; i += 2u, x += 4) { const HVX_Vector *t = pair_at(src, r + i); const HVX_VectorPair u = Q6_W_vdeal_VVR(t[16], t[0], -2), v = Q6_W_vdeal_VVR(t[48], t[32], -2); /* of an odd last token the second is one that does not count */
+            const HVX_Vector x0 = REAL(Q6_V_lo_W(u), s0, r + i), x1 = REAL(Q6_V_lo_W(v), s1, r + i), e0 = REAL(Q6_V_hi_W(u), s0, r + i + 1u), e1 = REAL(Q6_V_hi_W(v), s1, r + i + 1u); x[0] = x0; x[1] = x1; x[2] = e0; x[3] = e1; }
+        if (keep) for (uint32_t i = 0; i < g; i++) KEEP(3u + r + i, b + 6u + 2u * i);
+        ALL(k, 6u) h[k] = b[2u * g + k];
+        for (uint32_t k = 0; k < 2u; k++) { HVX_Vector w[4], *z = b + k; for (uint32_t i = 0; i < 4u; i++) { const HVX_Vector *a = (const HVX_Vector *)(o->conv + i * 8192u + j * 128u) + 2u * k; w[i] = pack(a[0], a[1]); }
+            const HVX_Vector w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3]; HVX_Vector a = z[0], c = z[2], d = z[4]; uint32_t i = 0; /* a, c, d: 3, 2 and 1 tokens ago */
+            for (; i + 2u <= g; i += 2u, z += 4) { const HVX_Vector x0 = z[6], x1 = z[8], y0 = taps(a, c, d, x0, w0, w1, w2, w3), y1 = taps(c, d, x0, x1, w0, w1, w2, w3); z[0] = y0; z[2] = y1; a = d; c = x0; d = x1; }
+            if (i < g) z[0] = taps(a, c, d, z[6], w0, w1, w2, w3); }
+        uint32_t i = 0; const HVX_Vector *z = b; HVX_Vector *restrict d = y;
+        for (; i + 2u <= g; i += 2u, z += 4) { HVX_Vector v[4], s[4]; ALL(k, 4u) v[k] = z[k]; silu4(s, v, gt, t2); if (norm) ALL(k, 4u) b[2u * i + k] = s[k]; else { d[0] = s[0]; d[1] = s[1]; d[192] = s[2]; d[193] = s[3]; d += 384; } }
+        if (i < g) { HVX_Vector v[4], s[4]; v[0] = v[2] = z[0]; v[1] = v[3] = z[1]; silu4(s, v, gt, t2); if (norm) { b[2u * i] = s[0]; b[2u * i + 1u] = s[1]; b[2u * i + 2u] = b[2u * i + 3u] = Q6_V_vzero(); } else { d[0] = s[0]; d[1] = s[1]; } }
+        if (norm) norms(y, b, q2, g, o->eps);
+        ALL(k, 6u) b[k] = h[k];
     }
-#undef PUT
+#undef ALL
 #undef KEEP
-    if (k) norms(y0, st, q2, k, o->eps);
-    h[0][0] = a0; h[0][1] = a1; h[1][0] = b0; h[1][1] = b1; h[2][0] = c0; h[2][1] = c1;
-    if (!hist) { for (uint32_t i = 0; i < 3u; i++) for (uint32_t v = 0; v < 2u; v++) { const HVX_VectorPair q = wide(h[i][v]); HVX_Vector *d = (HVX_Vector *)(o->ring + i * 8192u + j * 128u) + 2u * v; d[0] = Q6_V_lo_W(q); d[1] = Q6_V_hi_W(q); } return; }
-    if (r1 == n) for (uint32_t i = 0; i < 3u; i++) { HVX_Vector *d = (HVX_Vector *)(hist + ((~p & 1u) * 3u + i) * 8192u); d[0] = h[i][0]; d[1] = h[i][1]; }
+    if (!hist) { for (uint32_t i = 0; i < 3u; i++) for (uint32_t v = 0; v < 2u; v++) { const HVX_VectorPair q = wide(h[2u * i + v]); HVX_Vector *d = (HVX_Vector *)(o->ring + i * 8192u + j * 128u) + 2u * v; d[0] = Q6_V_lo_W(q); d[1] = Q6_V_hi_W(q); } return; }
+    if (r1 == n) for (uint32_t i = 0; i < 3u; i++) { HVX_Vector *d = (HVX_Vector *)(hist + ((~p & 1u) * 3u + i) * 8192u); d[0] = h[2u * i]; d[1] = h[2u * i + 1u]; }
 }
 void sc3_ppl_conv_out(const struct sc3_ppx *m, uint32_t c, uint32_t tid) {
     const struct sc3_ppl *o = (const struct sc3_ppl *)m->arg; const uint32_t p = c / m->nc, j = c % m->nc, n = le(m->P, m->M - p * m->P), pairs = (n + 1u) / 2u, r0 = 2u * (pairs * tid / SC3_PPL_HVX), r1 = le(2u * (pairs * (tid + 1u) / SC3_PPL_HVX), n);
@@ -193,11 +202,12 @@ void sc3_ppl_conv_out(const struct sc3_ppx *m, uint32_t c, uint32_t tid) {
 #else
     const HVX_Vector *sw = NULL;
 #endif
-    conv_run(o, m, p, j, n, r0, r1, m->vtcm + SC3_PPX_OUT + c % SC3_PPX_NO * SC3_PPX_OUT_B, sw, (__fp16 *)(o->vtcm + SC3_PPL_CV) + j * 128u, (HVX_Vector *)(o->near + tid * SC3_PPG_NEAR_B));
+    const uint8_t *src = m->vtcm + SC3_PPX_OUT + c % SC3_PPX_NO * SC3_PPX_OUT_B; __fp16 *hist = (__fp16 *)(o->vtcm + SC3_PPL_CV) + j * 128u; HVX_Vector *st = (HVX_Vector *)(o->near + tid * SC3_PPG_NEAR_B);
+    if (j < 32u) conv_run(1, o, m, p, j, n, r0, r1, src, sw, hist, st); else conv_run(0, o, m, p, j, n, r0, r1, src, sw, hist, st);
 }
 #ifdef SC3_PXF
 void sc3_ppl_conv_few(const struct sc3_pxf *f, uint32_t j, uint32_t tid) {
-    const struct sc3_ppl *o = (const struct sc3_ppl *)f->arg; const struct sc3_ppx *m = f->m; conv_run(o, m, 0u, j, m->M, 0u, m->M, m->vtcm + f->o_out + j * 4u * TILE, (const HVX_Vector *)(m->vtcm + f->o_scl) + 4u * j, NULL, few_near(f, tid));
+    const struct sc3_ppl *o = (const struct sc3_ppl *)f->arg; const struct sc3_ppx *m = f->m; if (j < 32u) conv_run(1, o, m, 0u, j, m->M, 0u, m->M, m->vtcm + f->o_out + j * 4u * TILE, (const HVX_Vector *)(m->vtcm + f->o_scl) + 4u * j, NULL, few_near(f, tid)); else conv_run(0, o, m, 0u, j, m->M, 0u, m->M, m->vtcm + f->o_out + j * 4u * TILE, (const HVX_Vector *)(m->vtcm + f->o_scl) + 4u * j, NULL, few_near(f, tid));
 }
 void sc3_ppl_conv_ahead(const struct sc3_pxf *f, uint32_t k) { const struct sc3_ppl *o = (const struct sc3_ppl *)f->arg; if (!k) { l2f(o->x, 4096u, 4096u, o->M); return; } const uint32_t at = (k - 1u) / 2u * 1024u; if (!(k & 1u)) l2f(o->ring + at, 4096u, 32768u, 3u); else l2f(o->conv + at, 4096u, 32768u, 4u); }
 #endif

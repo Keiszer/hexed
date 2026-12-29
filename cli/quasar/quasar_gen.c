@@ -228,14 +228,16 @@ static uint32_t g_batch; /* 0 without batches */
  * 4096: the sums that no mix makes, three a token, load and store the residuals by DMA (SC3_PP_ADD_DMA)
  * 8192: the engram step with fewer changes of number format (SC3_PP_ENG_FAST)
  * 16384: threads of a prompt batch wait more calmly (SC3_FEW_CALM); not run yet, off
+ * 32768, with 32: values, or keys and values, in 4 bits are arranged by tables of results (SC3_PP_KV_TABLE)
+ * 65536: the softmax of long prompts takes two pairs of tokens at a time (SC3_PP_SOFT_TWO)
  * A list, as QUASAR_PREFILL=0,63: one after the other, the next for every prompt, and again from the start. So one start measures all of them */
-enum { PF_LAST = 1, PF_WAIT = 2, PF_TAIL = 4, PF_ODD = 8, PF_HELP = 16, PF_DIRECT = 32, PF_ROWS = 64, PF_LEVELS = 256, PF_QUICK = 512, PF_DEEP = 1024, PF_PICK_INT = 2048, PF_ADD = 4096, PF_ENG = 8192, PF_CALM = 16384,
+enum { PF_LAST = 1, PF_WAIT = 2, PF_TAIL = 4, PF_ODD = 8, PF_HELP = 16, PF_DIRECT = 32, PF_ROWS = 64, PF_LEVELS = 256, PF_QUICK = 512, PF_DEEP = 1024, PF_PICK_INT = 2048, PF_ADD = 4096, PF_ENG = 8192, PF_CALM = 16384, PF_TABLE = 32768, PF_TWO = 65536,
 #ifdef HS_FAULTS
-    PF_ONCE = 128, PF_ALL = 32767 }; /* 128, for comparisons: the helper reads only for the first prompt after the start, as it did until 2026-12-27 */
+    PF_ONCE = 128, PF_ALL = 131071 }; /* 128, for comparisons: the helper reads only for the first prompt after the start, as it did until 2026-12-27 */
 #else
-    PF_ONCE = 0, PF_ALL = 32767 - 128 };
+    PF_ONCE = 0, PF_ALL = 131071 - 128 };
 #endif
-#define PF_DEFAULT (far_ok ? "15215" : g_near_dsp == 79 ? "12399" : "111") /* 1 + 2 + 4 + 8 + 32 + 64, on v79 also 4096 + 8192, on v81 also 256 + 512 + 2048 (long prompts) + 4096 + 8192 (run on the NPU and accuracy checked there only) */
+#define PF_DEFAULT (far_ok ? "113519" : g_near_dsp == 79 ? "12399" : "111") /* 1 + 2 + 4 + 8 + 32 + 64, on v79 also 4096 + 8192, on v81 also 256 + 512 + 2048 (long prompts) + 4096 + 8192 + 32768 + 65536 (run on the NPU and accuracy checked there only) */
 static int g_even; /* the library has refused a batch of odd size (an older one, or little VTCM): only even ones from then on */
 static const char *pf_env(void) { const char *e = getenv("QUASAR_PREFILL"); return e && *e ? e : PF_DEFAULT; }
 static uint32_t batch_cut(uint32_t left);
@@ -324,7 +326,7 @@ static int packet_batch_(uint32_t pos, uint32_t m, struct sc3_rsp *rsp) {
 #ifdef SC3_PP_DRAFT
     if (g_bs && g_bs->want && g_me == NS - 1) (void)ts_set(sh->some != 0u); /* before this request gets its number */
 #endif
-    struct sc3_req q = { .seq = S.seq++, .op = SC3_OP_QWEN4_CHAIN_BATCH, .flags = pb_count ? pb_count : (uint32_t)NL, .magic = SC3_MAGIC_PKT, .token = pb_first, .pos = pos, .mode = m, .R = g_batch, .K = g_skip | (g_pf() & PF_HELP ? SC3_PP_HELP : 0u) | (g_pf() & PF_DIRECT ? SC3_PP_DIRECT : 0u) | (g_pf() & PF_QUICK ? SC3_PP_QUICK : 0u) | (g_pf() & PF_LEVELS ? SC3_PP_LEVELS : 0u) | (g_pf() & PF_DEEP ? SC3_PP_DEEP : 0u) | (g_pf() & PF_PICK_INT ? SC3_PP_PICK_INT : 0u) | (g_pf() & PF_ADD ? SC3_PP_ADD_DMA : 0u) | (g_pf() & PF_ENG ? SC3_PP_ENG_FAST : 0u) | (g_pf() & PF_LAST && g_me == NS - 1 && !pb_count ? SC3_PP_NO_RESULT : 0u), .resid_scale_bits = late_n ? late_tag : 0u }; { const char *e = getenv("QUASAR_INT_OFF"); if (e) q.R |= (uint32_t)strtoul(e, NULL, 10) << 16;
+    struct sc3_req q = { .seq = S.seq++, .op = SC3_OP_QWEN4_CHAIN_BATCH, .flags = pb_count ? pb_count : (uint32_t)NL, .magic = SC3_MAGIC_PKT, .token = pb_first, .pos = pos, .mode = m, .R = g_batch, .K = g_skip | (g_pf() & PF_HELP ? SC3_PP_HELP : 0u) | (g_pf() & PF_DIRECT ? SC3_PP_DIRECT : 0u) | (g_pf() & PF_QUICK ? SC3_PP_QUICK : 0u) | (g_pf() & PF_LEVELS ? SC3_PP_LEVELS : 0u) | (g_pf() & PF_DEEP ? SC3_PP_DEEP : 0u) | (g_pf() & PF_PICK_INT ? SC3_PP_PICK_INT : 0u) | (g_pf() & PF_ADD ? SC3_PP_ADD_DMA : 0u) | (g_pf() & PF_ENG ? SC3_PP_ENG_FAST : 0u) | (g_pf() & PF_TABLE ? SC3_PP_KV_TABLE : 0u) | (g_pf() & PF_TWO ? SC3_PP_SOFT_TWO : 0u) | (g_pf() & PF_LAST && g_me == NS - 1 && !pb_count ? SC3_PP_NO_RESULT : 0u), .resid_scale_bits = late_n ? late_tag : 0u }; { const char *e = getenv("QUASAR_INT_OFF"); if (e) q.R |= (uint32_t)strtoul(e, NULL, 10) << 16;
         static const char *few; static uint32_t turn; if (!turn++) few = getenv("QUASAR_FEW"); if (few && NL) { static const char *at; if (!at || !*at) at = few; char *z; const uint32_t off = (uint32_t)strtoul(at, &z, 10) & FEW_ALL; at = *z == ',' ? z + 1 : ""; q.R |= off << 24; q.mode |= FEW_MORE(off); q.K |= off & SC3_PP_K_FEW; printf("FEW at %u: off %u\n", pos, off); } } /* QUASAR_FEW=0,255,254: engines with SC3_PP_SMALL, parts switched off; the bits from 65536 on switch parts ON (sc3_pp_small.h), those from 16777216 on for prompt batches, too, another set with every batch, in turn. The first: tests, engines with SC3_PP_INT and SC3_PP_PROF: parts without integers (sc3_pp_int.h) */
 #ifdef SC3_PP_DRAFT
     if ((m <= 8u && draft_of()) || (g_bs && g_bs->draft)) q.mode |= SC3_PP_DRAFT; /* a test's whole batches are none */

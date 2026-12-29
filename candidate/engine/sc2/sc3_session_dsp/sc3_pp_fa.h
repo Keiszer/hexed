@@ -57,6 +57,8 @@ struct sc3_ppa {
     float eps, scale; uint8_t *k_cache, *v_cache; uint32_t kinds; /* of both, sc3_kv_rows.h */ uint32_t lean, qs, qh; /* lean, by the caller: qn lies in qg; from one token, one head of qn to the next */ uint8_t *work; uint8_t *near; /* near: SC3_PPA_NEAR_B a thread, in cached memory, not in work */
     uint32_t only_kv; /* 1: the layer ends when keys and values are in the cache, for any position and without a list: Q, attention and OUT are left out, y is not written */
     uint32_t direct;  /* 1: see SC3_PP_DIRECT */
+    uint32_t table;   /* 1: see SC3_PP_KV_TABLE */
+    uint32_t two;     /* 1: see SC3_PP_SOFT_TWO */
     uint32_t help;    /* 1: the thread of the matrix unit does norms, and parts of the softmax and gate, while it would only wait */
     /* state */
     __fp16 *qg, *k, *v, *qn, *gated;                /* [M][16][512], [M][2][256] twice, [M][16][256] twice */
