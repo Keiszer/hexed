@@ -155,11 +155,12 @@ static void norms(HVX_Vector *restrict y, const HVX_Vector *restrict st, HVX_Vec
     for (; i < n; i++, y += 192, st += 2) { const HVX_Vector sc = Q6_V_vsplat_R(inv[i]); y[0] = times(st[0], sc); y[1] = times(st[1], sc); }
 #undef ALL
 }
+static void norms_few(HVX_Vector *restrict y, const HVX_Vector *restrict st, HVX_Vector *restrict q2, uint32_t n, float eps);
 /* Head j of a pass. Every thread has a run of tokens and finds the three before it in the same chunk, or at the start of a pass in the history the
  * pass before left (chunk c - nc is finished long before). A pass writes the other history than it reads, so no thread waits for another. */
 /* In groups of 32 tokens and three small loops, each with few constants: in one loop there were not registers enough, and most packets fetched things from the stack. b: the three tokens before the group, then
  * the group, 2 vectors a token; the convolution of token i needs tokens i to i + 3 there and takes the place of i, so the group's last three stay for the next */
-INL void conv_run(const int norm, const struct sc3_ppl *o, const struct sc3_ppx *m, const uint32_t p, const uint32_t j, const uint32_t n, const uint32_t r0, const uint32_t r1, const uint8_t *src, const HVX_Vector *sw, __fp16 *hist, HVX_Vector *restrict b) { /* norm: heads of q and k, a constant for the compiler; hist NULL: from the layer's history, and into it at the end */
+INL void conv_run(const int few, const int norm, const struct sc3_ppl *o, const struct sc3_ppx *m, const uint32_t p, const uint32_t j, const uint32_t n, const uint32_t r0, const uint32_t r1, const uint8_t *src, const HVX_Vector *sw, __fp16 *hist, HVX_Vector *restrict b) { /* few: with little code; norm: heads of q and k, but for few a constant for the compiler; hist NULL: from the layer's history, and into it at the end */
     const HVX_Vector *gt = (const HVX_Vector *)(o->vtcm + SC3_PPL_CV_GATE), t2 = Q6_Vh_vsub_VhVh(Q6_V_vzero(), gt[2]); HVX_Vector *restrict q2 = b + 72, h[6]; __fp16 *const keep = KEEP_OF(o);
 #ifdef SC3_PP_INT
     const uint16_t *const kf = m->ints ? m->kf[SC3_PPX_KF(p)] : NULL; const HVX_Vector s0 = kf ? two_strips(sw) : Q6_V_vzero(), s1 = kf ? two_strips(sw + 2) : Q6_V_vzero();
@@ -186,7 +187,7 @@ INL void conv_run(const int norm, const struct sc3_ppl *o, const struct sc3_ppx 
         uint32_t i = 0; const HVX_Vector *z = b; HVX_Vector *restrict d = y;
         for (; i + 2u <= g; i += 2u, z += 4) { HVX_Vector v[4], s[4]; ALL(k, 4u) v[k] = z[k]; silu4(s, v, gt, t2); if (norm) ALL(k, 4u) b[2u * i + k] = s[k]; else { d[0] = s[0]; d[1] = s[1]; d[192] = s[2]; d[193] = s[3]; d += 384; } }
         if (i < g) { HVX_Vector v[4], s[4]; v[0] = v[2] = z[0]; v[1] = v[3] = z[1]; silu4(s, v, gt, t2); if (norm) { b[2u * i] = s[0]; b[2u * i + 1u] = s[1]; b[2u * i + 2u] = b[2u * i + 3u] = Q6_V_vzero(); } else { d[0] = s[0]; d[1] = s[1]; } }
-        if (norm) norms(y, b, q2, g, o->eps);
+        if (norm && few) norms_few(y, b, q2, g, o->eps); else if (norm) norms(y, b, q2, g, o->eps);
         ALL(k, 6u) b[k] = h[k];
     }
 #undef ALL
@@ -203,11 +204,18 @@ void sc3_ppl_conv_out(const struct sc3_ppx *m, uint32_t c, uint32_t tid) {
     const HVX_Vector *sw = NULL;
 #endif
     const uint8_t *src = m->vtcm + SC3_PPX_OUT + c % SC3_PPX_NO * SC3_PPX_OUT_B; __fp16 *hist = (__fp16 *)(o->vtcm + SC3_PPL_CV) + j * 128u; HVX_Vector *st = (HVX_Vector *)(o->near + tid * SC3_PPG_NEAR_B);
-    if (j < 32u) conv_run(1, o, m, p, j, n, r0, r1, src, sw, hist, st); else conv_run(0, o, m, p, j, n, r0, r1, src, sw, hist, st);
+    if (j < 32u) conv_run(0, 1, o, m, p, j, n, r0, r1, src, sw, hist, st); else conv_run(0, 0, o, m, p, j, n, r0, r1, src, sw, hist, st);
 }
 #ifdef SC3_PXF
 void sc3_ppl_conv_few(const struct sc3_pxf *f, uint32_t j, uint32_t tid) {
-    const struct sc3_ppl *o = (const struct sc3_ppl *)f->arg; const struct sc3_ppx *m = f->m; if (j < 32u) conv_run(1, o, m, 0u, j, m->M, 0u, m->M, m->vtcm + f->o_out + j * 4u * TILE, (const HVX_Vector *)(m->vtcm + f->o_scl) + 4u * j, NULL, few_near(f, tid)); else conv_run(0, o, m, 0u, j, m->M, 0u, m->M, m->vtcm + f->o_out + j * 4u * TILE, (const HVX_Vector *)(m->vtcm + f->o_scl) + 4u * j, NULL, few_near(f, tid));
+    const struct sc3_ppl *o = (const struct sc3_ppl *)f->arg; const struct sc3_ppx *m = f->m; conv_run(1, j < 32u, o, m, 0u, j, m->M, 0u, m->M, m->vtcm + f->o_out + j * 4u * TILE, (const HVX_Vector *)(m->vtcm + f->o_scl) + 4u * j, NULL, few_near(f, tid));
+}
+/* norms() with little code, for a draft's check: its few tokens run it once a chunk, and every line of 128 bytes that has to come from memory first costs more than the arithmetic. Behind sc3_ppl_conv_few, so that one request brings both (sc3_pp_code.inc) */
+static __attribute__((noinline)) void norms_few(HVX_Vector *restrict y, const HVX_Vector *restrict st, HVX_Vector *restrict q2, uint32_t n, float eps) { const uint32_t pairs = (n + 1u) / 2u;
+    for (uint32_t i = 0; i < 16u; i++) q2[i] = i < pairs ? two_sums(squares(st + 4u * i), squares(st + 4u * i + 2u)) : Q6_V_vzero();
+    for (uint32_t m = 8u; m; m /= 2u) for (uint32_t i = 0; i < m; i++) q2[i] = two_sums(q2[2u * i], q2[2u * i + 1u]);
+    q2[0] = scales(q2[0], eps); const int32_t *inv = (const int32_t *)q2;
+    for (uint32_t i = 0; i < n; i++, y += 192, st += 2) { const HVX_Vector sc = Q6_V_vsplat_R(inv[i]); y[0] = times(st[0], sc); y[1] = times(st[1], sc); }
 }
 void sc3_ppl_conv_ahead(const struct sc3_pxf *f, uint32_t k) { const struct sc3_ppl *o = (const struct sc3_ppl *)f->arg; if (!k) { l2f(o->x, 4096u, 4096u, o->M); return; } const uint32_t at = (k - 1u) / 2u * 1024u; if (!(k & 1u)) l2f(o->ring + at, 4096u, 32768u, 3u); else l2f(o->conv + at, 4096u, 32768u, 4u); }
 #endif

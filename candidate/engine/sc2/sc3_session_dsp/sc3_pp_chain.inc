@@ -49,7 +49,7 @@ static int sc3_pp_chain_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint3
         }
 #endif
 #ifdef SC3_PP_SMALL
-        if (c->draft_on && cl->kind != SC3_CHAIN_GDN) c->draft_on = 1u;
+        if (c->draft_on && cl->kind != SC3_CHAIN_GDN && !FEW_ASKED(SC3_FEW_ATT_CLEAN)) c->draft_on = 1u; /* else as it is: 1 before the first mix and behind the engram step */
 #endif
         SC3_CODE_NEXT(c, cl->kind == SC3_CHAIN_GDN ? SC3_CODE_GDN : SC3_CODE_ATT);
         if ((rc = sc3_pp_hc_run(c, &ht[cl->hc_attn], b.res, b.inj, y, M, cap)) != 0) return rc;
@@ -110,7 +110,7 @@ static int sc3_pp_chain_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint3
         }
         if (bare) { sc3_ppl_flush(); return 0; } /* the second mix, the experts and the last sum are left out. The new keys and values go to memory, as the next mix would have seen to: others load them by DMA */
 #ifdef SC3_PP_SMALL
-        if (c->draft_on && cl->kind != SC3_CHAIN_GDN) c->draft_on = 1u;
+        if (c->draft_on && cl->kind != SC3_CHAIN_GDN && !FEW_ASKED(SC3_FEW_ATT_CLEAN)) c->draft_on = 1u; /* else as it is: 1 before the first mix and behind the engram step */
 #endif
         SC3_CODE_NEXT(c, SC3_CODE_EXP);
         if ((rc = sc3_pp_hc_run(c, &ht[cl->hc_ffn], b.res, b.inj, b.y, M, cap)) != 0) return rc;

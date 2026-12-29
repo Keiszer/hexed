@@ -30,7 +30,7 @@ static void sc3_code_ahead(uint32_t step, uint32_t part) {
                   { AT(sc3_ib_752), 0, 161 }, /* sc3_ib_752 sc3_ib_756 sc3_ib_753 */
                   { AT(sc3_qk_bytes), SC3_BY(158, 151), SC3_BY(75, 65) }, /* ib_strips_756 sc3_qk_bytes_few sc3_qk_bytes_kept ib_few_752 ib_kept_752 ib_few_753 */
                   { AT(sc3_ppl_ba_side), 0, 34 }, /* sc3_ppl_ba_side sc3_ppl_tiles */
-                  { AT(sc3_ppl_conv_few), 0, SC3_BY(48, 52) }, /* sc3_ppl_conv_few sc3_ppl_conv_ahead sc3_ppl_coef */
+                  { AT(sc3_ppl_conv_few), 0, SC3_BY(42, 52) }, /* sc3_ppl_conv_few norms_few sc3_ppl_conv_ahead sc3_ppl_coef */
                   { AT(sc3_ppg_poll), 0, 38 }, /* sc3_ppg_poll */
                   { AT(sc3_ppg_poll), 88, SC3_BY(45, 48) } }; /* few_in few_mid */
 #undef AT

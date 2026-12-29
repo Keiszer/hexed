@@ -27,10 +27,11 @@
 /* Bits from 0x1000000 to 0x20000000 are asked for as well, but by any batch, not only a check: they travel in the top six bits of its mode (SC3_PP_ASK). No byte of any result depends on them. */
 #define SC3_FEW_CALM      0x1000000u /* a thread that waits in a mix, GDN, attention, the indexer or a matrix reads the timer in every 1,024th round only: eight threads that read it in every round slow all transfers from 127.4 to 114.5 GB/s (2026-12-25). There are no times by step then, only whole steps */
 #define SC3_FEW_IQ3S      0x2000000u /* experts of up to 8 tokens: the kernel that is fastest for each number of users (SC3_IQ3_SCALAR; sc3_quasar_kern.h) */
+#define SC3_FEW_ATT_CLEAN 0x4000000u /* a check: the mixes before and behind attention clean by address what they load, instead of emptying the whole cache, which threw out code and tables, too, 20 times a check. The indexer and attention write their results through the cache only, and clean themselves what they load by DMA (x, gated, new rows of keys, values and pools). The first mix of a check and the one behind the engram step still empty it all */
 #ifdef SC3_IQ3_SCALAR
-#define SC3_FEW_ASKS      (SC3_FEW_CALM | SC3_FEW_IQ3S) /* all of these that this engine knows */
+#define SC3_FEW_ASKS      (SC3_FEW_CALM | SC3_FEW_IQ3S | SC3_FEW_ATT_CLEAN) /* all of these that this engine knows */
 #else
-#define SC3_FEW_ASKS      SC3_FEW_CALM
+#define SC3_FEW_ASKS      (SC3_FEW_CALM | SC3_FEW_ATT_CLEAN)
 #endif
 #ifdef SC3_PP_SMALL_SWITCH
 #include <stdint.h>

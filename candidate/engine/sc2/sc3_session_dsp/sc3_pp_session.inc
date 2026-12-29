@@ -287,7 +287,7 @@ static int sc3_pp_hc_run(struct sc3_ctx *c, const struct sc3_hc_site *hs, float 
 #endif
 #ifdef SC3_PP_SMALL
     /* A draft: emptying the cache throws out code and tables, too, 80 times a check. It is needed only around steps that reach the shared work space both by DMA and through the cache
-     * (draft_on 1: at the start, before and after attention, after the engram step); otherwise what this mix moves by DMA is enough. */
+     * (draft_on 1: at the start, after the engram step and, without SC3_FEW_ATT_CLEAN, before and after attention); otherwise what this mix moves by DMA is enough. */
     if (hs && c->draft_on == 2u && FEW_ON(SC3_FEW_MIX)) {
 #ifdef SC3_PP_INT
         if (!o->few || !FEW_ON(SC3_FEW_EXPERTS)) /* sc3_pp_hc_few.inc reaches the residuals by DMA only; the steps in between do not touch them, and inj never leaves the cache's side. (The experts' bit off: cleaned, to compare) */
