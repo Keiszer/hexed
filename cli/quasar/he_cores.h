@@ -4,6 +4,8 @@
  * before every request, so a change of the profile is followed. Loading uses all cores as before.
  * Each process that runs a part of the model on the NPU has cores of its own among them: it watches for its answer, and two that watch on one core wait for each other's time slice (0.5 to 0.9 ms a token, 2026-12-29).
  * HEXED_CORES: auto (default), off, 1 to 64 (at most so many; 1 also takes a single one), turns (tests: one request as with off, one on our cores, one on our cores kept awake, and again).
+ * A list (3,4,5 or 6-9; one particular core: 3-3) takes exactly these, of any kind. A core that does not exist, is switched off or not allowed (power profile, taskset) is an error at the start, before anything is loaded.
+ * When one is taken away later (the user switches to Power Saver), the rule above chooses until all of them are back.
  * HEXED_CORES_AWAKE=0: the cores may sleep deeply between two steps. Test: test/cores_test.c */
 #ifndef HE_CORES_H
 #define HE_CORES_H
@@ -25,6 +27,10 @@
 #define HE_CORES_SYS "/sys/devices/system/cpu/cpu%d/cpu_capacity"
 #define HE_CORES_HZ "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq"
 #define HE_CORES_GROUP "/sys/devices/system/cpu/cpu%d/topology/cluster_id"
+#endif
+#ifndef HE_CORES_PRESENT
+#define HE_CORES_PRESENT "/sys/devices/system/cpu/present"
+#define HE_CORES_ONLINE "/sys/devices/system/cpu/online"
 #endif
 #define HC_MOST 4
 #define HC_KEEP 64 /* threads that keep cores awake, at most */
@@ -61,9 +67,13 @@ static int cores_pack(int on, int cool) {
 /* A core sleeps the deeper the longer nothing is due on it, and from deep sleep it needs up to 0.5 ms to wake up. A thread on each of our cores that asks for a wake-up every 0.8 ms keeps it in light sleep (1 us); that takes
  * 0.3 % of the core and no rights. Only while a request is at work */
 #define HC_NAP 800000l
-static struct { int most, turns, awake, n, threads, said; uint32_t asked; cpu_set_t base, may, set, all; int core[HC_KEEP]; _Atomic uint32_t go; pid_t kid[16]; int kids; } hc_;
-static void *hc_keep(void *a) { const int k = (int)(intptr_t)a; int at = -1; prctl(PR_SET_TIMERSLACK, 1000ul);
+#ifndef HC_FAULT_KEEP
+#define HC_FAULT_KEEP 0 /* tests */
+#endif
+static struct { int most, turns, awake, n, threads, said; uint32_t asked; cpu_set_t base, may, set, all, named; int list; char why[400]; int core[HC_KEEP]; _Atomic uint32_t go; pid_t kid[16]; int kids; } hc_;
+static void *hc_keep(void *a) { const int k = (int)(intptr_t)a; int at = -1; uint32_t seen = 0; prctl(PR_SET_TIMERSLACK, 1000ul);
     for (;;) { const uint32_t g = atomic_load(&hc_.go); if (!(g & 1u) || k >= hc_.n) { syscall(SYS_futex, &hc_.go, FUTEX_WAIT_PRIVATE, g, NULL, NULL, 0); continue; }
+        if (g != seen) { seen = g; at = HC_FAULT_KEEP ? at : -1; } /* another request: hc_move() may have given this thread all cores meanwhile */
         if (at != hc_.core[k]) { cpu_set_t s; CPU_ZERO(&s); CPU_SET(hc_.core[k], &s); at = hc_.core[k]; (void)sched_setaffinity(0, sizeof s, &s); }
         const struct timespec t = { 0, HC_NAP }; nanosleep(&t, NULL); }
     return NULL; }
@@ -78,12 +88,30 @@ static int hc_list(const char *file, cpu_set_t *s) { char b[4096]; FILE *f = fop
 /* the cores that the power profile leaves to this program (cpuset of its control group or of the nearest one above that has one) */
 static int hc_profile(cpu_set_t *s) { char l[1024], p[1200], *w = NULL; FILE *f = fopen("/proc/self/cgroup", "r"); while (f && fgets(l, sizeof l, f)) if (!strncmp(l, "0::/", 4)) { w = l + 3; w[strcspn(w, "\n")] = 0; break; } if (f) fclose(f);
     for (; w; ) { snprintf(p, sizeof p, HE_CORES_CGROUP "%s/cpuset.cpus.effective", w); if (hc_list(p, s)) return 1; char *c = strrchr(w, '/'); if (!c) break; *c = 0; } return 0; }
-/* before the first request, by the process that answers them. 0, or -1: HEXED_CORES says something else */
-static int cores_open(void) { const char *e = getenv("HEXED_CORES"), *a = getenv("HEXED_CORES_AWAKE"); hc_.most = HC_MOST; hc_.awake = !(a && !strcmp(a, "0"));
-    if (e && *e && strcmp(e, "auto")) { char *z; const long v = strtol(e, &z, 10); if (!strcmp(e, "off")) hc_.most = 0; else if (!strcmp(e, "turns")) hc_.turns = 1; else if (*z || v < 1 || v > HC_KEEP) return -1; else hc_.most = (int)v; }
-    cpu_set_t p; if (sched_getaffinity(0, sizeof hc_.base, &hc_.base)) { hc_.most = 0; return 0; }
+/* a set as "0-7,9" */
+static const char *hc_text(const cpu_set_t *s, char *t, size_t size) { size_t at = 0; t[0] = 0; for (int i = 0; i < CPU_SETSIZE; i++) if (CPU_ISSET(i, s)) { int e = i; while (e + 1 < CPU_SETSIZE && CPU_ISSET(e + 1, s)) e++;
+        const int k = snprintf(t + at, size - at, e > i ? "%s%d-%d" : "%s%d", at ? "," : "", i, e); if (k < 0 || (size_t)k >= size - at) break; at += (size_t)k; i = e; } if (!at) snprintf(t, size, "none"); return t; }
+#define HC_USAGE "HEXED_CORES: auto, off, how many cores at most (4), or a list of cores (3,4,5 or 6-9)"
+/* "3,4,5", "6-9", "3, 6-7" into hc_.named. NULL, or what is wrong */
+static const char *hc_parse(const char *p) { CPU_ZERO(&hc_.named); cpu_set_t there; const int known = hc_list(HE_CORES_PRESENT, &there); char t[200];
+    for (;;) { long v[2]; for (int k = 0; k < 2; k++) { while (*p == ' ') p++; if (*p < '0' || *p > '9') return HC_USAGE; char *z; v[k] = strtol(p, &z, 10); p = z; while (*p == ' ') p++; if (k) break; if (*p != '-') { v[1] = v[0]; break; } p++; }
+        if (v[1] < v[0]) return HC_USAGE;
+        for (long i = v[0]; i <= v[1]; i++) { if (i >= CPU_SETSIZE || (known && !CPU_ISSET((int)i, &there))) { snprintf(hc_.why, sizeof hc_.why, "HEXED_CORES: core %ld does not exist, this processor has %s", i, known ? hc_text(&there, t, sizeof t) : "fewer"); return hc_.why; } CPU_SET((int)i, &hc_.named); }
+        if (!*p) break;
+        if (*p++ != ',') return HC_USAGE; }
+    if (CPU_COUNT(&hc_.named) > HC_KEEP) { snprintf(hc_.why, sizeof hc_.why, "HEXED_CORES: at most %d cores", HC_KEEP); return hc_.why; }
+    return NULL; }
+/* are all named cores among the allowed ones? NULL, or which are not, and why */
+static const char *hc_missing(const cpu_set_t *may) { cpu_set_t on, off, no; char a[120], b[120]; CPU_AND(&on, &hc_.named, may); CPU_XOR(&no, &hc_.named, &on); if (!CPU_COUNT(&no)) return NULL;
+    if (hc_list(HE_CORES_ONLINE, &on)) { CPU_AND(&on, &on, &no); CPU_XOR(&off, &no, &on); if (CPU_COUNT(&off)) { snprintf(hc_.why, sizeof hc_.why, "HEXED_CORES: switched off now: %s", hc_text(&off, a, sizeof a)); return hc_.why; } }
+    snprintf(hc_.why, sizeof hc_.why, "HEXED_CORES: not allowed now: %s. The power profile (such as Power Saver) or taskset leaves only %s", hc_text(&no, a, sizeof a), hc_text(may, b, sizeof b)); return hc_.why; }
+/* before the first request, by the process that answers them. NULL, or what is wrong with HEXED_CORES */
+static const char *cores_open(void) { hc_.list = hc_.turns = 0; const char *e = getenv("HEXED_CORES"), *a = getenv("HEXED_CORES_AWAKE"); hc_.most = HC_MOST; hc_.awake = !(a && !strcmp(a, "0"));
+    if (e && *e && strcmp(e, "auto")) { char *z; const long v = strtol(e, &z, 10); if (!strcmp(e, "off")) hc_.most = 0; else if (*e >= '0' && *e <= '9' && strpbrk(e, ",-")) { const char *w = hc_parse(e); if (w) return w; hc_.list = 1; } else if (!strcmp(e, "turns")) hc_.turns = 1; else if (*z || v < 1 || v > HC_KEEP) return HC_USAGE; else hc_.most = (int)v; }
+    cpu_set_t p; if (sched_getaffinity(0, sizeof hc_.base, &hc_.base)) { hc_.most = hc_.list = 0; return NULL; }
+    if (hc_.list) { const char *w = hc_missing(&hc_.base); if (w) return w; }
     if (hc_profile(&p) && CPU_EQUAL(&p, &hc_.base)) for (int i = 0; i < CPU_SETSIZE; i++) CPU_SET(i, &hc_.base); /* only the profile sets a limit, which may be another one later; else the user does, and that stays */
-    return 0; }
+    return NULL; }
 static void cores_child(pid_t p) { if (hc_.kids < 16) hc_.kid[hc_.kids++] = p; }
 /* the cores of process k of `of`, out of the n chosen ones: a share of its own; with fewer cores than processes, neighbours differ */
 static void hc_share(int k, int of, cpu_set_t *s) { const int n = hc_.n, z = n >= of ? n / of : 1; CPU_ZERO(s); for (int i = 0; i < z; i++) CPU_SET(hc_.core[(k * z + i) % n], s); }
@@ -97,7 +125,7 @@ static void cores_helper(void) { if (hc_.n) (void)sched_setaffinity(0, sizeof hc
 /* around every request */
 static void cores_begin(void) { if (!hc_.most) return;
     const uint32_t turn = hc_.turns ? hc_.asked++ % 3u : 2u; const int free_ = turn == 0u, up = hc_.awake && turn == 2u; cpu_set_t may, set; if (sched_setaffinity(0, sizeof hc_.base, &hc_.base) || sched_getaffinity(0, sizeof may, &may)) return;
-    int n = 0; if (free_) CPU_ZERO(&hc_.may); else if (CPU_EQUAL(&may, &hc_.may)) { (void)sched_setaffinity(0, sizeof hc_.set, &hc_.set); if (hc_.n && up) hc_awake(1); return; } else { hc_.may = may; n = cores_pick(&may, hc_.most, &set); }
+    int n = 0; if (free_) CPU_ZERO(&hc_.may); else if (CPU_EQUAL(&may, &hc_.may)) { (void)sched_setaffinity(0, sizeof hc_.set, &hc_.set); if (hc_.n && up) hc_awake(1); return; } else { hc_.may = may; const char *w = hc_.list ? hc_missing(&may) : NULL; if (w) printf("%s; the engine chooses by itself until they are back\n", w); if (hc_.list && !w) { set = hc_.named; n = CPU_COUNT(&set); } else n = cores_pick(&may, hc_.most, &set); }
     if (!n) set = hc_.base;
     hc_.n = 0; for (int i = 0; n && i < CPU_SETSIZE; i++) if (CPU_ISSET(i, &set)) hc_.core[hc_.n++] = i;
     hc_move(&set); if (n && up) hc_awake(1);

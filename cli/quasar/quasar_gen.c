@@ -1235,7 +1235,7 @@ int main(int argc, char **argv) {
     he.log = logp ? fopen(logp, "w+") : tmpfile(); if (!he.out || !he.log || lbad) return refuse("%s", logp ? "--log: cannot write there" : "cannot set up output");
     struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = on_stop; sigaction(SIGINT, &sa, NULL); sigaction(SIGTERM, &sa, NULL); signal(SIGPIPE, SIG_IGN);
     sh = mmap(NULL, sizeof *sh, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); if (sh == MAP_FAILED) return refuse("out of memory");
-    if (cores_open()) return refuse("HEXED_CORES: auto, off, turns or how many at most");
+    { const char *w = cores_open(); if (w) return refuse("%s", w); }
     { const char *h = getenv("QUASAR_GEN_HOP"); g_fast = !h || strcmp(h, "old"); } if (g_fast) prctl(PR_SET_TIMERSLACK, 1000ul); sh->want = !g_fast || scores || he.temp > 0 || getenv("QUASAR_DFLASH") || getenv("QUASAR_DRAFT_TEXT"); sh->some = !scores && !(he.temp > 0);
     g_parent = getpid(); sh->n_prompt = g_nids; pf_next(); { const char *f = getenv("QUASAR_TIMES"); if (f && !(g_times = fopen(f, "wbx"))) return refuse("QUASAR_TIMES: cannot create %s", f); }
     if (!far_ok) room_for = room_guard;

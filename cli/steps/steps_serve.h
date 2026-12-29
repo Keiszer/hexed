@@ -126,7 +126,7 @@ static int hx_serve(void) {
     hx_fault();
 #endif
     if (!(co.ids = malloc(((size_t)g_ctx + 1u) * 4u))) DIE("out of memory");
-    if (cores_open()) DIE("HEXED_CORES: auto, off, turns or how many at most"); for (uint32_t k = 0; k + 1u < n_parts; k++) cores_child(hp[k].pid);
+    { const char *w = cores_open(); if (w) DIE("%s", w); } for (uint32_t k = 0; k + 1u < n_parts; k++) cores_child(hp[k].pid);
     hx_make_room(); atomic_store(&hx.loading, 1); const int told = !pthread_create(&hx.t, NULL, hx_loader, NULL); const int bad = open_all(); atomic_store(&hx.loading, 0); if (told) pthread_join(hx.t, NULL); if (bad) return 1;
     const struct hx_ready r = { HX_VERSION, ml.vocab, g_ctx, 1u, g_fit, 0u }; int rc = 0; if (hx_out(HX_READY, 0, &r, sizeof r, NULL, 0)) hx.end = 1;
     while (!rc && !hx.end && !g_stop) {

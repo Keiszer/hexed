@@ -289,7 +289,8 @@ std::string default_config_text(const Seed & seed) {
   },
 
   // Environment variables of the engine: HOST_ENGINE_POWER_MODE, HOST_ENGINE_SHARED_MEMORY, HOST_ENGINE_VERBOSE, HEXED_CORES and HEXED_API_KEY are allowed.
-  // HEXED_CORES: the processor cores for the engine: "auto" (up to four fast ones, kept awake while answering), "off", or how many at most.
+  // HEXED_CORES: the processor cores for the engine: "auto" (up to four fast ones, kept awake while answering), "off", how many at most ("2"),
+  // or a list of cores ("3,4,5" or "6-9"; one particular core: "3-3"). When the power profile takes a listed core away, the engine chooses by itself until it is back.
   "env": {
     "HOST_ENGINE_POWER_MODE": "burst"
   },

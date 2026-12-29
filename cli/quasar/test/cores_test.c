@@ -1,4 +1,4 @@
-/* cores_test.c: he_cores.h with made-up processors in a folder, then for real. gcc -O2 -pthread -o t cli/quasar/test/cores_test.c && ./t FOLDER. -DFAULT=1..8: planted errors, which must FAIL */
+/* cores_test.c: he_cores.h with made-up processors in a folder, then for real. gcc -O2 -pthread -o t cli/quasar/test/cores_test.c && ./t FOLDER. -DFAULT=1..12: planted errors, which must FAIL */
 #define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>
@@ -9,12 +9,17 @@ static char dir[200]; static const char *form(const char *w) { static char p[4][
 #define HE_CORES_SYS form("cap")
 #define HE_CORES_HZ form("hz")
 #define HE_CORES_GROUP form("group")
+static const char *flat(const char *w) { static char p[2][260]; static int k; char *q = p[k++ & 1]; snprintf(q, 260, "%s/%s", dir, w); return q; }
+#define HE_CORES_PRESENT flat("present")
+#define HE_CORES_ONLINE flat("online")
 #ifndef FAULT
 #define FAULT 0
 #endif
+#define HC_FAULT_KEEP (FAULT == 12)
 #include "../he_cores.h"
 static int bad, n; static void ok(int x, const char *w) { n++; if (!x) { bad++; printf("FAIL %s\n", w); } }
 static void put(const char *w, int i, int c) { char p[320]; snprintf(p, sizeof p, form(w), i); if (c < 0) { (void)remove(p); return; } FILE *f = fopen(p, "w"); if (f) { fprintf(f, "%d\n", c); fclose(f); } }
+static void put_list(const char *w, int from, int to) { FILE *f = fopen(flat(w), "w"); if (f) { fprintf(f, "%d-%d\n", from, to); fclose(f); } }
 /* a processor: capacities, clocks and groups of its cores; the cores it should give, as a mask */
 struct chip { const char *name; int cores, cap[18], hz[18], group[18], most; uint32_t may, want; };
 static const struct chip C[] = {
@@ -35,6 +40,8 @@ static void build(const struct chip *c) { for (int i = 0; i < 18; i++) { put("ca
 static cpu_set_t mask(uint32_t m) { cpu_set_t s; CPU_ZERO(&s); for (int i = 0; i < 32; i++) if (m >> i & 1u) CPU_SET(i, &s); return s; }
 static cpu_set_t of(pid_t t) { cpu_set_t s; CPU_ZERO(&s); (void)sched_getaffinity(t, sizeof s, &s); return s; }
 static long light(int cpu) { char p[128]; long v = -1; snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpuidle/state0/usage", cpu); FILE *f = fopen(p, "r"); if (f) { if (fscanf(f, "%ld", &v) != 1) v = -1; fclose(f); } return v; }
+/* is there a thread besides the first one on exactly this core? */
+static int kept(int cpu) { int k = 0; DIR *d = opendir("/proc/self/task"); for (struct dirent *t; d && (t = readdir(d)); ) if (t->d_name[0] != '.' && atoi(t->d_name) != getpid()) { cpu_set_t s = of(atoi(t->d_name)); k += CPU_COUNT(&s) == 1 && CPU_ISSET(cpu, &s); } if (d) closedir(d); return k; }
 static void *idle(void *a) { (void)a; for (;;) pause(); return NULL; }
 static cpu_set_t helped; static void *helper(void *a) { (void)a; if (FAULT != 8) cores_helper(); helped = of(0); return NULL; }
 int main(int c, char **v) {
@@ -63,9 +70,29 @@ int main(int c, char **v) {
     cpu_set_t less = was; CPU_CLR(last, &less); hc_.base = less; cores_begin(); now = of(0); ok(!CPU_ISSET(a, &now) && !CPU_ISSET(last, &now) && CPU_COUNT(&now) == (have - 2 < 4 ? have - 2 : 4) / 2, "one fast core left: up to four of the other kind"); cores_end();
     hc_.base = was; cores_begin(); now = of(0); ok((CPU_ISSET(a, &now) && CPU_COUNT(&now) == 1) == (FAULT != 7), "all allowed again: the two fast ones"); cores_end();
     memset(&hc_.may, 0, sizeof hc_.may); hc_.turns = 1; hc_.asked = 0; right = 1; for (int k = 0; k < 6; k++) { cores_begin(); now = of(0); right &= (k % 3 ? CPU_ISSET(a, &now) && CPU_COUNT(&now) == 1 : CPU_EQUAL(&now, &was)) && (int)(atomic_load(&hc_.go) % 2u) == (k % 3 == 2); cores_end(); } ok(right, "in turns: free, chosen, chosen and awake"); hc_.turns = 0;
+    right = 1; for (int k = 0; k < 6; k++) { memset(&hc_.may, 0, sizeof hc_.may); cores_begin(); usleep(3000); right &= kept(a) == 1 && kept(last) == 1; cores_end(); usleep(k % 2 ? 3000 : 0); } ok(right, "moved again, at once or later: the threads that keep the cores awake are on one core each");
+    /* a list of three, two others in between, back: the third of those threads had nothing to do meanwhile and still remembers its core */
+    { int x[4], m = 0; for (int i = 0; i < CPU_SETSIZE && m < 4; i++) if (CPU_ISSET(i, &was)) x[m++] = i; const cpu_set_t base = hc_.base; hc_.list = 1; right = 1;
+        for (int k = 0; k < 3; k++) { CPU_ZERO(&hc_.named); for (int i = k == 1 ? 1 : 0; i < (k == 1 ? 4 : 3); i += k == 1 ? 2 : 1) CPU_SET(x[i], &hc_.named); memset(&hc_.may, 0, sizeof hc_.may); cores_begin(); usleep(3000); if (k != 1) for (int i = 0; i < 3; i++) right &= kept(x[i]) == 1; cores_end(); usleep(3000); }
+        ok(right, "three cores, two others, three again: every one is kept awake"); hc_.list = 0; hc_.base = base; memset(&hc_.may, 0, sizeof hc_.may); }
     cpu_set_t p; CPU_ZERO(&p); { char l[300]; snprintf(l, sizeof l, "%s/list", dir); FILE *o = fopen(l, "w"); if (o) { fputs("0-2,5,7-8\n", o); fclose(o); } ok(hc_list(l, &p) && CPU_COUNT(&p) == 6 && CPU_ISSET(2, &p) && CPU_ISSET(5, &p) && !CPU_ISSET(6, &p) && CPU_ISSET(8, &p), "a list of cores"); }
     { const int n_ = hc_.n; cpu_set_t s; hc_.n = 4; for (int i = 0; i < 4; i++) hc_.core[i] = 6 + i; int fine = 1; for (int k = 0; k < 2; k++) { hc_share(k, 2, &s); fine &= CPU_COUNT(&s) == 2 && CPU_ISSET(6 + 2 * k, &s) && CPU_ISSET(7 + 2 * k, &s); } ok(fine, "four cores, two processes: two each");
         hc_.n = 2; fine = 1; for (int k = 0; k < 4; k++) { hc_share(k, 4, &s); fine &= CPU_COUNT(&s) == 1 && CPU_ISSET(6 + k % 2, &s); } ok(fine, "two cores, four processes: neighbours differ"); hc_.n = n_; }
-    for (const char *const *e = (const char *const[]){ "x", "-1", "1x", "0", "65", NULL }; *e; e++) { setenv("HEXED_CORES", *e, 1); ok(cores_open() == -1, "refused"); }
+    for (const char *const *e = (const char *const[]){ "x", "-1", "1x", "0", "65", NULL }; *e; e++) { setenv("HEXED_CORES", *e, 1); ok(cores_open() != NULL, "refused"); }
+    /* a list of cores. a, b and last are allowed; one more core exists and is switched off, the one behind it does not exist */
+    { char l[64], t[200]; const char *w; const int out = last + 1; put_list("present", 0, out); put_list("online", 0, last); sched_setaffinity(0, sizeof was, &was);
+        for (const char *const *e = (const char *const[]){ "3,", ",3", "5-3", "3,,4", "3-", "3;4", "3,4x", "-3,4", "3-4-5", NULL }; *e; e++) { setenv("HEXED_CORES", *e, 1); w = cores_open(); ok(w && !strcmp(w, HC_USAGE), *e); }
+        snprintf(l, sizeof l, "%d,%d", a, out + 1); setenv("HEXED_CORES", l, 1); w = cores_open(); ok(w && strstr(w, "does not exist"), "a core that does not exist"); setenv("HEXED_CORES", "0-99999999999", 1); w = cores_open(); ok(w && strstr(w, "does not exist"), "far too many");
+        snprintf(l, sizeof l, "%d,%d", a, out); setenv("HEXED_CORES", l, 1); w = cores_open(); ok(w && strstr(w, "switched off now: "), "a core that is switched off");
+        cpu_set_t few = was; CPU_CLR(last, &few); snprintf(l, sizeof l, "%d,%d", a, last); setenv("HEXED_CORES", l, 1); sched_setaffinity(0, sizeof few, &few); w = cores_open(); snprintf(t, sizeof t, "not allowed now: %d. ", last); ok(w && strstr(w, t), "a core that is not allowed, at the start"); sched_setaffinity(0, sizeof was, &was);
+        /* a fast and a slow core, in another order and with a space: exactly these, although of two kinds */
+        put("cap", a, 1024); put("cap", b, 600); snprintf(l, sizeof l, "%d, %d", b, a); setenv("HEXED_CORES", l, 1); ok(!cores_open() && hc_.list, "a list is taken"); memset(&hc_.may, 0, sizeof hc_.may); cpu_set_t two; CPU_ZERO(&two); CPU_SET(a, &two); CPU_SET(b, &two); if (FAULT == 9) hc_.list = 0;
+        cores_begin(); ok(hc_.n == 2 && CPU_EQUAL(&hc_.all, &two), "exactly the named cores"); { const cpu_set_t p0 = of(0), p1 = of(kid); cpu_set_t both, any; CPU_AND(&both, &p0, &p1); CPU_OR(&any, &p0, &p1); ok(!CPU_COUNT(&both) && CPU_EQUAL(&any, &two), "one for each process"); } cores_end();
+        /* the profile takes one away while it runs: the engine's own choice (the one fast core left out, up to four others). And gives it back */
+        few = was; CPU_CLR(b, &few); hc_.base = few; if (FAULT == 10) CPU_CLR(b, &hc_.named); for (int i = 0; i < CPU_SETSIZE; i++) if (CPU_ISSET(i, &few)) put("cap", i, i == a ? 1024 : 600); cpu_set_t self; const int k = cores_pick(&few, HC_MOST, &self); cores_begin();
+        ok(k == (have - 2 < 4 ? have - 2 : 4) && hc_.n == k && CPU_EQUAL(&hc_.all, &self) && !CPU_ISSET(a, &hc_.all) && (atomic_load(&hc_.go) & 1u), "a named core is taken away: its own choice, awake"); cores_end(); cores_begin(); ok(CPU_EQUAL(&hc_.all, &self), "and the next request as well"); cores_end();
+        hc_.base = was; cores_begin(); ok(hc_.n == 2 && CPU_EQUAL(&hc_.all, &two), "the core is back: the named ones again"); cores_end(); sched_setaffinity(0, sizeof was, &was);
+        snprintf(l, sizeof l, "%d-%d", last, last); setenv("HEXED_CORES", l, 1); ok(!cores_open() && CPU_COUNT(&hc_.named) == 1 && CPU_ISSET(last, &hc_.named), "one particular core"); setenv("HEXED_CORES", FAULT == 11 ? "2-2" : "2", 1); ok(!cores_open() && !hc_.list && hc_.most == 2, "a number alone is still how many");
+        CPU_ZERO(&p); for (int i = 3; i < 6; i++) CPU_SET(i, &p); CPU_SET(8, &p); ok(!strcmp(hc_text(&p, t, sizeof t), "3-5,8"), "a set as text"); }
     setenv("HEXED_CORES", "off", 1); sched_setaffinity(0, sizeof was, &was); ok(!cores_open() && !hc_.most, "off"); cores_begin(); now = of(0); ok(CPU_EQUAL(&now, &was), "off: nothing changes"); cores_end();
     kill(kid, SIGKILL); waitpid(kid, NULL, 0); printf("%s, %d of %d\n", bad ? "FAIL" : "PASS", n - bad, n); return bad != 0; }
