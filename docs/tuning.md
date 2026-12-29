@@ -58,8 +58,37 @@ NPU connections were free.
 
 ## Output layer in two stages
 
-`--two-stage FILE` (config: `two-stage`) takes a small matrix made for exactly one model file and scores only the tokens that can matter: about 1 ms less a token. It is used
-at temperature 0 or with `top-k` from 1 to 20, with no repetition or presence penalty, and is off without a file. **No such file is shipped**, and the scripts that make one are not published yet.
+The output layer weighs every token of the vocabulary, although sampling only looks at the best ones. With a small
+matrix made for your model file, hexed scores only the tokens that can matter:
+
+```sh
+hexed brew MODEL.gguf --two-stage
+```
+
+This writes `MODEL.ts` beside the model (45 seconds for LFM3-1.7B, about 2.5 minutes for Gemma 4 26B, on two cores).
+Give it with `--two-stage MODEL.ts`, or `two-stage` under the model's name in the config file. It works for models
+whose width is a multiple of 256, up to 4,096, and is used at temperature 0 or with `top-k` from 1 to 128, where a
+repetition or presence penalty's window counts towards the 128. In other cases, and when a choice is not certain, the
+whole layer is calculated. That check is a matter of probability, not a proof: a token can in principle be missed.
+
+Measured on the X2 Elite, without drafting, medians of six answers, the same texts both ways:
+
+| Model | Whole output layer | Two stages |
+|---|---|---|
+| Gemma 4 26B Q4_0 | 36.4 tokens/s | 46.7 tokens/s |
+| Quasar IQ3_S | 43.0 tokens/s | 45.6 tokens/s |
+| LFM3-1.7B Q4_K_M | 93.4 tokens/s | 97.7 tokens/s |
+
+Not measured on the 8 Elite.
+
+## Experts read from the SSD
+
+A model with experts that does not fit in memory can keep part of them on the SSD (`expert-ram`, [config.md](config.md);
+X2 Elite, not for Quasar). `auto`, the default, keeps all in memory if it can, after asking other programs for idle
+memory for at most 20 seconds. It is much slower: LFM2.5-24B with 5.85 of 12.07 GB of experts in memory wrote 13 to 16
+tokens a second on short questions and about 9 after a prompt of 8,800 tokens, against 54.7 and 44.6 with all of them in
+memory. `hexed brew MODEL.gguf --repack` writes a copy of the model that reads experts faster; the speeds here are with
+such a copy.
 
 ## Heat and battery
 

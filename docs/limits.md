@@ -24,7 +24,7 @@ hexed is experimental. **Save your work before you use it.**
 
 ## Features with a catch
 
-- `two-stage` needs a small matrix file made for your model file. None is shipped, and this repository has no way to make one yet.
+- `two-stage` needs a small matrix made for your model file (`hexed brew MODEL.gguf --two-stage`); not measured on the 8 Elite ([tuning.md](tuning.md#output-layer-in-two-stages)).
 - `ssd-awake` needs a helper that is not in the release packages ([security.md](security.md#the-ssd-helper)).
 - `hexed simmer` (`tune`) is not finished.
 - An older hexed cannot read a 4-bit drafter.

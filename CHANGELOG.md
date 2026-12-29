@@ -2,6 +2,15 @@
 
 Earlier history is not published.
 
+## Not in a release yet
+
+- Each engine process gets a processor core of its own, from the next slower kind if the fastest has too few. This
+  repairs the loss of about 1 % with drafting on the 8 Elite (in the releases so far, `HEXED_CORES=4-7` avoids it).
+- Models with experts that do not fit in memory can read some from the SSD (`--expert-ram`; X2 Elite, not Quasar), and
+  `hexed brew MODEL.gguf --repack` writes a copy that reads them faster.
+- The short output layer (`--two-stage`) works with all models whose width fits, not only Quasar, with `top-k` up to
+  128, and `hexed brew MODEL.gguf --two-stage` makes its file.
+
 ## v0.1.0-pre.5.1
 
 - Repaired: after a change of the power profile, the threads that keep the chosen cores awake could lose their own
@@ -11,7 +20,7 @@ Earlier history is not published.
 ## v0.1.0-pre.5
 
 - While it answers, the engine picks up to four processor cores of one kind and keeps them out of deep sleep
-  (`HEXED_CORES=off` turns it off). Measured on the X2 Elite only.
+  (`HEXED_CORES=off` turns it off). Measured on the X2 Elite; on the 8 Elite no difference without drafting and about 1 % slower with it (`HEXED_CORES=4-7` avoids that).
 - Quasar's weights lie in joined memory when possible (X2 Elite).
 - Prompts are read a little faster (both chips), and draft checks are a little shorter (X2 Elite).
 - Draft checks read their table rows while the NPU computes (X2 Elite).
