@@ -198,13 +198,30 @@ __attribute__((aligned(4096)))
 #else
 #define TILES_PLACE
 #endif
+#if __HVX_ARCH__ < 75 && defined SC3_ALIGN128
+/* v73: a function for every format. The one function below has 26 long loops there, and no padding in front kept all of them off 128-byte lines (the compiler puts the starts of
+ * loops on 32-byte steps). Every function begins on such a line, so a padding before one format's loop moves no other (sim-test/loops.py; SC3_V73_PAD, sc3_chip_old.h) */
+#define FT73(m, P) static __attribute__((noinline)) void tiles_f16_##m(const uint8_t *strips, uint32_t nb, uint32_t sb, const float *mul, uint32_t q0, uint32_t q1, void *dst) { SC3_V73_PAD(P) \
+    for (uint32_t q = q0; q < q1; q++) { const uint32_t st = q / nb, b = q % nb; const HVX_Vector f = mul ? ft_uv((const uint8_t *)(mul + 32u * st)) : Q6_V_vzero(); HVX_Vector *o = (HVX_Vector *)dst + (uint64_t)q * 128u; \
+        for (int t = 0; t < 8; t++) ft_tile(m, strips + (uint64_t)st * sb, nb, b, t, o + 16 * t, f); } }
+FT73(628u, 0) FT73(646u, 0) FT73(647u, 0) FT73(649u, 64) FT73(650u, 0) FT73(684u, 0) FT73(685u, 0) FT73(687u, 0)
+FT73(688u, 0) FT73(700u, 0) FT73(701u, 0) FT73(702u, 0) FT73(707u, 0) FT73(719u, 0) FT73(733u, 64) FT73(740u, 0)
+FT73(741u, 0) FT73(742u, 0) FT73(743u, 0) FT73(745u, 0) FT73(746u, 0) FT73(747u, 0) FT73(748u, 64) FT73(750u, 0)
+FT73(751u, 0) FT73(752u, 0) FT73(753u, 0) FT73(755u, 0) FT73(756u, 0) FT73(757u, 0) FT73(763u, 0) FT73(764u, 0)
+#define FT73_ON
+#endif
 /* Blocks [q0, q1) of a run of whole strips, numbered strip by strip, 8 tiles each. mul: a factor per row (SC3_QK_ROW_SCALED), 32 per strip. */
 void sc3_qk_tiles_f16(uint32_t mode, const uint8_t *strips, uint32_t K, const float *mul, uint32_t q0, uint32_t q1, void *dst) { TILES_PLACE
     const uint32_t nb = K / 256u, sb = K / 32u * sc3_qk_tile_bytes(mode);
     if (mode < 761u) /* these decode their own layout */
     mode = canon(mode);
+#ifdef FT73_ON
+    #undef FT
+    #define FT(m) case m: tiles_f16_##m(strips, nb, sb, mul, q0, q1, dst); break;
+#else
     #define FT(m) case m: for (uint32_t q = q0; q < q1; q++) { const uint32_t st = q / nb, b = q % nb; const HVX_Vector f = mul ? ft_uv((const uint8_t *)(mul + 32u * st)) : Q6_V_vzero(); HVX_Vector *o = (HVX_Vector *)dst + (uint64_t)q * 128u; \
         for (int t = 0; t < 8; t++) ft_tile(m, strips + (uint64_t)st * sb, nb, b, t, o + 16 * t, f); } break;
+#endif
     switch (mode) { FT(628u) FT(646u) FT(647u) FT(649u) FT(650u) FT(684u) FT(685u) FT(687u) FT(688u) FT(700u) FT(701u) FT(702u) FT(707u) FT(719u) FT(733u) FT(740u) FT(741u) FT(742u) FT(743u) FT(745u) FT(746u) FT(747u) FT(748u) FT(750u) FT(751u) FT(752u) FT(753u) FT(755u) FT(756u) FT(757u)
         FT(763u) FT(764u)
 #if __HVX_ARCH__ >= 79

@@ -12,7 +12,10 @@ static const int8_t __attribute__((aligned(128))) ib_740_m[128] = { -4, -4, -3, 
 #include "sc3_ib_loops.inc"
 /* the loops with their constants, each a function: the threads have 16 KB of stack */
 #define IB_LOOP(m) static __attribute__((noinline)) void ib_loop_##m(const uint8_t *s, HVX_Vector *out, uint32_t nb, HVX_Vector *sum, uint32_t sh) { HVX_Vector c[] = SC3_IB_C_##m; sc3_ib_##m(s, out, nb, c, sh); *sum = c[sizeof c / sizeof c[0] - 1u]; }
-IB_LOOP(761) IB_LOOP(762) IB_LOOP(646) IB_LOOP(646t) IB_LOOP(753) IB_LOOP(753t) IB_LOOP(752) IB_LOOP(752t)
+#if __HVX_ARCH__ >= 79 /* 761 and 762: before, the host takes 750 and 751 (sc3_quasar_kern.c) */
+IB_LOOP(761) IB_LOOP(762)
+#endif
+IB_LOOP(646) IB_LOOP(646t) IB_LOOP(753) IB_LOOP(753t) IB_LOOP(752) IB_LOOP(752t)
 #if __HVX_ARCH__ >= 79
 #include "sc3_iq2_bytes.inc"
 IB_LOOP(765) IB_LOOP(766) IB_LOOP(767) IB_LOOP(768) IB_LOOP(769)
@@ -70,11 +73,12 @@ INL void ib_strip(const uint32_t m, const uint8_t *s, uint32_t nb, uint32_t ord,
         else { const HVX_Vector fx = Q6_Vw_equals_Vsf(f); for (uint32_t t = 0; t < 8u; t++) o[t * 16u + 7u] = ib_four(ib_mul(fx, Q6_Vw_vasr_VwR(Q6_Vw_vasl_VwR(ft_bw(s + nkt * 512u + (b * 8u + t) * 32u), 24), 24))); } }
 #define IB_RUN(m) if (ord) ib_loop_##m##t(s, out, nb, sum, sh); else ib_loop_##m(s, out, nb, sum, sh)
 #define IB_RUN2(m) if (ord) ib_loop_##m##t(s, out, nb, sum, S, d, sh); else ib_loop_##m(s, out, nb, sum, S, d, sh)
-    if (m == 761u) ib_loop_761(s, out, nb, sum, sh); else if (m == 762u) ib_loop_762(s, out, nb, sum, sh); /* only order 1 */
 #if __HVX_ARCH__ >= 79
+    if (m == 761u) ib_loop_761(s, out, nb, sum, sh); else if (m == 762u) ib_loop_762(s, out, nb, sum, sh); /* only order 1 */
     else if (m == 765u) ib_loop_765(s, out, nb, sum, sh); else if (m == 766u) ib_loop_766(s, out, nb, sum, sh); else if (m == 767u) ib_loop_767(s, out, nb, sum, sh); else if (m == 768u) ib_loop_768(s, out, nb, sum, sh); else if (m == 769u) ib_loop_769(s, out, nb, sum, sh);
+    else
 #endif
-    else if (k646) { IB_RUN(646); } else if (k753) { IB_RUN(753); } else if (k752) { IB_RUN(752); } else if (m == 756u) { IB_RUN2(756); } else { IB_RUN2(740); }
+    if (k646) { IB_RUN(646); } else if (k753) { IB_RUN(753); } else if (k752) { IB_RUN(752); } else if (m == 756u) { IB_RUN2(756); } else { IB_RUN2(740); }
 }
 /* strips [r0, r1) of 32 outputs, K inputs (whole blocks of 256, at most 4,096), as pairs of strips for weight.b:deep: tile k of strip r at out + (r / 2 * K / 16 + 2 k + r % 2) * 1,024. scale and sums: [32] a strip */
 #define IB_CASE_(m, first) static __attribute__((noinline)) void ib_strips_##m(const uint8_t *strips, uint32_t sb, uint32_t K, uint32_t ord, uint32_t r0, uint32_t r1, HVX_Vector *out, HVX_Vector *scale, HVX_Vector *sums) { first \

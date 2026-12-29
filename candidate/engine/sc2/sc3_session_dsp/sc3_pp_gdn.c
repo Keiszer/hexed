@@ -9,6 +9,9 @@
 #ifdef SC3_PP_SMALL
 #include "sc3_gdn_opt.h" /* the lists of postponed updates */
 #endif
+#ifndef SC3_V73_PAD /* v81: sc3_chip_old.h is not there */
+#define SC3_V73_PAD(n)
+#endif
 #define T 32u
 /* a head's VTCM. Tiles as in sc3_pp_hmx.h, rows x columns; i runs over v (128), j over k and q (128) */
 enum { S32 = 0, S16 = 0x10000, KQ = 0x18000, KT = 0x1C000, AC = 0x1E000, GH = 0x22000, HD = 0x23000, DL = 0x23800, DS = 0x25800, XO = 0x27800, U = 0x29800, DF = 0x31800,
@@ -44,7 +47,7 @@ INL void pairs(int32_t *d, const float *p) { *(HVX_Vector *)d = pack(*(const HVX
 /* The changes a_t in the order of t. A sum over earlier tokens takes two of them per instruction, in half precision: DL holds a_t and a_t+1
  * side by side, as the weights of HMX 2 need them, and c the factors D(j,t) G_tj in the same pairs. First all factors, which do not depend on
  * the changes; then two tokens at a time, which share the loads, the second with the first one's change added. */
-static void solve(struct sc3_ppg *o, uint8_t *w, uint32_t h, uint32_t t0, uint32_t n) {
+static void solve(struct sc3_ppg *o, uint8_t *w, uint32_t h, uint32_t t0, uint32_t n) { SC3_V73_PAD(64)
     HVX_Vector *restrict hd = (HVX_Vector *)(w + HD), *restrict dl = (HVX_Vector *)(w + DL), *restrict ds = (HVX_Vector *)(w + DS); const HVX_Vector *A = (const HVX_Vector *)(w + AC), *G = (const HVX_Vector *)(w + GH), *Hq = G + 16;
     const HVX_Vector one = fl(1.0f), oneh = Q6_Vh_vsplat_R(0x3C00), z = Q6_V_vzero(), ln = *(const HVX_Vector *)lane; const HVX_VectorPred live = Q6_Q_vcmp_gt_VwVw(Q6_V_vsplat_R((int32_t)n), ln);
     int32_t c[512] __attribute__((aligned(128))); float d[32] __attribute__((aligned(128))), b[32] __attribute__((aligned(128))), f[32] __attribute__((aligned(128))), p = 1.0f, *P = o->h[h].p;

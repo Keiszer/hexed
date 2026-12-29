@@ -62,6 +62,9 @@ struct dma_ring_s {
 #ifdef SC3_TWINS
     dma_descriptor_2d **at; /* the last descriptor of the thread: its own tail, or that of the share beside it */
 #endif
+#if __HVX_ARCH__ < 75
+    dma_descriptor_2d *side; /* GG_SIDE spare descriptors a slot (gg_pieces) */
+#endif
 };
 static inline void gg_dmlink(void *cur, void *next) {
     asm volatile(" release(%0):at" : : "r"(next));
@@ -74,7 +77,11 @@ static inline size_t gg_ring_sizeof(size_t capacity) {
     capacity = gg_pow2_ceil((uint32_t)capacity);
     size_t off_desc = gg_align_up(sizeof(dma_ring), 128);
     size_t off_data = gg_align_up(off_desc + capacity*sizeof(dma_descriptor_2d), 128);
+#if __HVX_ARCH__ < 75
+    return gg_align_up(off_data + capacity*sizeof(dma_data), 128) + capacity*15u*sizeof(dma_descriptor_2d); /* GG_SIDE */
+#else
     return off_data + capacity*sizeof(dma_data);
+#endif
 }
 static inline dma_ring *gg_ring_init(void *ptr, size_t capacity) {
     capacity = gg_pow2_ceil((uint32_t)capacity);
@@ -90,9 +97,29 @@ static inline dma_ring *gg_ring_init(void *ptr, size_t capacity) {
 #ifdef SC3_TWINS
     r->at = &r->tail;
 #endif
+#if __HVX_ARCH__ < 75
+    r->side = (dma_descriptor_2d *)((uintptr_t)ptr + gg_align_up(off_data + capacity*sizeof(dma_data), 128));
+#endif
     return r;
 }
 #if __HVX_ARCH__ < 75
+/* Before v75 a 2D transfer whose row, strides or row count do not fit their 16 bits goes as up to GG_SIDE + 1 pieces: 2D blocks of at most 65,535 rows, or
+ * single rows as 1D blocks. The pieces before the last come from the slot's own spare descriptors and are linked in front of the ring's slot, which holds the
+ * last piece: the engine runs them in order, so the slot is done when all are, and pushing, popping and counting stay as they are (one slot a transfer). */
+#define GG_SIDE 15u
+static inline dma_descriptor_2d *gg_pieces(dma_ring *r, dma_descriptor_2d *slot, dma_addr_t dst, dma_addr_t src, size_t row_size, size_t src_stride, size_t dst_stride, size_t nrows) {
+    const int rows2d = ((row_size | src_stride | dst_stride) >> 16) == 0; const size_t per = rows2d ? 65535u : 1u, n = (nrows + per - 1u) / per;
+    if (n > GG_SIDE + 1u || (!rows2d && row_size >= (1u << 24))) return NULL;
+    dma_descriptor_2d *const side = r->side + (size_t)r->push_idx * GG_SIDE, *first = NULL, *prev = NULL;
+    for (size_t i = 0; i < n; i++) {
+        dma_descriptor_2d *d = i + 1u == n ? slot : side + i; const size_t k = nrows - i * per < per ? nrows - i * per : per; memset(d, 0, sizeof *d);
+        if (rows2d && k > 1u) { d->desc_size = 1; d->row_size = (uint32_t)row_size; d->nrows = (uint32_t)k; d->src_stride = (uint32_t)src_stride; d->dst_stride = (uint32_t)dst_stride; }
+        else d->dst_stride_1d = (uint32_t)(row_size * k); /* k == 1, or 2D rows that are one block */
+        d->src = (uint32_t)(src + i * per * src_stride); d->dst = (uint32_t)(dst + i * per * dst_stride); d->src_bypass = 1; d->dst_bypass = 1;
+        if (prev) prev->next = d; else first = d; prev = d;
+    }
+    return first;
+}
 static inline bool gg_link(dma_ring *r, dma_descriptor_2d *d, dma_addr_t dst, dma_addr_t src) {
     d->src=(uint32_t)src; d->dst=(uint32_t)dst; d->src_bypass=1; d->dst_bypass=1; r->data[r->push_idx].dst=dst; r->data[r->push_idx].src=src;
     gg_dmlink(GG_TAIL(r), d); GG_TAIL(r)=d; r->push_idx=(r->push_idx+1)&r->idx_mask; return true;
@@ -103,7 +130,10 @@ static inline bool gg_push(dma_ring *r, dma_addr_t dst, dma_addr_t src, size_t s
 }
 static inline bool gg_push2d(dma_ring *r, dma_addr_t dst, dma_addr_t src, size_t row_size, size_t src_stride, size_t dst_stride, size_t nrows) {
     if (nrows == 1 || (row_size == src_stride && row_size == dst_stride)) return gg_push(r, dst, src, row_size * nrows);
-    if (((r->push_idx+1) & r->idx_mask) == r->pop_idx || GG_DMA_TOO_FAR(dst, src) || ((row_size | src_stride | dst_stride | nrows) >> 16)) return false;
+    if (((r->push_idx+1) & r->idx_mask) == r->pop_idx || GG_DMA_TOO_FAR(dst, src)) return false;
+    if ((row_size | src_stride | dst_stride | nrows) >> 16) { /* in pieces */
+        dma_descriptor_2d *const slot = &r->desc[r->push_idx], *const first = gg_pieces(r, slot, dst, src, row_size, src_stride, dst_stride, nrows); if (!first) return false;
+        r->data[r->push_idx].dst = dst; r->data[r->push_idx].src = src; gg_dmlink(GG_TAIL(r), first); GG_TAIL(r) = slot; r->push_idx = (r->push_idx + 1) & r->idx_mask; return true; }
     dma_descriptor_2d *d = &r->desc[r->push_idx]; memset(d, 0, sizeof *d); d->desc_size=1; d->row_size=(uint32_t)row_size; d->nrows=(uint32_t)nrows; d->src_stride=(uint32_t)src_stride; d->dst_stride=(uint32_t)dst_stride;
     return gg_link(r, d, dst, src);
 }

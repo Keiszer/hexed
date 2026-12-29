@@ -113,16 +113,20 @@ static void strips2_740_any(const uint8_t *s, const uint8_t *const act[2], uint3
 #endif
 #define sc3_tb_701 2048u
 STRIPS2(701, strip2_701(s, act, nb, out, i))
-#include "sc3_iq3_loops2.inc"
 #if __HVX_ARCH__ >= 79
+#include "sc3_iq3_loops2.inc"
+#define IQ3_TWO(m) ((m) == 761u || (m) == 762u)
+#define IQ3_CASES(...) case 761u: strips2_761(__VA_ARGS__); break; default: strips2_762(__VA_ARGS__); break; /* as before: the last case */
 #include "sc3_iq2_loops2.inc"
 #define IQ2_TWO(m) ((m) >= 765u && (m) <= 769u)
 #define IQ2_CASES(...) case 765u: strips2_765(__VA_ARGS__); break; case 766u: strips2_766(__VA_ARGS__); break; case 767u: strips2_767(__VA_ARGS__); break; case 768u: strips2_768(__VA_ARGS__); break; case 769u: strips2_769(__VA_ARGS__); break;
 #else
 #define IQ2_TWO(m) 0
 #define IQ2_CASES(...)
+#define IQ3_TWO(m) 0
+#define IQ3_CASES(...)
 #endif
-int sc3_qk_two_ok(uint32_t mode) { return mode == 701u || mode == 740u || mode == 752u || mode == 753u || mode == 756u || mode == 761u || mode == 762u || IQ2_TWO(mode); }
+int sc3_qk_two_ok(uint32_t mode) { return mode == 701u || mode == 740u || mode == 752u || mode == 753u || mode == 756u || IQ3_TWO(mode) || IQ2_TWO(mode); }
 void sc3_qk_strips2(uint32_t mode, const uint8_t *s, const uint8_t *const act[2], uint32_t K, uint32_t n, HVX_Vector *const o[2]) {
     const uint32_t nb = K / 256u; HVX_Vector *out[2] = { o[0], o[1] };
     switch (mode) {
@@ -130,7 +134,7 @@ void sc3_qk_strips2(uint32_t mode, const uint8_t *s, const uint8_t *const act[2]
     case 740u: strips2_740(s, act, nb, n, out); break; case 752u: strips2_752(s, act, nb, n, out); break;
     case 753u: strips2_753(s, act, nb, n, out); break; case 756u: strips2_756(s, act, nb, n, out); break;
     IQ2_CASES(s, act, nb, n, out)
-    case 761u: strips2_761(s, act, nb, n, out); break; default: strips2_762(s, act, nb, n, out); break;
+    IQ3_CASES(s, act, nb, n, out)
     }
 }
 /* the one-token map with room for two staged inputs */
@@ -175,7 +179,7 @@ int sc3_qk_finish2(const struct sc3_qk_job2 *q, dma_ring *r, uint32_t tid) {
         case 740u: strips2_740(s, act, nb, 1u, out); break; case 752u: strips2_752(s, act, nb, 1u, out); break;
         case 753u: strips2_753(s, act, nb, 1u, out); break; case 756u: strips2_756(s, act, nb, 1u, out); break;
         IQ2_CASES(s, act, nb, 1u, out)
-        case 761u: strips2_761(s, act, nb, 1u, out); break; default: strips2_762(s, act, nb, 1u, out); break;
+        IQ3_CASES(s, act, nb, 1u, out)
         }
     }
     finish_rows(j, j->out + p.first * 32u, &p); finish_rows(j, q->out2 + p.first * 32u, &p); /* rows past the matrix never win */

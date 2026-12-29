@@ -15,7 +15,7 @@ Not affiliated with or endorsed by Qualcomm. Snapdragon and Hexagon are trademar
 | Snapdragon X2 Elite | Hexagon v81 | **works**, tested on one laptop |
 | Snapdragon X2 Elite Extreme, X2 Plus | not checked | not tested; needs a Hexagon v81 |
 | Snapdragon 8 Elite, with Linux | Hexagon v79 | **very experimental**: Quasar IQ2_XXS on one device, an AYN Odin 3 Portal, writes about 24 tokens per second. [What differs](docs/snapdragon-8-elite.md) |
-| Snapdragon X Elite, X Plus, X (first generation) | Hexagon v73 | **does not run** |
+| Snapdragon X Elite, X Plus, X (first generation) | Hexagon v73 | **experimental**: Quasar IQ3_S on one laptop, a Lenovo Yoga Slim 7x (X1E80100), writes about 14 tokens per second. Packages hold no engine for it yet: build one ([development.md](docs/development.md#other-npus-v79-snapdragon-8-elite-and-v73-snapdragon-x-first-generation)) |
 | Snapdragon 8 Gen 2, 8 Gen 3 | older | **not supported** |
 
 Also needed: Linux with FastRPC, about 20 GB of free memory for the Quasar model, 28 GB on an SSD. Windows is not supported.

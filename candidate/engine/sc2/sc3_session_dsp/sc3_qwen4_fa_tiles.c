@@ -5,6 +5,9 @@
 #include "elem_hvx.h"
 #include "sc3_pp_hvx.h"
 #include "sc3_pp_hmx.h"
+#ifndef SC3_V73_PAD /* v81: sc3_chip_old.h is not there */
+#define SC3_V73_PAD(n)
+#endif
 #define LO(w) Q6_V_lo_W(w)
 #define HI(w) Q6_V_hi_W(w)
 #define H(x) Q6_Vh_vsplat_R(x)
@@ -94,7 +97,7 @@ void sc3_fat_soft(uint8_t *s, HVX_Vector top, HVX_Vector *sum) {
         for (uint32_t k = 0; k < 4u; k++) v[k] = Q6_V_vdelta_VV(Q6_V_vrdelta_VV(z[k], sa), sb); }
     *sum = ADD(*sum, ADD(t0, t1));
 }
-int sc3_fat_out(const uint8_t *o, uint32_t n, uint32_t q, float f, const float *gate, float *pregate, float *gated) {
+int sc3_fat_out(const uint8_t *o, uint32_t n, uint32_t q, float f, const float *gate, float *pregate, float *gated) { SC3_V73_PAD(64)
     const HVX_Vector fv = fl(f), ex = Q6_V_vsplat_R(0x7F800000); HVX_Vector bad = Q6_V_vzero();
     for (uint32_t d = 0; d < 8u; d++) { HVX_Vector y = Q6_V_vzero();
         for (uint32_t i = 0; i < n; i++) { const HVX_VectorPair w = Q6_Wsf_vcvt_Vhf(((const HVX_Vector *)(o + (size_t)i * SC3_FAT_BLOCK + (size_t)d * TILE))[q / 2u]); y = ADD(y, q & 1u ? HI(w) : LO(w)); }

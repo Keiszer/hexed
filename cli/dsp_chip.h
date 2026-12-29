@@ -43,8 +43,8 @@ static inline int dsp_library(const char *named, int big, char out[PATH_MAX], in
         snprintf(base, 40, "libsc3session-v%d.so", c.version); snprintf(out, PATH_MAX, "%s", at); *version = c.version;
     }
     if (*version > c.version) { snprintf(err, cap, "%s; it cannot run a library for v%d", who, *version); return -1; }
-    if (big && *version < 79) { snprintf(err, cap, "%s; Qwen4 models need v79 or newer with six vector units. Smaller models such as Qwen3-1.7B may run", who); return -1; }
-    const unsigned need = *version < 79 ? 4u : *version < 81 ? 6u : 8u; /* v79: dsp/sc3_twin.h */
+    if (big && *version < 73) { snprintf(err, cap, "%s; Qwen4 models need v73 or newer with four vector units. Smaller models such as Qwen3-1.7B may run", who); return -1; }
+    const unsigned need = *version < 79 ? 4u : *version < 81 ? 6u : 8u; /* v79: dsp/sc3_twin.h; v73: its eight shares on four threads, one of them the session's (sc3_twin.inc) */
     if (c.units < need || c.fast_mb < 8u) { snprintf(err, cap, "%s with %u vector units and %u MB of fast memory; this library needs %u and 8 MB", who, c.units, c.fast_mb, need); return -1; }
     return 0;
 }

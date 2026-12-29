@@ -45,9 +45,8 @@ fi
 SC3_DSP=${SC3_DSP:-v81}
 case $SC3_DSP in
   v81|v79) ;;
-  v73) # four vector units: four threads. Quasar's steps are laid out for eight, so only Qwen3 is built.
-    if [ "${SC3_UNIVERSAL:-0}" = "1" ] || env | grep -qE '^SC3_(QWEN4_[A-Z0-9_]+|MULTI_PD_EXTVA|PP_BATCH)=[^0]'; then echo "build_sc3_session: v73 has four vector units; Quasar's steps need eight" >&2; exit 2; fi
-    export SC3_HVX4=1 ;;
+  v73) # four vector units. Qwen3: four threads. Quasar: its eight shares in pairs on four threads, one of them the session's (SC3_TWINS, dsp/sc3_twin.h).
+    if [ "${SC3_UNIVERSAL:-0}" = "1" ] || [ "${SC3_QWEN4_QUASAR:-0}" = "1" ] || env | grep -qE '^SC3_(QWEN4_[A-Z0-9_]+|MULTI_PD_EXTVA|PP_BATCH)=[^0]'; then export SC3_TWINS=1; : "${SC3_PP_INT:=0}"; export SC3_PP_INT; else export SC3_HVX4=1; fi ;; # integer prompt batches: their byte loops (sc3_ib_loops.inc) are scheduled for two shifts a packet
   *) echo "build_sc3_session: SC3_DSP is v81, v79 or v73, not $SC3_DSP" >&2; exit 2 ;;
 esac
 sc3_given=$(env | grep -E '^SC3_[A-Z0-9_]+=' | grep -vE '^SC3_(SESSION_BUILD_DIR|DEFAULTS|QUASAR_FAST|DSP|HVX4|TWINS)=|=0?$' || true)

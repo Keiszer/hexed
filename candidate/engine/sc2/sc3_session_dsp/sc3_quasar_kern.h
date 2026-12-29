@@ -31,6 +31,9 @@
 #define SC3_LOOP_PLACE
 #define SC3_LOOP_NOP
 #endif
+#ifndef SC3_V73_PAD /* v81: sc3_chip_old.h is not there */
+#define SC3_V73_PAD(n)
+#endif
 #ifndef SC3_OLD_SHIFT /* before v81 some functions are longer (sc3_chip_old.h), and a long loop then ends on a 128-byte line: n * 32 bytes of nop in front (sim-test/loop-starts.py). Nothing on v81 */
 #if defined SC3_ALIGN128 && __HVX_ARCH__ < 81
 #define SC3_OLD_SHIFT(n) __asm__ __volatile__(".rept 8 * " #n "\n{ nop }\n.endr");
