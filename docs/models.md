@@ -1,7 +1,8 @@
 # Models
 
 The aim is to run a wide variety of GGUF models. Today the engine behind `hexed` has **two layer sequences**, so two kinds of model run.
-`hexed` refuses a file of another layout and says why.
+`hexed` as released refuses a file of another layout and says why. A build from source with the general loader
+([development.md](development.md#models-of-the-universal-loader-in-hexed)) starts other families, too; on the NPU this was tried with one model, LFM3-1.7B.
 
 ## What runs today
 

@@ -1,3 +1,4 @@
+#include "engine_ask.h"
 #include "commands.h"
 #include "model_file.h"
 #include "own_pi.h"
@@ -84,6 +85,7 @@ static int run_scry(const std::vector<std::string> & args) {
     const std::string path = c.text("model");
     static struct model_info m; char err[4400];
     if (mi_read(path.c_str(), &m, err, sizeof err)) throw Refusal(printable(err, 1000));
+    ask_engine(m, path);
     // names inside the file are somebody else's text
     for (char * s : { m.arch, m.name, m.odd_name, m.why }) { const std::string t = printable(s, 390); if (t != s) snprintf(s, s == m.arch ? sizeof m.arch : s == m.why ? sizeof m.why : sizeof m.name, "%s", t.c_str()); }
     mi_print(&m, stdout);
@@ -108,7 +110,7 @@ static int run_config(const std::vector<std::string> & args) {
         for (size_t i = 0; i < rest.size(); i += 2) { const Setting * s = find_flag(rest[i]); const bool known = rest[i] == "--config" || (s && (s->name == std::string("model") || s->name == std::string("table"))); if (!known || i + 1 >= rest.size()) throw Refusal("config init takes -m FILE, --table FILE and --config FILE"); if (rest[i] == "--config") p = expand_home(rest[i + 1]); else { model.push_back(rest[i]); model.push_back(rest[i + 1]); } }
         Seed seed; for (Command k : { HERE, EVERYWHERE }) if (seed.model.empty()) { // the model named, or that of the last start
             const Config c = read_config(k, model); if (!c.has("model")) continue;
-            char r[PATH_MAX]; const std::string m = c.text("model"), t = c.text("table"); if (c.typed.contains("model")) (void) read_model_file(m); seed.model = realpath(m.c_str(), r) ? r : m; seed.engram = needs_table(m); seed.context = usual_context(m); seed.table = !t.empty() && realpath(t.c_str(), r) ? r : t; }
+            char r[PATH_MAX]; const std::string m = c.text("model"), t = c.text("table"); if (c.typed.contains("model")) (void) read_model_file(m); seed.model = realpath(m.c_str(), r) ? r : m; seed.engram = needs_table(m); seed.table = !t.empty() && realpath(t.c_str(), r) ? r : t; }
         if (!write_default_config(p, seed)) throw Refusal(printable(p) + " is there already; nothing was changed");
         printf("wrote %s\n", printable(p).c_str()); return OK;
     }
@@ -125,7 +127,7 @@ static int run_config(const std::vector<std::string> & args) {
         const std::string path = c.text("model"); ModelFile m; static struct model_info mi; char err[4400]; bool there = true;
         try { m = read_model_file(path); if (mi_read(path.c_str(), &mi, err, sizeof err)) throw Refusal(printable(err)); }
         catch (const Refusal & e) { c.notes.push_back(std::string(e.what()) + "; the values do not take the model into account"); there = false; }
-        if (there) { fit_to_model(c, m, mi.run); complete_sampling(c, m, path); }
+        if (there) { ask_engine(mi, path); fit_to_model(c, m, mi.run); complete_sampling(c, m, path); }
     }
     json out = json::array();
     for (const auto & s : settings()) if (s.commands & mode) {

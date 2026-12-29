@@ -22,7 +22,7 @@ Keep this folder where it is: the link on your PATH points into it.
 | Model | State |
 |---|---|
 | Qwen4 35B "Quasar", IQ3_S | works with `here` and `everywhere`; about 20 GB of free memory |
-| Qwen3 | not connected yet |
+| Every other GGUF whose parts the universal loader knows, for example Gemma 4, LFM2.5, LFM3, Muse-Glimmer, Qwen2.5, Qwen3, Qwen3.8 | new: needs the folder `steps`; `./hexed describe FILE` says whether a file runs, and if not, why. Without drafting; one conversation at a time. An architecture whose rules the loader does not know, such as Llama, is refused until `cli/steps/accept.py` of the source has found them |
 
 Quasar also needs its engram table. If it is not in the model's folder, name it with `--table FILE` or with `"table"` in the config file.
 

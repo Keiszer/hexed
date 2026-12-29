@@ -111,16 +111,10 @@ bool needs_table(const std::string & model) {
     return false;
 }
 
-long long usual_context(const std::string & model) {
-    static model_info m; char err[4400]; if (model.empty() || mi_read(model.c_str(), &m, err, sizeof err)) return 32768;
-    return m.run == MI_QWEN3 ? 1024 : 32768;
-}
-
 void fit_to_model(Config & c, const ModelFile & m, int family) {
-    if (family != MI_QWEN3 && family != MI_QWEN4) return;
-    const bool q3 = family == MI_QWEN3; const std::string who = q3 ? "Qwen3" : "Quasar";
-    // The engine's part for Qwen3 holds 1,024 tokens (SC3_LIVE_SEQ1024), reads prompts its own way and runs in one session.
-    const long long engine = q3 ? 1024 : 1048576, most = m.context ? std::min(engine, (m.context + 15) / 16 * 16) : engine;
+    if (family != MI_STEPS && family != MI_QWEN4) return;
+    const bool general = family == MI_STEPS; const std::string who = general ? "the universal loader" : "Quasar";
+    const long long engine = 1048576, unit = general ? 32 : 16, most = m.context ? std::min(engine, general ? std::max(unit, m.context / unit * unit) : (m.context + 15) / 16 * 16) : engine;
     const auto personal = [&](const std::string & name) { const std::string & o = c.values.at(name).origin; return o == "flag" || o.compare(0, 8, "variable") == 0 || o.compare(0, 6, "models") == 0; };
     const auto adapt = [&](const std::string & name, const json & fits, const std::string & why) {
         if (!c.has(name) || c[name] == fits) return;
@@ -129,23 +123,21 @@ void fit_to_model(Config & c, const ModelFile & m, int family) {
         if (v.origin != "built-in") c.notes.push_back("\"" + name + "\" is " + fits.dump() + " instead of " + v.value.dump() + ": " + why);
         v = { fits, "built-in for " + who };
     };
-    if (c.integer("ctx-size") > most) adapt("ctx-size", most, (most < engine ? "the model holds at most " : "the engine's part for " + who + " holds at most ") + std::to_string(most) + " tokens, prompt and answer together");
+    if (c.integer("ctx-size") > most) adapt("ctx-size", most, std::string(most < engine ? "the model" : "the engine") + " holds at most " + std::to_string(most) + " tokens, prompt and answer together");
     const long long ctx = c.integer("ctx-size", most);
     half_the_context(c); // the context may just have become smaller
     if (c.integer("predict") >= ctx) adapt("predict", ctx / 2, "the context holds " + std::to_string(ctx) + " tokens in all");
-    if (q3) {
-        adapt("ubatch-size", 0, "Qwen3 reads prompts in its own groups of up to 64 tokens; larger batches are not available for it yet");
-        adapt("sessions", 0, "Qwen3 always runs in one session");
-        for (const char * k : { "cache-type-k", "cache-type-v" }) adapt(k, "q8_0", "the engine's part for Qwen3 stores keys and values in q8_0 only");
-        adapt("threads", 0, "the engine's part for Qwen3 loads in its own way");
-        if (c.has("model-draft")) { if (!c.text("model-draft").empty()) c.notes.push_back("model-draft is ignored: drafting works with Quasar only"); c.values.erase("model-draft"); }
-        if (c.has("two-stage")) { if (!c.text("two-stage").empty()) c.notes.push_back("two-stage is ignored: it works with Quasar only"); c.values.erase("two-stage"); }
-        if (c.flag("draft-text")) { c.notes.push_back("draft-text is ignored: drafting works with Quasar only"); c.values.erase("draft-text"); }
-        if (c.has("load-power-mode")) { c.notes.push_back("load-power-mode is ignored: the engine's part for Qwen3 has no level of its own for loading yet"); c.values.erase("load-power-mode"); }
-        if (c.has("ram-headroom")) { c.notes.push_back("ram-headroom is ignored: the engine's part for Qwen3 does not make room yet"); c.values.erase("ram-headroom"); }
-        if (c.has("ssd-awake")) adapt("ssd-awake", "off", "Qwen3 reads nothing from the SSD while it answers");
-        if (c.has("table")) { c.notes.push_back("the table is ignored: this model has no engram layers"); c.values.erase("table"); }
-    } else if (c.integer("ubatch-size") > ctx) adapt("ubatch-size", ctx / 2 * 2, "it cannot be larger than the context");
+    if (general) { // what only Quasar's engine program has
+        if (c.integer("ubatch-size") > 8192) adapt("ubatch-size", 8192, "the universal loader reads at most 8192 tokens at a time");
+        for (const char * k : { "cache-type-k", "cache-type-v" }) adapt(k, "q8_0", "the universal loader has one format of its own for keys and values, and no other");
+        adapt("threads", 0, "the universal loader packs the weights in its own way");
+        const auto drop = [&](const char * k, const std::string & why) { if (!c.has(k)) return; const json v = c[k]; if (v != "" && v != false) c.notes.push_back(std::string(k) + " is ignored: " + why); c.values.erase(k); };
+        for (const char * k : { "model-draft", "draft-text" }) drop(k, "drafting works with Quasar only");
+        drop("two-stage", "it works with Quasar only"); drop("compact", "the universal loader has no smaller kernels");
+        drop("load-power-mode", "the universal loader has no level of its own for loading"); drop("table", "this model has no engram layers");
+        if (c.has("ssd-awake")) adapt("ssd-awake", "off", "the universal loader reads nothing from the SSD while it answers");
+    }
+    if (c.integer("ubatch-size") > ctx) adapt("ubatch-size", ctx / 2 * 2, "it cannot be larger than the context");
 }
 
 void complete_sampling(Config & c, const ModelFile & m, const std::string & model_path) {

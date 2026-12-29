@@ -6,7 +6,6 @@
  * instructions and tools end, and shortly before the end of the last prompts. From the last fitting mark on the prompt is read again. */
 #include <dirent.h>
 #include "engine_protocol.h"
-void *hx_sampler_new(const struct hx_generate *g, const uint32_t *prompt); int64_t hx_sampler_pick(void *s, float *row, uint32_t n, const float *highest); void hx_sampler_accept(void *s, uint32_t id); void hx_sampler_free(void *s); /* cli/hexed/engine_sampler.cpp */
 
 #define HX_TAIL 8u /* what templates put after the last message, at most: "<|im_start|>assistant\n<think>\n" */
 #ifndef HX_FIRST
@@ -20,8 +19,7 @@ void *hx_sampler_new(const struct hx_generate *g, const uint32_t *prompt); int64
 static struct hx_conv { uint32_t *ids, n; int fd; struct hs_head head; struct { uint32_t at, order; } mark[HS_MARKS]; } hxc[HS_SLOTS]; /* n: tokens in the state; at 0: mark not used; fd: where the state lies while another conversation is in the engine */
 static struct { int fd, slots, now, end; uint32_t order, vocab; uint64_t total; _Atomic int loading; pthread_t t; } hx = { .fd = -1 };
 
-static pthread_mutex_t hx_lock = PTHREAD_MUTEX_INITIALIZER; /* a message goes out as a whole */
-static int hx_out(uint32_t type, uint64_t id, const void *a, size_t an, const void *b, size_t bn) { pthread_mutex_lock(&hx_lock); const int e = hx_send(hx.fd, type, id, a, an, b, bn); pthread_mutex_unlock(&hx_lock); return e; }
+#include "he_talk.h" /* hx_out, hx_stopped, hx_done */
 #ifdef HE_DRAFT
 /* A draft brings several tokens at once. They go out one by one, spread over the time the next step takes: the first at once, the last shortly before the next ones come */
 static struct { pthread_t t; pthread_mutex_t m; pthread_cond_t c; uint32_t id[DR_M + 1], at, n; double due[DR_M + 1], last; uint64_t req; int on, gone, end; } hxp = { .m = PTHREAD_MUTEX_INITIALIZER };
@@ -102,18 +100,6 @@ static int hx_turn_to(int s, const uint32_t *p, uint32_t n) {
 }
 
 /* ---- requests ---- */
-/* 1: this request is to end. The server says nothing else during one */
-static int hx_stopped(uint64_t id) {
-    struct pollfd p = { hx.fd, POLLIN, 0 }; struct hx_head h; char skip[4096];
-    while (!hx.end && poll(&p, 1, 0) > 0) {
-        if (hx_read(hx.fd, &h, sizeof h)) { hx.end = 1; break; }
-        for (uint32_t k = h.bytes; k; ) { const uint32_t w = k < sizeof skip ? k : (uint32_t)sizeof skip; if (hx_read(hx.fd, skip, w)) { hx.end = 1; break; } k -= w; }
-        if (h.type == HX_QUIT) hx.end = 1;
-        if (h.type == HX_CANCEL && h.request == id) return 1;
-    }
-    return hx.end || g_stop;
-}
-static int hx_done(uint64_t id, struct hx_done d, const char *text) { return hx_out( HX_DONE, id, &d, sizeof d, text, text ? strlen(text) : 0); }
 #ifdef HE_DRAFT
 #define HX_DRAFT(x) x
 #else

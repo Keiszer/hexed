@@ -1,5 +1,6 @@
 // hexed-brew: "hexed brew", makes a smaller GGUF from a GGUF. llama.cpp does the quantizing, tensor by tensor, so the model never has to fit in
 // memory, and the result equals that of its own llama-quantize byte for byte. A program of its own; the server holds nothing of it.
+#include "engine_ask.h"
 #include "brew_drafter.h"
 #include "imatrix-loader.h"
 #include "gguf.h"
@@ -198,7 +199,7 @@ static int run(int argc, char ** argv) {
     static model_info mo; if (mi_read(part_path.c_str(), &mo, err, sizeof err)) { unlink(part_path.c_str()); throw Refusal("the result cannot be read: " + printable(err), ENGINE_FAILED); }
     const int f = open(part_path.c_str(), O_RDONLY | O_CLOEXEC); if (f < 0 || fsync(f) || syscall(SYS_renameat2, AT_FDCWD, part_path.c_str(), AT_FDCWD, out.c_str(), RENAME_NOREPLACE)) throw Refusal("cannot finish " + printable(out) + ": " + strerror(errno) + "; the result is in " + printable(part_path), ENGINE_FAILED);
     part_path.clear(); fstat(f, &st); close(f); printf("wrote %s: %s in %.0f s\n", printable(out).c_str(), gigabytes((uint64_t) st.st_size).c_str(), took);
-    if (mo.run) printf("Start it: hexed here -m %s\n", printable(out).c_str()); else printf("hexed itself cannot run it: %s\n", printable(mo.why, 390).c_str()); return OK;
+    ask_engine(mo, out); if (mo.run) printf("Start it: hexed here -m %s\n", printable(out).c_str()); else printf("hexed itself cannot run it: %s\n", printable(mo.why, 390).c_str()); return OK;
 }
 int main(int argc, char ** argv) {
     try { return run(argc, argv); }

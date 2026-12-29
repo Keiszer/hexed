@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 enum { MI_GDN = 1, MI_ATTN = 2, MI_MOE = 4, MI_FFN = 8, MI_HC = 16, MI_ENGRAM = 32, MI_INDEXER = 64, MI_QKNORM = 128, MI_MIXER = 256 }; /* parts of a layer */
-enum { MI_NONE = 0, MI_QWEN3, MI_QWEN4 }; /* the layer sequence that can run it */
+enum { MI_NONE = 0, MI_QWEN3, MI_QWEN4, MI_STEPS /* the universal loader; mi_read() never says so, only its plan can (cli/hexed/engine_ask.h) */ }; /* the layer sequence that can run it */
 /* the tensors of a layer that are known here, by role */
 #define MI_TENSORS(X) \
     X(ATTN_NORM, "attn_norm.weight") X(POST_ATTN_NORM, "post_attention_norm.weight") X(FFN_NORM, "ffn_norm.weight") X(POST_FFN_NORM, "post_ffw_norm.weight") X(POST_FFN_NORM_1, "post_ffw_norm_1.weight") X(PRE_FFN_NORM_2, "pre_ffw_norm_2.weight") X(POST_FFN_NORM_2, "post_ffw_norm_2.weight") X(OUT_SCALE, "layer_output_scale.weight") \

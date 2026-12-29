@@ -3,7 +3,7 @@ import json, os, re, struct, subprocess, sys, tempfile
 H = os.path.abspath(sys.argv[1]); bad = []; done = 0
 T = tempfile.TemporaryDirectory(); D = T.name; os.makedirs(D+'/home/.config/hexed'); USUAL = D+'/home/.config/hexed/config.json'
 def run(*a, env=None, stdin=None):
-    e = {'HOME': D+'/home', 'PATH': '/usr/bin:/bin', 'LC_ALL': 'C.UTF-8'}; e.update(env or {})
+    e = {'HOME': D+'/home', 'PATH': '/usr/bin:/bin', 'LC_ALL': 'C.UTF-8', 'HEXED_ENGINE': os.path.dirname(H)+'/fake_engine'}; e.update(env or {})
     r = subprocess.run([H, *a], capture_output=True, text=True, errors='replace', env=e, cwd=D, timeout=60, input=stdin); return r.returncode, r.stdout, r.stderr
 def check(name, ok, *seen):
     global done; done += 1
@@ -96,12 +96,13 @@ def model(path, arch, ctx, layers, shape, kv):  # settings and tensor names only
     b += b''.join(s(n)+struct.pack('<I', len(d))+struct.pack(f'<{len(d)}Q', *d)+struct.pack('<IQ', 0, 0) for n, d in t)
     open(path, 'wb').write(struct.pack('<IIQQ', 0x46554747, 3, len(t), len(kv)+1)+s('general.architecture')+struct.pack('<I', 8)+s(arch)+b); return path
 q3 = model(D+'/m/q3.gguf', 'qwen3', 40960, 28, (lambda i: ['attn_q.', 'attn_k.', 'attn_v.', 'attn_output.', 'attn_q_norm.', 'attn_k_norm.', 'attn_norm.', 'ffn_norm.', 'ffn_gate.', 'ffn_up.', 'ffn_down.'], 151936), {'embedding_length': 2048, 'attention.head_count': 16, 'attention.head_count_kv': 8, 'attention.key_length': 128, 'feed_forward_length': 6144, 'rope.freq_base': 1e6, 'attention.layer_norm_rms_epsilon': 1e-6})
-r = run('scry', q3); check('made-up Qwen3 is known', r[0] == 0 and 'Qwen3 layer sequence' in r[1], r)
-v = values('-m', q3); check('Qwen3 gets its own defaults', [v[k][0] for k in ('ctx-size', 'predict', 'ubatch-size', 'ssd-awake')] == [1024, 512, 0, 'off'] and v['ctx-size'][1] == 'built-in for Qwen3', v)
+r = run('scry', q3, env={'HEXED_FAKE': '{"check": "NO: too wide"}'}); check('the engine says no', r[0] == 3 and 'cannot run: too wide' in r[1], r); r = run('scry', q3, env={'HEXED_ENGINE': '/none'}); check('no such engine', r[0] == 3 and 'steps/hexed-engine is missing' in r[1], r)
+r = run('scry', q3); check('made-up Qwen3 is known', r[0] == 0 and 'the universal loader' in r[1], r)
+v = values('-m', q3); check('Qwen3 gets its own defaults', [v[k][0] for k in ('ctx-size', 'predict', 'ubatch-size', 'ssd-awake')] == [32768, 16384, 4096, 'off'] and v['ssd-awake'][1] == 'built-in for the universal loader', v)
 for a, w in (((), 16384), (('-c', '4096'), 2048), (('-c', '200000'), 100000), (('-c', '16'), 8), (('-c', '4096', '-n', '300'), 300)): v = values(*a); check('answers get half the context '+' '.join(a), v['predict'] == (w, 'flag' if '-n' in a else 'built-in: half of ctx-size'), v['predict'])
 v = values('-m', q3, '-c', '512'); check('half of a smaller context, Qwen3', v['predict'][0] == 256, v['predict']); v = values('--config', conf({'args': {'ctx-size': 65536}})); check('half of the context in a file', v['predict'][0] == 32768, v['predict'])
-for n, a, w in (('context', ('-c', '4096'), 'holds at most 1024'), ('batches', ('-ub', '2048'), 'groups of up to 64 tokens'), ('sessions', ('--sessions', '3'), 'one session'), ('threads', ('-t', '4'), 'its own way')): refused('Qwen3: '+n, w, 'config', 'show', '-m', q3, *a)
-for a in (('-c', '512', '-n', '100'), ('--compact',), ('--power-mode', 'balanced'), ('--temp', '0.5', '--top-p', '0.9', '--top-k', '5', '--min-p', '0.1', '--seed', '7'), ('--effort', 'off'), ('-ub', '0'), ('--sessions', '0')): r = run('config', 'show', '-m', q3, *a); check('Qwen3 takes '+a[0], r[0] == 0 and not r[2], r)
+for n, a, w in (('context', ('-c', '65536'), 'the model holds at most 40960'), ('batches', ('-ub', '9000'), 'at most 8192'), ('format', ('--cache-type-k', 'q4_0'), 'one format'), ('threads', ('-t', '4'), 'its own way')): refused('universal: '+n, w, 'config', 'show', '-m', q3, *a)
+for a in (('-c', '512', '-n', '100'), ('--power-mode', 'balanced'), ('--temp', '0.5', '--top-p', '0.9', '--top-k', '5', '--min-p', '0.1', '--seed', '7'), ('--effort', 'off'), ('-ub', '0'), ('--sessions', '0')): r = run('config', 'show', '-m', q3, *a); check('Qwen3 takes '+a[0], r[0] == 0 and not r[2], r)
 r = run('config', 'show', '-m', q3, '--load-power-mode', 'power_saver'); check('Qwen3 has no level for loading', r[0] == 0 and 'load-power-mode is ignored' in r[2], r)
 v = values('-m', m, '-md', ''); check('no drafter, by flag', v['model-draft'] == ('', 'flag'), v.get('model-draft')); refused('other empty paths', 'takes a text', 'config', 'show', '--table', '')
 v = values('-m', m, '-md', '/x/d.df2'); check('drafter', v['model-draft'] == ('/x/d.df2', 'flag') and v['draft-max'] == (5, 'built-in'), v)
@@ -112,7 +113,7 @@ v = values('-m', m, '--two-stage', '/x/a.ts'); check('the small output matrix', 
 v = values('-m', m); check('no guessing from the text by itself', v['draft-text'] == (False, 'built-in'), v.get('draft-text')); v = values('-m', m, '--draft-text'); check('guessing from the text', v['draft-text'] == (True, 'flag'), v.get('draft-text'))
 r = run('config', 'show', '-m', q3, '--draft-text'); check('no guessing for Qwen3', r[0] == 0 and 'draft-text is ignored' in r[2], r)
 refused('level for loading', 'load-power-mode', 'config', 'show', '--load-power-mode', 'zz')
-r = run('config', 'show', '-m', q3, '--config', conf({'args': {'ctx-size': 65536, 'ubatch-size': 4096, 'table': 't'}})); check('values for all models are adapted', r[0] == 0 and r[2].count('instead of') == 2 and 'no engram' in r[2] and ' 1024 ' in r[1], r)
+r = run('config', 'show', '-m', q3, '--config', conf({'args': {'ctx-size': 65536, 'ubatch-size': 4096, 'table': 't'}})); check('values for all models are adapted', r[0] == 0 and r[2].count('instead of') == 1 and 'no engram' in r[2] and ' 40960 ' in r[1], r)
 refused('an entry for this model is not', 'does not fit this model', 'config', 'show', '-m', q3, '--config', conf({'models': {'q3.gguf': {'args': {'ctx-size': 65536}}}}))
 whole = open(m, 'rb').read(); n = 0
 for k in range(0, len(whole), 3):

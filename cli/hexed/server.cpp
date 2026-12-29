@@ -1,4 +1,5 @@
 // hexed everywhere, status and stop: one server at a time, found through a lock file that only its user can reach.
+#include "engine_ask.h"
 #include "server.h"
 #include "api.h"
 #include "harness.h"
@@ -78,7 +79,7 @@ json running_status(const std::string & folder) {
 // At the first start hexed makes itself known to the shell: a link in ~/.local/bin, which needs no root. true: it was made now.
 static Seed seed_of(const Config & c) { // what a new config file is to say about the model; paths that hold from every folder
     Seed s; if (!c.has("model")) return s;
-    char r[PATH_MAX]; const std::string m = c.text("model"), t = c.text("table"); s.model = realpath(m.c_str(), r) ? r : m; s.engram = needs_table(m); s.context = usual_context(m); if (!t.empty()) s.table = realpath(t.c_str(), r) ? r : t;
+    char r[PATH_MAX]; const std::string m = c.text("model"), t = c.text("table"); s.model = realpath(m.c_str(), r) ? r : m; s.engram = needs_table(m); if (!t.empty()) s.table = realpath(t.c_str(), r) ? r : t;
     return s;
 }
 static bool link_to_path(FILE * say, const Config & c) {
@@ -156,10 +157,8 @@ static std::vector<std::string> own_addresses() {
 // Whether the user named a batch size: with an option, in the config file or at the last start.
 static bool batch_asked(const Config & c) { return c.integer("ubatch-size") && c.values.at("ubatch-size").origin.compare(0, 8, "built-in") != 0; }
 
-static std::vector<std::string> engine_command(const Config & c) {
-    // HEXED_ENGINE names another engine program, for development and tests.
-    std::string program; const char * own = getenv("HEXED_ENGINE"); char self[PATH_MAX]; const ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
-    if (own && *own) program = own; else if (n > 0) { self[n] = 0; program = std::string(self, (size_t) (strrchr(self, '/') + 1 - self)) + "hexed-engine"; }
+static std::vector<std::string> engine_command(const Config & c, int family) {
+    const std::string program = engine_program(family);
     if (access(program.c_str(), X_OK)) throw Refusal("this build has no engine program (" + printable(program) + ")", UNSUPPORTED);
     std::vector<std::string> a = { program, "--model", c.text("model"), "--ctx-size", std::to_string(c.integer("ctx-size")), "--conversations", std::to_string(c.server["conversations"].get<int>()), "--ubatch-size", std::to_string(c.integer("ubatch-size")) };
     if (batch_asked(c)) a.push_back("--ubatch-exact"); // that size or no start
@@ -177,7 +176,7 @@ static std::vector<std::string> engine_command(const Config & c) {
     if (c.flag("draft-text") && c.integer("draft-max")) a.push_back("--draft-text");
     if (c.integer("sessions")) { a.push_back("--sessions"); a.push_back(std::to_string(c.integer("sessions"))); }
     if (c.integer("threads")) { a.push_back("--load-threads"); a.push_back(std::to_string(c.integer("threads"))); }
-    if (c.has("ssd-awake")) { a.push_back("--ssd-awake"); a.push_back(c["ssd-awake"].is_string() ? c.text("ssd-awake") : c["ssd-awake"].dump()); }
+    if (c.has("ssd-awake") && family == MI_QWEN4) { a.push_back("--ssd-awake"); a.push_back(c["ssd-awake"].is_string() ? c.text("ssd-awake") : c["ssd-awake"].dump()); }
     if (c.flag("compact")) a.push_back("--compact");
     for (const char * k : { "cache-type-k", "cache-type-v" }) if (c.has(k) && c.text(k) != "q8_0") { a.push_back(std::string("--") + k); a.push_back(c.text(k)); }
     if (c.has("load-power-mode")) { a.push_back("--load-power-mode"); a.push_back(c.text("load-power-mode")); }
@@ -214,10 +213,11 @@ int run_server(Command mode, const std::vector<std::string> & args) {
     c.values["model"].value = first_part(c.text("model"));
     const std::string model = c.text("model"), name = mode == HERE ? "here" : "everywhere"; const ModelFile m = read_model_file(model);
     static struct model_info mi; char err[4400]; if (mi_read(model.c_str(), &mi, err, sizeof err)) throw Refusal(printable(err, 1000));
+    const bool general = mi.run != MI_QWEN4; fit_to_model(c, m, general ? MI_STEPS : MI_QWEN4); complete_sampling(c, m, model);
+    if (general) ask_engine(mi, model, c.integer("ctx-size"), c.integer("ubatch-size")); // with the sizes it is to have
     if (!mi.run) throw Refusal("cannot run this model: " + printable(mi.why) + ". See: hexed describe " + printable(model), UNSUPPORTED);
-    fit_to_model(c, m, mi.run); complete_sampling(c, m, model);
-    if (mode == HERE && c.integer("ctx-size") < 8192) throw Refusal("Pi needs a context of at least 8192 tokens, this is " + std::to_string(c.integer("ctx-size")) + (mi.run == MI_QWEN3 ? ", the most the engine's part for Qwen3 holds" : ""));
-    const std::vector<std::string> command = engine_command(c);
+    if (mode == HERE && c.integer("ctx-size") < 8192) throw Refusal("Pi needs a context of at least 8192 tokens, this is " + std::to_string(c.integer("ctx-size")));
+    const std::vector<std::string> command = engine_command(c, mi.run);
     if (c.flag("no-auth") && (c.has("api-key") || c.has("api-key-file"))) throw Refusal("--no-auth and a key contradict each other");
     const std::string host = c.text("host"); in_addr v4; const bool loopback = host == "localhost" || host == "::1" || (inet_pton(AF_INET, host.c_str(), &v4) == 1 && (ntohl(v4.s_addr) >> 24) == 127);
 

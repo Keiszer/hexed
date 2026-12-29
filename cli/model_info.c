@@ -138,7 +138,7 @@ void mi_print(const struct model_info *m, void *file) {
     if (n[1]) fprintf(f, "attention  %d layers, %u heads, %u for keys and values%s\n", n[1], m->heads, m->kv_heads, n[6] ? "; sparse in long contexts" : ""); if (n[0]) fprintf(f, "GDN        %d layers\n", n[0]);
     if (n[3]) fprintf(f, "dense      %d layers, width %u\n", n[3], m->ffn); if (n[2]) fprintf(f, "experts    %d layers, %u experts, %u per token\n", n[2], m->experts, m->experts_used);
     if (n[4]) fprintf(f, "hyper-connections  %d layers, %u streams\n", n[4], m->hc); if (n[5]) { fprintf(f, "engram     %d layer%s, ", n[5], n[5] > 1 ? "s" : ""); if (m->table) fprintf(f, "with its table (%.1f of the %.1f GB)\n", (double)m->table / 1e9, (double)m->weights / 1e9); else fputs("needs its table file\n", f); }
-    if (m->run) fprintf(f, "runs with  the %s layer sequence%s\n", m->run == MI_QWEN3 ? "Qwen3" : "Qwen4", m->run == MI_QWEN3 ? ", 8-bit cache corrected for Qwen3-1.7B" : ", plain 8-bit cache, extended memory"); else fprintf(f, "cannot run: %s\n", m->why);
+    if (m->run == MI_STEPS) fprintf(f, "runs with  the universal loader\n"); else if (m->run) fprintf(f, "runs with  the %s layer sequence%s\n", m->run == MI_QWEN3 ? "Qwen3" : "Qwen4", m->run == MI_QWEN3 ? ", 8-bit cache corrected for Qwen3-1.7B" : ", plain 8-bit cache, extended memory"); else fprintf(f, "cannot run: %s\n", m->why);
 }
 #ifdef MI_MAIN
 int main(int c, char **v) { int bad = 0; for (int i = 1; i < c; i++) { struct model_info m; char e[300]; if (mi_read(v[i], &m, e, sizeof e)) { printf("%s\n\n", e); bad = 2; continue; } mi_print(&m, stdout); puts(""); if (!m.run && !bad) bad = 3; } return bad; }

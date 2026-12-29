@@ -1,4 +1,5 @@
 // hexed-summon: "hexed summon", fetches a model from Hugging Face. A program of its own, so that the server holds no code that goes to the internet.
+#include "engine_ask.h"
 #include "hub.h"
 extern "C" {
 #include "../model_info.h"
@@ -54,7 +55,7 @@ static int run(int argc, char ** argv) {
         puts("These are the original weights. hexed runs GGUF files; of safetensors, hexed brew reads only drafters so far."); return OK; }
     static model_info m; char err[4400]; if (mi_read(first.c_str(), &m, err, sizeof err)) { printf("hexed cannot read it: %s\n", printable(err).c_str()); return OK; }
     bool engram = false; for (uint32_t i = 0; i < m.layers && i < 256; i++) engram |= (m.part[i] & MI_ENGRAM) != 0;
-    if (!m.run) { printf("hexed cannot run this model yet: %s\n", printable(m.why, 390).c_str()); return OK; }
+    ask_engine(m, first); if (!m.run) { printf("hexed cannot run this model yet: %s\n", printable(m.why, 390).c_str()); return OK; }
     printf("\nLook into it:  hexed describe %s\nStart it:      hexed here -m %s\n", quoted(first).c_str(), quoted(first).c_str());
     if (engram) { puts("\nThis model also needs an engram table: in the model file, in its folder, or named with --table."); for (const auto & g : groups_of(r)) if (std::regex_search(g.name, std::regex("engram", std::regex::icase))) printf("  %s: hexed summon --hf %s --target %s\n", gigabytes(g.bytes).c_str(), id.c_str(), quoted(g.files[0].name).c_str()); }
     return OK;

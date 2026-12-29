@@ -548,3 +548,12 @@ The model lies in two NPU sessions that take turns. Session 1 used to get its re
 | `QUASAR_EARLY_LOG=FILE` | medians by step size, how many went early, and why the others did not; else in the log |
 
 Measured on the X2 Elite (2026-12-27, IQ3_S): 24.63 to 24.42 ms a token without a drafter, 1,800 tokens byte-equal. Tests without the NPU cover scores, requests that come too early and planted faults (scripts not published).
+
+## Models of the universal loader in hexed
+
+`cli/steps/steps_serve.h` makes `steps/hexed-engine` of the universal loader: the same protocol as Quasar's engine program (`cli/hexed/engine_protocol.h`), one conversation at a time. hexed keeps no list of models: `hexed-engine --model FILE --check` makes the plan without the NPU and prints `runs` or `NO: reason` (`cli/hexed/engine_ask.cpp`).
+How an answer is taken apart (reasoning, tool calls) follows from the markers in the vocabulary (`cli/hexed/answer.cpp`), not from the model's name.
+
+- Build: `HEXED=1 cli/steps/build-steps.sh OUT ENGINE_BUILD`, the engine built with `SC3_STEPS=1`. Package: `STEPS_BUILDS="BUILD..." cli/hexed/dist.sh ...`.
+- Tests without an NPU: a check that conversations gone back in give the answers of a prompt read anew (script not published), and `cli/hexed/test/all.sh`.
+- Known limit: the work of Gemma 4's chat template grows with the square of the messages; between 1,000 and 2,000 messages it goes over the limit for templates and the request is refused.
