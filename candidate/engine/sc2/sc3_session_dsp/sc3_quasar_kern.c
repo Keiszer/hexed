@@ -94,7 +94,7 @@ uint32_t sc3_qk_tile_bytes(uint32_t mode) {
     case 743u: return 312u;  case 744u: return 424u;  case 746u: return 408u;
     case 747u: return 280u;  case 754u: return 640u;  case 755u: return 768u;
     case 758u: return 376u;  case 763u: return 296u;  case 764u: return 328u;
-#if __HVX_ARCH__ >= 79 /* their loops are scheduled by hand for two shifts a packet; before, the host takes 750 and 751 (sc3_fmt_pack.h) and these are refused */
+#if (__HVX_ARCH__ >= 79 || defined SC3_LOOPS73) /* their loops are scheduled by hand for two shifts a packet; v73 has them split (SC3_LOOPS73) */
     case 761u: return 408u;  case 762u: return 472u;  case 765u: return 280u;
     case 766u: return 296u;  case 767u: return 328u;  case 768u: return 264u;
     case 769u: return 360u;
@@ -169,7 +169,7 @@ static int sca_act(const float *x, uint8_t *act, uint32_t b0, uint32_t b1);
 #if defined SC3_QK_ACT_FAST && defined SC3_ALL_FORMATS
 #include "sc3_qk_act_fast.inc"
 #endif
-int sc3_qk_act(uint32_t mode, const float *x, uint8_t *act, uint32_t b0, uint32_t b1) {
+int sc3_qk_act(uint32_t mode, const float *x, uint8_t *act, uint32_t b0, uint32_t b1) { SC3_V73_PAD(32) /* with the fast options a long loop ends on a line without it (sim-test/loop-starts.py, 2026-12-29) */
 #if defined SC3_ALIGN128 && __HEXAGON_ARCH__ >= 81
     __asm__ __volatile__(".rept 16\n{ nop }\n.endr"); /* 64 bytes: since canon() knows 769 a long loop ends on a line without them, with 32 another one (sim-test/loop-starts.py, 2026-12-28) */
 #endif
@@ -702,13 +702,21 @@ STRIPS_PAD(700, 64, fk_float(700u, s, act, nb)) STRIPS_PAD(719, 64, fk_float(719
 STRIPS(763, strip_pk(763u, s, act, nb)) STRIPS(764, strip_pk(764u, s, act, nb))
 STRIPS(743, fk_two_bit(743u, s, act, nb)) STRIPS(746, strip_pk(746u, s, act, nb)) STRIPS(747, strip_747(s, act, nb))
 #endif
-#if __HVX_ARCH__ >= 79
+#if (__HVX_ARCH__ >= 79 || defined SC3_LOOPS73)
+#ifdef SC3_LOOPS73 /* v73: split for one shift a packet (sim-test/chip/split73.py, CMakeLists.txt) */
+#include "v73/sc3_iq3_loops.inc"
+#else
 #include "sc3_iq3_loops.inc"
+#endif
 #ifdef SC3_IQ3_SCALAR
 #include "sc3_iq3_scalar.inc"
 #endif
 #ifdef SC3_ALL_FORMATS
+#ifdef SC3_LOOPS73 /* v73: split for one shift a packet (sim-test/chip/split73.py, CMakeLists.txt) */
+#include "v73/sc3_iq2_loops.inc"
+#else
 #include "sc3_iq2_loops.inc"
+#endif
 #endif
 #endif
 void sc3_qk_strips(uint32_t mode, const uint8_t *s, const uint8_t *act, uint32_t K, uint32_t n, HVX_Vector *out) {
@@ -717,7 +725,7 @@ void sc3_qk_strips(uint32_t mode, const uint8_t *s, const uint8_t *act, uint32_t
     if (mode == 763u) { strips_763(s, act, nb, n, out); return; } /* only the input is that of 757 */
     if (mode == 764u) { strips_764(s, act, nb, n, out); return; }
 #endif
-#if __HVX_ARCH__ >= 79
+#if (__HVX_ARCH__ >= 79 || defined SC3_LOOPS73)
     if (mode == 761u) { strips_761(s, act, nb, n, out); return; }
     if (mode == 762u) { strips_762(s, act, nb, n, out); return; }
 #ifdef SC3_ALL_FORMATS
@@ -908,7 +916,7 @@ asm(".globl sc3_ib_752\n.hidden sc3_ib_752\n"); /* for sc3_pp_code.inc, which as
 #undef strips2_740
 uint32_t sc3_qk_code(uint32_t mode, uint32_t what, const void **at) {
 #define CODE(f, lines) do { *at = (const void *)(uintptr_t)(f); return lines; } while (0)
-#if defined SC3_ALL_FORMATS && defined SC3_TWO_TOK && defined SC3_QK_SCALAR && defined SC3_QK_ACT_FAST && __HVX_ARCH__ >= 79
+#if defined SC3_ALL_FORMATS && defined SC3_TWO_TOK && defined SC3_QK_SCALAR && defined SC3_QK_ACT_FAST && (__HVX_ARCH__ >= 79 || defined SC3_LOOPS73)
     const int sca = mode == 740u && SC3_QK_ON(SC3_QK_P_SCALAR);
 #ifdef SC3_IQ3_SCALAR
     if (what >= 3u && !SC3_QK_IQ3S) return 0u;

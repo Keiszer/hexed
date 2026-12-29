@@ -113,11 +113,19 @@ static void strips2_740_any(const uint8_t *s, const uint8_t *const act[2], uint3
 #endif
 #define sc3_tb_701 2048u
 STRIPS2(701, strip2_701(s, act, nb, out, i))
-#if __HVX_ARCH__ >= 79
+#if (__HVX_ARCH__ >= 79 || defined SC3_LOOPS73)
+#ifdef SC3_LOOPS73 /* v73: split for one shift a packet (sim-test/chip/split73.py, CMakeLists.txt) */
+#include "v73/sc3_iq3_loops2.inc"
+#else
 #include "sc3_iq3_loops2.inc"
+#endif
 #define IQ3_TWO(m) ((m) == 761u || (m) == 762u)
 #define IQ3_CASES(...) case 761u: strips2_761(__VA_ARGS__); break; default: strips2_762(__VA_ARGS__); break; /* as before: the last case */
+#ifdef SC3_LOOPS73 /* v73: split for one shift a packet (sim-test/chip/split73.py, CMakeLists.txt) */
+#include "v73/sc3_iq2_loops2.inc"
+#else
 #include "sc3_iq2_loops2.inc"
+#endif
 #define IQ2_TWO(m) ((m) >= 765u && (m) <= 769u)
 #define IQ2_CASES(...) case 765u: strips2_765(__VA_ARGS__); break; case 766u: strips2_766(__VA_ARGS__); break; case 767u: strips2_767(__VA_ARGS__); break; case 768u: strips2_768(__VA_ARGS__); break; case 769u: strips2_769(__VA_ARGS__); break;
 #else

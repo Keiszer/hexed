@@ -27,7 +27,11 @@ __attribute__((noinline)) int sc3_iq3s_act(const float *x, uint8_t *act, uint32_
     }
     return 0;
 }
+#ifdef SC3_LOOPS73 /* v73: split for one shift a packet (sim-test/chip/split73.py, CMakeLists.txt) */
+#include "v73/sc3_iq3s_loops.inc"
+#else
 #include "sc3_iq3s_loops.inc"
+#endif
 /* n strips for N inputs of at most 2,048 numbers; the loops are scheduled by sim-test/iq3/scheds.py. 2,048 bytes a token on the stack, token k's at k * 2,048 whatever K is. */
 #define IQS_N(M, N, TB, BV, OUT) static __attribute__((noinline)) void iqs_##M##_##N(const uint8_t *s, const uint8_t *const *act, uint32_t nb, uint32_t n, HVX_Vector *const *out) { \
     HVX_Vector near_[N][16], r[N]; const void *at[N + 2]; at[0] = near_; at[N + 1] = r; \

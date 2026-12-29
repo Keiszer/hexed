@@ -63,6 +63,21 @@ if (DSP_VERSION MATCHES "^v(6[0-9]|7[0-9])$")
     target_compile_definitions(${SC3_LIB} PRIVATE SC3_CHIP_NPU=1)
     target_compile_options(${SC3_LIB} PRIVATE "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/../../dsp/sc3_chip_old.h")
 endif()
+if (DSP_VERSION STREQUAL "v73")
+    # The hand-scheduled loops take two vector shifts a packet, v73 one: copies with such packets split, made here (sim-test/chip/split73.py), stand in for them
+    set(SC3_SPLIT73 ${CMAKE_CURRENT_SOURCE_DIR}/../../../../sim-test/chip/split73.py)
+    set(SC3_LOOPS73_OUT)
+    foreach(f sc3_ib_loops sc3_iq2_bytes sc3_iq2_loops sc3_iq2_loops2 sc3_iq3_loops sc3_iq3_loops2 sc3_iq3s_loops)
+        add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/v73/${f}.inc
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/v73
+            COMMAND ${CMAKE_COMMAND} -E env HEXAGON_SDK_ROOT=${HEXAGON_SDK_ROOT} python3 ${SC3_SPLIT73} ${CMAKE_CURRENT_SOURCE_DIR}/${f}.inc ${CMAKE_CURRENT_BINARY_DIR}/v73/${f}.inc
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${f}.inc ${SC3_SPLIT73} VERBATIM)
+        list(APPEND SC3_LOOPS73_OUT ${CMAKE_CURRENT_BINARY_DIR}/v73/${f}.inc)
+    endforeach()
+    add_custom_target(sc3_loops73 DEPENDS ${SC3_LOOPS73_OUT})
+    add_dependencies(${SC3_LIB} sc3_loops73)
+    target_compile_definitions(${SC3_LIB} PRIVATE SC3_LOOPS73=1)
+endif()
 
 option(SC3_ACTB_B "Enable opt-in ACTB modes 734/735/736" OFF)
 option(SC3_P3_OPT "Enable Phase 3 cache/ring optimizations" OFF)

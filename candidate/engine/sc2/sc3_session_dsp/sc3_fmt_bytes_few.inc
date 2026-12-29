@@ -124,7 +124,7 @@ INL void ib_made(const uint32_t m, const uint32_t N, const uint8_t *s, HVX_Vecto
 #endif
 #define IB_IQ3(m, N) static __attribute__((noinline)) void ib_few_##m##_##N(const uint8_t *s, HVX_Vector *out, HVX_Vector *scale, HVX_Vector *sum) { IB_SHIFT(N##u); ib_iq3(m##u, N##u, s, out, scale, sum); }
 #define IB_MADE(m, N) static __attribute__((noinline)) void ib_few_##m##_##N(const uint8_t *s, HVX_Vector *scale, HVX_Vector *F) { ib_made(m##u, N##u, s, scale, F); }
-#if __HVX_ARCH__ >= 79
+#if (__HVX_ARCH__ >= 79 || defined SC3_LOOPS73)
 IB_IQ3(761, 8) IB_IQ3(761, 2) IB_IQ3(762, 8) IB_IQ3(762, 2)
 #endif
 IB_MADE(740, 8) IB_MADE(740, 2) IB_MADE(756, 8) IB_MADE(756, 2)
@@ -133,7 +133,7 @@ IB_MADE(740, 8) IB_MADE(740, 2) IB_MADE(756, 8) IB_MADE(756, 2)
 /* 1: done. Only strips of 2 or 8 blocks */
 static int ib_few_expert(uint32_t mode, const uint8_t *s, uint32_t nb, uint32_t ord, HVX_Vector *out, HVX_Vector *scale, HVX_Vector *sum) {
     if (nb != 8u && nb != 2u) return 0;
-#if __HVX_ARCH__ >= 79
+#if (__HVX_ARCH__ >= 79 || defined SC3_LOOPS73)
     if (mode == 761u) { if (nb == 8u) ib_few_761_8(s, out, scale, sum); else ib_few_761_2(s, out, scale, sum); ib_loop_761(s, out, nb, sum, 6u); return 1; }
     if (mode == 762u) { if (nb == 8u) ib_few_762_8(s, out, scale, sum); else ib_few_762_2(s, out, scale, sum); ib_loop_762(s, out, nb, sum, 4u); return 1; }
 #endif

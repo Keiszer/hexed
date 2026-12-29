@@ -9,15 +9,23 @@ INL HVX_Vector ib_mul(HVX_Vector fx, HVX_Vector n) { return Q6_Vw_vasr_VwR(Q6_Vw
 INL HVX_Vector ib_wmax(HVX_Vector b) { b = Q6_Vub_vmax_VubVub(b, Q6_Vuw_vlsr_VuwR(b, 16)); b = Q6_Vub_vmax_VubVub(b, Q6_Vuw_vlsr_VuwR(b, 8)); return AND(b, Q6_V_vsplat_R(255)); } /* largest byte of every word */
 /* tables for vlut32, segment n: bytes 2 i + n (n < 2), 64 + 2 i + n - 2. Bits 3 and 4 of an index (740), 4 (646) belong to other codes: ignored */
 static const int8_t __attribute__((aligned(128))) ib_740_m[128] = { -4, -4, -3, -3, -2, -2, -1, -1, 0, 0, 1, 1, 2, 2, 3, 3, -4, -4, -3, -3, -2, -2, -1, -1, 0, 0, 1, 1, 2, 2, 3, 3, -4, -4, -3, -3, -2, -2, -1, -1, 0, 0, 1, 1, 2, 2, 3, 3, -4, -4, -3, -3, -2, -2, -1, -1, 0, 0, 1, 1, 2, 2, 3, 3, -4, -4, -3, -3, -2, -2, -1, -1, 0, 0, 1, 1, 2, 2, 3, 3, -4, -4, -3, -3, -2, -2, -1, -1, 0, 0, 1, 1, 2, 2, 3, 3, -4, -4, -3, -3, -2, -2, -1, -1, 0, 0, 1, 1, 2, 2, 3, 3, -4, -4, -3, -3, -2, -2, -1, -1, 0, 0, 1, 1, 2, 2, 3, 3 }, ib_646_m[128] = { -127, -127, -104, -104, -83, -83, -65, -65, -49, -49, -35, -35, -22, -22, -10, -10, 1, 1, 13, 13, 25, 25, 38, 38, 53, 53, 69, 69, 89, 89, 113, 113, -127, -127, -104, -104, -83, -83, -65, -65, -49, -49, -35, -35, -22, -22, -10, -10, 1, 1, 13, 13, 25, 25, 38, 38, 53, 53, 69, 69, 89, 89, 113, 113, -127, -127, -104, -104, -83, -83, -65, -65, -49, -49, -35, -35, -22, -22, -10, -10, 1, 1, 13, 13, 25, 25, 38, 38, 53, 53, 69, 69, 89, 89, 113, 113, -127, -127, -104, -104, -83, -83, -65, -65, -49, -49, -35, -35, -22, -22, -10, -10, 1, 1, 13, 13, 25, 25, 38, 38, 53, 53, 69, 69, 89, 89, 113, 113 };
+#ifdef SC3_LOOPS73 /* v73: split for one shift a packet (sim-test/chip/split73.py, CMakeLists.txt) */
+#include "v73/sc3_ib_loops.inc"
+#else
 #include "sc3_ib_loops.inc"
+#endif
 /* the loops with their constants, each a function: the threads have 16 KB of stack */
 #define IB_LOOP(m) static __attribute__((noinline)) void ib_loop_##m(const uint8_t *s, HVX_Vector *out, uint32_t nb, HVX_Vector *sum, uint32_t sh) { HVX_Vector c[] = SC3_IB_C_##m; sc3_ib_##m(s, out, nb, c, sh); *sum = c[sizeof c / sizeof c[0] - 1u]; }
-#if __HVX_ARCH__ >= 79 /* 761 and 762: before, the host takes 750 and 751 (sc3_quasar_kern.c) */
+#if (__HVX_ARCH__ >= 79 || defined SC3_LOOPS73) /* 761 and 762 (sc3_quasar_kern.c) */
 IB_LOOP(761) IB_LOOP(762)
 #endif
 IB_LOOP(646) IB_LOOP(646t) IB_LOOP(753) IB_LOOP(753t) IB_LOOP(752) IB_LOOP(752t)
-#if __HVX_ARCH__ >= 79
+#if (__HVX_ARCH__ >= 79 || defined SC3_LOOPS73)
+#ifdef SC3_LOOPS73 /* v73: split for one shift a packet (sim-test/chip/split73.py, CMakeLists.txt) */
+#include "v73/sc3_iq2_bytes.inc"
+#else
 #include "sc3_iq2_bytes.inc"
+#endif
 IB_LOOP(765) IB_LOOP(766) IB_LOOP(767) IB_LOOP(768) IB_LOOP(769)
 #define IB_S66(s, b) iq2_scales66((const HVX_Vector *)(s) + 16u * (b))
 #else
@@ -73,7 +81,7 @@ INL void ib_strip(const uint32_t m, const uint8_t *s, uint32_t nb, uint32_t ord,
         else { const HVX_Vector fx = Q6_Vw_equals_Vsf(f); for (uint32_t t = 0; t < 8u; t++) o[t * 16u + 7u] = ib_four(ib_mul(fx, Q6_Vw_vasr_VwR(Q6_Vw_vasl_VwR(ft_bw(s + nkt * 512u + (b * 8u + t) * 32u), 24), 24))); } }
 #define IB_RUN(m) if (ord) ib_loop_##m##t(s, out, nb, sum, sh); else ib_loop_##m(s, out, nb, sum, sh)
 #define IB_RUN2(m) if (ord) ib_loop_##m##t(s, out, nb, sum, S, d, sh); else ib_loop_##m(s, out, nb, sum, S, d, sh)
-#if __HVX_ARCH__ >= 79
+#if (__HVX_ARCH__ >= 79 || defined SC3_LOOPS73)
     if (m == 761u) ib_loop_761(s, out, nb, sum, sh); else if (m == 762u) ib_loop_762(s, out, nb, sum, sh); /* only order 1 */
     else if (m == 765u) ib_loop_765(s, out, nb, sum, sh); else if (m == 766u) ib_loop_766(s, out, nb, sum, sh); else if (m == 767u) ib_loop_767(s, out, nb, sum, sh); else if (m == 768u) ib_loop_768(s, out, nb, sum, sh); else if (m == 769u) ib_loop_769(s, out, nb, sum, sh);
     else
@@ -85,7 +93,7 @@ INL void ib_strip(const uint32_t m, const uint8_t *s, uint32_t nb, uint32_t ord,
     for (uint32_t r = r0; r < r1; r++) ib_strip(m##u, strips + (uint64_t)r * sb, K / 256u, ord, out + ((size_t)(r / 2u) * (K / 16u) + r % 2u) * 8u, scale + r, sums + r); }
 #define IB_CASE(m) IB_CASE_(m, )
 IB_CASE(761) IB_CASE(762) IB_CASE(740) IB_CASE(646) IB_CASE(753) IB_CASE(752) IB_CASE(756)
-#if __HVX_ARCH__ >= 79
+#if (__HVX_ARCH__ >= 79 || defined SC3_LOOPS73)
 IB_CASE(765) IB_CASE(766) IB_CASE(767) IB_CASE_(768, SC3_OLD_SHIFT(1)) IB_CASE(769)
 #define IB_765(m) (m) == 765u ? ib_strips_765 : (m) == 766u ? ib_strips_766 : (m) == 767u ? ib_strips_767 : (m) == 768u ? ib_strips_768 : (m) == 769u ? ib_strips_769 :
 #else
