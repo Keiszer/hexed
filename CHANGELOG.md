@@ -4,6 +4,7 @@ Earlier history is not published.
 
 ## Next
 
+- Prompts are read a little faster (both chips), and draft checks are a little shorter (X2 Elite).
 - Draft checks read their table rows while the NPU computes (X2 Elite).
 - Drafting on the 8 Elite is faster.
 - `hexed here` uses a copy of tmux from hexed's own folder if there is one, and says so when there is none.
