@@ -28,6 +28,11 @@
 #include <HAP_farf.h>
 #include <HAP_compute_res.h>
 #include <HAP_mem.h>
+/* Older firmware shells (the Retroid's vela image, for one) do not export HAP_mem_request; a strong
+ * reference would make the skeleton fail to load there at all. Extended arenas are only asked for
+ * from v81 on (the loader sets far_ok from the library's version), so where the symbol is missing
+ * there are no extended arenas to map and the call never happens; the guards below say so. */
+__attribute__((weak)) extern int HAP_mem_request(HAP_mem_req_payload_t *mem_payload);
 #include <HAP_power.h>
 #include "../sc3_power.h"
 #include <HAP_dcvs.h>
@@ -11050,6 +11055,7 @@ static uint32_t sc3_ma_map_entry(struct sc3_ctx *c, const struct sc3_arena *tab,
         p.mmap.addr = 0; p.mmap.len = size; p.mmap.fd = (int)fd; p.mmap.dsp_pa = 0;
         p.mmap.prot = HAP_MEM_CACHE_NON_SHARED | HAP_PROT_READ | HAP_PROT_WRITE;
         p.mmap.flags = HAP_MEM_FLAGS_EXTENDED_MAP;
+        if (!HAP_mem_request) return 1001u + idx; /* the shell has none: no extended arenas here */
         int rc = HAP_mem_request(&p);
         if (rc != 0 || p.mmap.dsp_va == 0) return 1001u + idx;
         c->arena_va64[idx] = p.mmap.dsp_va;
@@ -11077,7 +11083,7 @@ static void sc3_ma_unmap_entry(struct sc3_ctx *c, uint32_t idx) {
         p.request_id = HAP_MEM_UNMAP;
         p.munmap.dsp_va = c->arena_va64[idx];
         p.munmap.len = c->arena_size[idx];
-        (void)HAP_mem_request(&p);
+        if (HAP_mem_request) (void)HAP_mem_request(&p);
 #endif
     } else if (c->arena_base[idx]) {
         HAP_munmap2(c->arena_base[idx], (size_t)c->arena_size[idx]);
