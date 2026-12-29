@@ -115,7 +115,7 @@ extern "C" he_vocab * he_vocab_open(const char * path, char * err, size_t cap) {
 extern "C" void he_vocab_close(he_vocab * h) { delete h; }
 extern "C" int32_t he_vocab_size(const he_vocab * h) { return (int32_t) h->v.n_tokens(); }
 extern "C" int32_t he_vocab_encode(const he_vocab * h, const char * text, size_t len, int special, uint32_t * out, int32_t cap) {
-    const std::vector<llama_token> t = h->v.tokenize(std::string(text, len), true, special != 0);
+    const std::vector<llama_token> t = h->v.tokenize(std::string(text, len), !(special & 2), (special & 1) != 0);
     if ((int64_t) t.size() > cap) return -(int32_t) t.size();
     for (size_t i = 0; i < t.size(); i++) out[i] = (uint32_t) t[i];
     return (int32_t) t.size();

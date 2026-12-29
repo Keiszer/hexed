@@ -75,7 +75,7 @@ class breaker {
 /* The rendered prompt is cut at the model's control markers, wherever the template itself wrote them; everything between two markers
  * is tokenized in one go, as it would be from the flat text, with markers in it left as plain text. */
 static std::vector<uint32_t> encode(const he_vocab * v, const std::string & s, bool special) {
-    std::vector<uint32_t> t(s.size() + 8); const int32_t k = s.empty() ? 0 : he_vocab_encode(v, s.data(), s.size(), special, t.data(), (int32_t) t.size());
+    std::vector<uint32_t> t(s.size() + 8); const int32_t k = s.empty() ? 0 : he_vocab_encode(v, s.data(), s.size(), special ? 3 : 2, t.data(), (int32_t) t.size());
     if (k < 0) throw std::runtime_error("tokenizer returned too many tokens");
     t.resize((size_t) k); return t;
 }
@@ -110,7 +110,7 @@ extern "C" int32_t he_chat_encode(const he_vocab * v, const he_chat * c, uint32_
         if (c->effort) brk.look(std::string(c->effort));
         at = "chat template"; brk.choose();
         common_json in = common_json{{"messages", brk.broken(msgs)}, {"add_generation_prompt", true}}; if (c->tools && !tools.empty()) in["tools"] = brk.broken(tools);
-        if (c->effort) { in["reasoning_effort"] = brk.broken(std::string(c->effort)); if (!strcmp(c->effort, "off")) in["enable_thinking"] = false; }
+        if (c->effort) { in["reasoning_effort"] = brk.broken(std::string(c->effort)); in["enable_thinking"] = strcmp(c->effort, "off") != 0; }
         const common_json own = brk.broken(vars); for (const auto & [k, val] : own.items()) in[k] = val;
         jinja::context ctx(lr.source); jinja::global_from_json(ctx, in, 0);
         /* a second protection beside the broken markers: text from outside is marked, and marked text is never searched for markers */
@@ -121,7 +121,8 @@ extern "C" int32_t he_chat_encode(const he_vocab * v, const he_chat * c, uint32_
             if (kv.first->as_string().str() != "role" || !usual_role(kv.second->as_string().str())) jinja::value_mark_input(kv.second, jinja::MARK_INPUT);
         ctx.set_val("bos_token", jinja::mk_val<jinja::value_string>(piece(v, he_vocab_bos(v)))); ctx.set_val("eos_token", jinja::mk_val<jinja::value_string>(piece(v, he_vocab_eos(v))));
         jinja::runtime rt(ctx); const auto parts = jinja::runtime::gather_string_parts(rt.execute(prog));
-        const auto t = tokens_of(v, parts->as_string().parts, brk);
+        auto t = tokens_of(v, parts->as_string().parts, brk);
+        { uint32_t two[8]; const int32_t bos = he_vocab_bos(v); if (bos >= 0 && he_vocab_encode(v, "a", 1, 0, two, 8) > 1 && two[0] == (uint32_t) bos && (t.empty() || t[0] != two[0])) t.insert(t.begin(), two[0]); } /* a model whose texts begin with a token, and a template that leaves it to the tokenizer */
         if (text) *text = strdup(brk.whole(parts->as_string().str()).c_str());
         if ((int64_t) t.size() > cap) return -(int32_t) t.size();
         std::copy(t.begin(), t.end(), out); return (int32_t) t.size();

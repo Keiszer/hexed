@@ -15,7 +15,7 @@ for m in sys.argv[2:]:
     for talk, tl, e in itertools.product(talks, (None, tools), (None, 'low', 'off')): reqs.append({'messages': talk, **({'tools': tl} if tl else {}), **({'effort': e} if e else {})})
     out = subprocess.run([sys.argv[1], m], input=''.join(json.dumps(r)+'\n' for r in reqs), capture_output=True, text=True, env={**os.environ, 'TEXT': '1'}).stdout.splitlines(); assert len(out) == len(reqs)
     for r, o in zip(reqs, out):
-        n += 1; k = {'reasoning_effort': r['effort']} if 'effort' in r else {}; k.update({'enable_thinking': False} if r.get('effort') == 'off' else {})
+        n += 1; k = {'reasoning_effort': r['effort']} if 'effort' in r else {}; k.update({'enable_thinking': r['effort'] != 'off'} if 'effort' in r else {})
         try: want = T.render(messages=r['messages'], tools=r.get('tools'), add_generation_prompt=True, bos_token='', eos_token='', **k)
         except jinja2.TemplateError as x: want = None
         got = None if o.startswith('!') else json.loads(o)
