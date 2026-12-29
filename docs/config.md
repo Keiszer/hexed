@@ -41,6 +41,7 @@ Read once, when the model is loaded. A change needs a new start.
 | `--sessions` | `sessions` | `0` | 0 to 10 | DSP sessions, 0 or 2 to 10; 0: as few as fit. More sessions are slower |
 | `--shared-memory` | `shared-memory` | `"on"` | on, off | one work area for all DSP sessions, which never work at the same time: about 560 MB less with two sessions; off: one for each, as before; also the variable `HOST_ENGINE_SHARED_MEMORY` |
 | `--ram-headroom` | `ram-headroom` |  | 0 to 64 | GB of memory that stay free beside the model; idle memory of other programs goes to zram and swap for it. Given: at least that much, or no start; otherwise 1, or what the others can give up |
+| `--expert-ram` | `expert-ram` | `"auto"` | 0.1 to 1024 | for models with experts: how much of them lies in memory; the others are read from the SSD when an answer needs them, which makes it slower. auto: all, or as many as fit once other programs have given up idle memory; free: as many as fit without that; or a number of GB, to keep memory for other programs. Not for Quasar yet |
 | `-t, --threads` | `threads` | `0` | 0 to 64 | threads that pack the weights while loading; 0: all |
 
 **Models other than Quasar** ignore `model-draft`, `draft-text`, `two-stage`, `compact`, `table`, `load-power-mode`,

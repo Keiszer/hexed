@@ -22,9 +22,15 @@
 #ifndef HR_ROOTS /* tests have their own */
 #define HR_ROOTS "", "/run/host"
 #define HR_SWAPS "/proc/swaps"
+#define HR_WAITS "/proc/pressure/memory"
+#define HR_ASK 40.0      /* s to ask for memory that there is no start without */
+#define HR_ASK_SOFT 20.0 /* s with another way out: with full memory on an X2 Elite all had come after 16 s (2026-12-29) */
 #endif
-static int hr_way; /* how room was made: bit 0 by the control groups, bit 1 by the helper */
-static const char *hr_how(void) { static const char *const t[] = { "nothing done", "asked for, gently", "pressed out by the helper", "asked for, the rest pressed out by the helper" }; return t[hr_way & 3]; }
+#define HR_WAIT_MAX 100000ull /* us in 2 s: 5 % */
+static int hr_way; /* how room was made: bit 0 by the control groups, bit 1 by the helper, bit 2: which stopped because programs had to wait */
+static const char *hr_how(void) { static const char *const t[] = { "nothing done", "asked for, gently", "pressed out by the helper", "asked for, the rest pressed out by the helper" }; return hr_way & 4 ? "asked for, and pressed only until programs had to wait" : t[hr_way & 3]; }
+/* us since the start of the system in which all programs with work to do waited for memory. The averages in the same line come up to 2 s late. 0: unknown */
+static uint64_t hr_waits(void) { FILE *f = fopen(HR_WAITS, "r"); char l[200], *p; unsigned long long v = 0; while (f && fgets(l, sizeof l, f)) if (!strncmp(l, "full ", 5) && (p = strstr(l, "total="))) v = strtoull(p + 6, NULL, 10) + 1u; if (f) fclose(f); return v; }
 static uint64_t mem_line(const char *what); /* bytes, from /proc/meminfo */
 static double hr_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
 static void hr_swaps(uint64_t *zram, uint64_t *disk) { /* free bytes */
@@ -55,10 +61,10 @@ static int hr_group(const char *path, uint64_t need, double until, int tries) { 
     for (int i = 0; i < n; i++) { j[i] = (struct hr_job){ path, need, until, 256 / n, tries, 0 }; if (i) up[i] = !pthread_create(&t[i], NULL, hr_asker, &j[i]); }
     hr_asker(&j[0]); done = j[0].done; for (int i = 1; i < n; i++) if (up[i]) { pthread_join(t[i], NULL); done += j[i].done; }
     return done; }
-static void hr_ask(uint64_t need) { /* the user's applications first, then the desktop as well */
+static void hr_ask(uint64_t need, int soft) { /* the user's applications first, then the desktop as well. soft: there is another way out */
     static const char *const root[] = { HR_ROOTS }, *const part[] = { "app.slice/", "" }; const unsigned u = (unsigned)getuid(); const double t0 = hr_now();
     for (size_t i = 0; i < 2 * sizeof root / sizeof *root; i++) { char p[400]; snprintf(p, sizeof p, "%s/sys/fs/cgroup/user.slice/user-%u.slice/user@%u.service/%smemory.reclaim", root[i / 2], u, u, part[i % 2]);
-        if (hr_group(p, need, t0 + 40, i % 2 ? 3 : 1)) hr_way |= 1; }
+        if (hr_group(p, need, t0 + (soft ? HR_ASK_SOFT : HR_ASK), i % 2 ? 3 : 1)) hr_way |= 1; }
 }
 static uint64_t hr_low(void) { /* where the kernel begins to free memory by itself: bytes, all zones. Below lie the reserves that drivers and the network live on */
     FILE *f = fopen("/proc/zoneinfo", "r"); char l[256]; unsigned long long v, z = 0; while (f && fgets(l, sizeof l, f)) if (sscanf(l, " low %llu", &v) == 1) z += v; if (f) fclose(f);
@@ -66,30 +72,39 @@ static uint64_t hr_low(void) { /* where the kernel begins to free memory by itse
 }
 /* pages: until that much is really free, file pages that could go do not count. Gently: a piece only while there is three quarters of hr_low() free. That is little enough for the kernel to
  * begin, and far above its reserves: taking memory as fast as it comes left the drivers of an AYN Odin 3 Portal without any, and the device restarted (2026-12-26). */
-static int hr_hold(uint64_t need, int pages) { /* the helper; 0: there is room */
+static int hr_hold(uint64_t need, int pages, int soft) { /* the helper; 0: there is room. soft: 2 as soon as programs have to wait */
     { const int fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC); if (fd < 0 || write(fd, "1000", 4) != 4) return 1; close(fd); }
     const int h = open(HR_HEAP, O_RDONLY | O_CLOEXEC); if (h < 0) return 1;
-    const uint64_t calm = hr_low() / 4u * 3u + HR_STEP; const char *const what = pages ? "MemFree:" : "MemAvailable:"; uint64_t held = 0; double t = hr_now();
+    const uint64_t calm = hr_low() / 4u * 3u + HR_STEP; const char *const what = pages ? "MemFree:" : "MemAvailable:"; uint64_t held = 0, w0 = soft ? hr_waits() : 0; double t = hr_now(), tw = t;
     while (held + mem_line(what) < need) {
         uint64_t z, d; hr_swaps(&z, &d); if (z + d < (300ull << 20) || held >= need) return 1;
+        if (soft) { const uint64_t w = hr_waits(); if (w > w0 + HR_WAIT_MAX) return 2; if (hr_now() - tw > 2) { w0 = w; tw = hr_now(); } }
         if (mem_line("MemFree:") < calm) { if (hr_now() - t > 3) return 1; usleep(5000); continue; } /* the kernel is at work; 3 s without a piece: nothing goes out any more */
         struct dma_heap_allocation_data a = { .len = HR_STEP, .fd_flags = O_RDWR | O_CLOEXEC }; if (ioctl(h, DMA_HEAP_IOCTL_ALLOC, &a)) return 1;
         held += HR_STEP; t = hr_now(); }
     return 0; /* its end gives everything back */
 }
-static void hr_help(uint64_t need, int pages) {
-    fflush(NULL); const pid_t p = fork(); if (!p) { signal(SIGTERM, SIG_DFL); signal(SIGINT, SIG_DFL); _exit(hr_hold(need, pages)); } if (p < 0) return;
+static void hr_help(uint64_t need, int pages, int soft) {
+    fflush(NULL); const pid_t p = fork(); if (!p) { signal(SIGTERM, SIG_DFL); signal(SIGINT, SIG_DFL); _exit(hr_hold(need, pages, soft)); } if (p < 0) return;
     const double t0 = hr_now(); int st; while (waitpid(p, &st, WNOHANG) == 0) { if (hr_now() - t0 > 60) kill(p, SIGKILL); usleep(10000); }
+    if (WIFEXITED(st) && WEXITSTATUS(st) == 2) hr_way |= 4;
     for (int i = 0; i < 50 && mem_line(pages ? "MemFree:" : "MemAvailable:") < need; i++) usleep(20000); /* freeing takes a moment */
 }
 /* Before a large block of memory that cannot be swapped: the kernel has its pages ready, and need not look for them while everybody else waits */
-static void hr_ready(uint64_t bytes) { const uint64_t n = bytes + 2u * hr_low(); if (!getenv("QUASAR_GEN_TEST_FREE") && mem_line("MemFree:") < n) hr_help(n, 1); }
+static void hr_ready(uint64_t bytes) { const uint64_t n = bytes + 2u * hr_low(); if (!getenv("QUASAR_GEN_TEST_FREE") && mem_line("MemFree:") < n) hr_help(n, 1, 0); }
 /* Until `need` bytes are available, or no more can be done. The caller looks at what is available then. must: what it cannot do without. The helper is for that only: the kernel moves nothing before free memory is
  * nearly gone, so the helper has to use it up. For the reserve of 1 GB it did so, too, until 2026-12-28, also where nothing was to be had: 52 MB were available for a moment on an AYN Odin 3 Portal */
 static void hr_make(uint64_t need, uint64_t must) {
     if (getenv("QUASAR_GEN_TEST_FREE")) return;
-    hr_way = 0; hr_ask(need); if (mem_line("MemAvailable:") >= (must < need ? must : need)) return;
+    hr_way = 0; hr_ask(need, 0); if (mem_line("MemAvailable:") >= (must < need ? must : need)) return;
     hr_way |= 2;
-    hr_help(must < need ? must : need, 0);
+    hr_help(must < need ? must : need, 0, 0);
+}
+/* For a caller that has another way out (experts on the SSD): asks, and presses only if what is idle then would do, and only until programs have to wait. With the laptop's memory filled on purpose, hr_make
+ * left 0.5 GB for 5 s, and programs waited up to 18 % of the time for something that was not needed (2026-12-29). A kernel that does not count the waiting: only asking */
+static void hr_try(uint64_t need) {
+    if (getenv("QUASAR_GEN_TEST_FREE")) return;
+    hr_way = 0; hr_ask(need, 1); const uint64_t have = mem_line("MemAvailable:"); if (have >= need || have + hr_gain() < need || !hr_waits()) return;
+    hr_way |= 2; hr_help(need, 0, 1);
 }
 #endif

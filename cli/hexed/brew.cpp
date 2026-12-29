@@ -23,6 +23,7 @@ extern "C" {
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 using namespace hexed;
 
@@ -95,10 +96,28 @@ static int run_drafter(const std::string & in, const std::string & model, std::s
     return brew_drafter(j);
 }
 
+// one brew at a time; the lock goes with the process
+static void only_one() {
+    const char * run_dir = getenv("XDG_RUNTIME_DIR"); const std::string lock = (run_dir && *run_dir == '/' ? std::string(run_dir) : "/run/user/" + std::to_string(getuid())) + "/hexed-brew.lock"; const int lf = open(lock.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600); if (lf >= 0 && flock(lf, LOCK_EX | LOCK_NB)) throw Refusal("another hexed brew is running", ALREADY_RUNNING);
+}
+
+// The experts as the NPU reads them (cli/gguf_repacked.h). The engine program writes the file: only it knows kernels and padding.
+static int run_repack(const std::string & in, std::string out) {
+    static model_info mi; char err[4400]; if (mi_read(in.c_str(), &mi, err, sizeof err)) throw Refusal(printable(err)); if (mi.run == MI_QWEN4) throw Refusal("models with Qwen4 layers cannot be repacked yet", UNSUPPORTED);
+    if (out.empty()) out = std::regex_replace(in, std::regex("(-00001-of-[0-9]{5})?\\.gguf$", std::regex::icase), "") + "-repacked.gguf"; else out = expand_home(out);
+    const std::string program = engine_program(); if (access(program.c_str(), X_OK)) throw Refusal("this build has no engine program (hexed-engine is missing)", UNSUPPORTED); only_one();
+    std::string a[] = { program, "--model", in, "--repack", out }; char * argv[6] = {}; for (int i = 0; i < 5; i++) argv[i] = &a[i][0]; fflush(stdout);
+    signal(SIGINT, SIG_IGN); signal(SIGTERM, on_stop); const pid_t pid = fork(); if (pid < 0) throw Refusal(std::string("cannot start the engine program: ") + strerror(errno), ENGINE_FAILED);
+    if (!pid) { signal(SIGINT, SIG_DFL); signal(SIGTERM, SIG_DFL); execv(argv[0], argv); _exit(127); } // Ctrl+C reaches it, too; it removes what it began
+    int st = 0; for (bool told = false; waitpid(pid, &st, 0) < 0 && errno == EINTR;) if (stop && !told) { told = true; kill(pid, SIGTERM); }
+    if (!WIFEXITED(st) || WEXITSTATUS(st) == 127) throw Refusal("the engine program broke off", ENGINE_FAILED); if (WEXITSTATUS(st)) return WEXITSTATUS(st); // it has said why
+    printf("Start it: hexed here -m %s\n", printable(out).c_str()); return OK;
+}
+
 static int run(int argc, char ** argv) {
-    std::string main_model, engram, config, rank; std::vector<std::string> samples; std::string quant, size, matrix, out, threads, buffer = "8192", devices = "cpu", hub, target, token; std::vector<std::string> single; bool requant = false, dry = false, resume = false; if (const char * t = getenv("HEXED_HF_TOKEN")) { token = t; unsetenv("HEXED_HF_TOKEN"); }
+    std::string main_model, engram, config, rank; std::vector<std::string> samples; std::string quant, size, matrix, out, threads, buffer = "8192", devices = "cpu", hub, target, token; std::vector<std::string> single; bool requant = false, dry = false, resume = false, repack = false; if (const char * t = getenv("HEXED_HF_TOKEN")) { token = t; unsetenv("HEXED_HF_TOKEN"); }
     const auto words = read_options(argc, argv, { { "--quant", &quant, nullptr }, { "--size", &size, nullptr }, { "--imatrix", &matrix, nullptr }, { "--out", &out, nullptr }, { "--tensor-type", nullptr, nullptr, &single }, { "--threads", &threads, nullptr }, { "--max-buffer-size", &buffer, nullptr }, { "--allow-requantize", nullptr, &requant },
-        { "--convert-devices", &devices, nullptr }, { "--resume", nullptr, &resume }, { "--dry-run", nullptr, &dry }, { "--hf", &hub, nullptr }, { "--target", &target, nullptr }, { "--hf-token", &token, nullptr },
+        { "--convert-devices", &devices, nullptr }, { "--resume", nullptr, &resume }, { "--dry-run", nullptr, &dry }, { "--repack", nullptr, &repack }, { "--hf", &hub, nullptr }, { "--target", &target, nullptr }, { "--hf-token", &token, nullptr },
         { "--for", &main_model, nullptr }, { "--table", &engram, nullptr }, { "--config", &config, nullptr }, { "--rank", &rank, nullptr }, { "--samples", nullptr, nullptr, &samples } });
     if (!hub.empty() && !words.empty()) throw Refusal("a file and --hf are two different sources; give one of them");
     if (hub.empty() && (!target.empty() || !token.empty())) throw Refusal("--target and --hf-token need --hf");
@@ -108,6 +127,10 @@ static int run(int argc, char ** argv) {
     if (words.size() != 1) throw Refusal(words.empty() ? "which model? hexed brew MODEL.gguf --quant TYPE" : "one model at a time");
     const auto whole = [](const std::string & s, const char * name, long low, long high) { char * e; const long v = strtol(s.c_str(), &e, 10); if (*e || v < low || v > high) throw Refusal(std::string(name) + " takes a whole number from " + std::to_string(low) + " to " + std::to_string(high)); return v; };
     cpu_set_t set; const int all = sched_getaffinity(0, sizeof set, &set) ? 4 : CPU_COUNT(&set), nthread = threads.empty() ? all : (int) whole(threads, "--threads", 1, 512);
+    if (repack) {
+        if (!quant.empty() || !size.empty() || !matrix.empty() || !single.empty() || requant || dry || !main_model.empty() || !engram.empty() || !config.empty() || !rank.empty() || !samples.empty() || !threads.empty()) throw Refusal("--repack keeps the model as it is; only --out goes with it");
+        return run_repack(expand_home(words[0]), out);
+    }
     if (looks_like_drafter(expand_home(words[0]))) {
         if (!size.empty() || !matrix.empty() || !single.empty() || requant) throw Refusal("--size, --imatrix, --tensor-type and --allow-requantize are for GGUF models. brew makes a drafter's files from safetensors: hexed brew DRAFTER.safetensors --for MODEL.gguf; whole models it cannot read as safetensors yet", UNSUPPORTED);
         return run_drafter(expand_home(words[0]), main_model, engram, config, samples, out, nthread, rank, quant, dry);
@@ -188,7 +211,7 @@ static int run(int argc, char ** argv) {
     if (dry) return OK;
 
     // one at a time, and enough room
-    const char * run_dir = getenv("XDG_RUNTIME_DIR"); const std::string lock = (run_dir && *run_dir == '/' ? std::string(run_dir) : "/run/user/" + std::to_string(getuid())) + "/hexed-brew.lock"; const int lf = open(lock.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600); if (lf >= 0 && flock(lf, LOCK_EX | LOCK_NB)) throw Refusal("another hexed brew is running", ALREADY_RUNNING);
+    only_one();
     const std::string dir = out.find('/') == std::string::npos ? "." : out.substr(0, out.rfind('/') + 1); struct statvfs v; if (statvfs(dir.c_str(), &v)) throw Refusal("cannot use the folder " + printable(dir) + ": " + strerror(errno)); const uint64_t room = (uint64_t) v.f_bavail * v.f_frsize;
     if (room < planned + 5000000000ull) throw Refusal("not enough room: " + gigabytes(planned + 5000000000ull) + " needed, 5 GB of it to stay free; " + gigabytes(room) + " are free");
     part_path = out + ".part"; if (lstat(part_path.c_str(), &st) == 0) { if (!S_ISREG(st.st_mode)) throw Refusal(printable(part_path) + " is in the way"); unlink(part_path.c_str()); } // left by an earlier run; it cannot be gone on with

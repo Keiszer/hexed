@@ -62,6 +62,7 @@ const std::vector<Setting> & settings() {
         { "power-mode", {}, Type::Name, "\"burst\"", 0, 0, power, SERVE | TUNE, true, "HOST_ENGINE_POWER_MODE", "clock and voltage of the DSP" },
         { "load-power-mode", {}, Type::Name, nullptr, 0, 0, power, SERVE | TUNE, true, nullptr, "the same while the model loads, for example low_power_saver against heat; otherwise power-mode counts there, too" },
         { "ram-headroom", {}, Type::Number, nullptr, 0, 64, none, SERVE | TUNE, true, nullptr, "GB of memory that stay free beside the model; idle memory of other programs goes to zram and swap for it. Given: at least that much, or no start; otherwise 1, or what the others can give up" },
+        { "expert-ram", {}, Type::Memory, "\"auto\"", 0.1, 1024, none, SERVE | TUNE, true, nullptr, "for models with experts: how much of them lies in memory; the others are read from the SSD when an answer needs them, which makes it slower. auto: all, or as many as fit once other programs have given up idle memory; free: as many as fit without that; or a number of GB, to keep memory for other programs. Not for Quasar yet" },
         { "shared-memory", {}, Type::Name, "\"on\"", 0, 0, { "on", "off" }, SERVE | TUNE, true, "HOST_ENGINE_SHARED_MEMORY", "one work area for all DSP sessions, which never work at the same time: about 560 MB less with two sessions; off: one for each, as before" },
         { "compact", {}, Type::Flag, "false", 0, 0, none, SERVE | TUNE, true, nullptr, "smaller kernels: less memory, slower" },
         { "sessions", {}, Type::Int, "0", 0, 10, none, SERVE | TUNE, true, nullptr, "DSP sessions, 0 or 2 to 10; 0: as few as fit. More sessions are slower" },
@@ -199,12 +200,20 @@ static json checked(const Setting & s, const json & v) {
             if (v.is_string() && (v == "always" || v == "off")) return v;
             if (!v.is_number()) throw std::runtime_error("is a number of seconds, always or off");
             break;
+        case Type::Memory:
+            if (v.is_string()) { // 10, 10G and 10GB are the same
+                if (v == "auto" || v == "free") return v;
+                std::string t = v.get<std::string>(); for (const char * u : { "GB", "G" }) { const size_t n = strlen(u); if (t.size() > n && t.compare(t.size() - n, n, u) == 0) { t.resize(t.size() - n); break; } }
+                char * end = nullptr; if (!t.empty() && t.find_first_not_of("0123456789.") == std::string::npos) { const double d = strtod(t.c_str(), &end); if (!*end) return checked(s, d); }
+            }
+            if (!v.is_number()) throw std::runtime_error("is a number of GB, auto or free");
+            break;
         default: break;
     }
     if (!v.is_number()) throw std::runtime_error("takes a number");
     const double d = v.get<double>();
     if (!std::isfinite(d) || d < s.low || d > s.high) throw std::runtime_error("is " + shown(s.low) + " to " + shown(s.high));
-    if (s.type == Type::Number) return d;
+    if (s.type == Type::Number || s.type == Type::Memory) return d;
     if (d != std::floor(d)) throw std::runtime_error("takes a whole number");
     long long n = (long long) d; const std::string name = s.name;
     if (name == "ctx-size") n = (n + 15) / 16 * 16;
@@ -215,7 +224,7 @@ static json checked(const Setting & s, const json & v) {
 
 // A value as typed on the command line or in a variable.
 static json typed(const Setting & s, const std::string & t) {
-    if (s.type == Type::Text || s.type == Type::Path || s.type == Type::Name) return checked(s, t);
+    if (s.type == Type::Text || s.type == Type::Path || s.type == Type::Name || s.type == Type::Memory) return checked(s, t);
     if (s.type == Type::Awake && (t == "always" || t == "off")) return checked(s, t);
     if (s.type == Type::Object) {
         const json v = json::parse(t, nullptr, false);

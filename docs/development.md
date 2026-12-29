@@ -601,9 +601,9 @@ Measured on the X2 Elite (2026-12-27, IQ3_S): 24.63 to 24.42 ms a token without 
 
 ## Cores (`cli/quasar/he_cores.h`, `HEXED_CORES`, on)
 
-While it answers, the engine works on up to four processor cores of one kind, for every model. The NPU does the calculating; the processor hands a token from process to process, and each time a core has to wake up and see it.
+While it answers, the engine works on a few processor cores, the fastest first and at least one for each of its processes, for every model. The NPU does the calculating; the processor hands a token from process to process, and each time a core has to wake up and see it.
 
-- **Which ones:** the fastest kind that has at least two cores the user (`taskset`) and the power profile allow; those that share a cache first. Cores of one kind are within 10 % of the best of them by the kernel's `cpu_capacity`, or by the highest clock where the capacities say nothing. Kinds are never mixed, and a single prime core above the others (many phone chips) is left out. On the X2 Elite: 4 of 12 fast cores, in Power Saver the 2 that it leaves.
+- **Which ones:** up to four cores of the fastest kind that the user (`taskset`) and the power profile allow; those that share a cache first. If they are fewer than the engine's processes, the next slower kinds give the missing ones, so that every process has a core of its own; the first and the last process get the fastest. At least two in all. Cores of one kind are within 10 % of the best of them by the kernel's `cpu_capacity`, or by the highest clock where the capacities say nothing. On the X2 Elite, with two processes: 4 of 12 fast cores, in Power Saver the 2 that it leaves. On the 8 Elite QUASAR has four processes: the 2 fast cores and 2 of the other 6.
 - **When:** asked again before every request, so a change of the power profile counts from the next answer on. Loading a model uses all cores. hexed's server itself is not bound.
 - **Each process that runs a part of the model has cores of its own** among them (two of four, one of two). It watches for its answer, and two that watch on one core wait for each other's time slice. Helper threads of a request may use all chosen cores (`cores_helper()`): one that starts later would otherwise begin on the core of the thread that waits for it.
 - **A list of cores** (`HEXED_CORES=3,4,5`, `6-9`, `3,6-7`; one particular core: `3-3`, because `3` alone means at most three) takes exactly these, even of two kinds. A core that does not exist, is switched off or is not allowed at the start (Power Saver, `taskset`) is an error before anything is loaded, with the cores that are allowed. When a listed core is taken away while hexed runs, the engine chooses by the rule above from the next answer on, says so in its log, and goes back to the list when all of them are allowed again. An engine that is started anew in the meantime counts as a start.
@@ -624,7 +624,7 @@ Measured from outside (threads moved by `a script not published`, one load, 2026
 | Power Saver, 2 fast, awake | 48.0 | 106.5 | |
 | Power Saver, 1 fast, awake | 47.9 | 105.0 | |
 
-The time on the NPU was the same everywhere (20.9 ms a single token). What one core loses, and what two lost here, is one gap: from the moment the second process has its answer until the first goes on, 25 us as a rule, 530 to 920 us where both watched on one core. Cores of their own for each process are the answer to that and came after this measurement. Two efficient cores beat a single fast one, hence the rule for single prime cores.
+The time on the NPU was the same everywhere (20.9 ms a single token). What one core loses, and what two lost here, is one gap: from the moment the second process has its answer until the first goes on, 25 us as a rule, 530 to 920 us where both watched on one core. Cores of their own for each process are the answer to that and came after this measurement. Two efficient cores beat a single fast one that both processes share.
 
 Then the engine by itself (`HEXED_CORES=turns`, `TURNS=1 a script not published`, one load, 2026-12-29, four answers each, all texts equal, no fault). Tokens/s, and behind it the mean time outside the NPU a step in ms:
 
@@ -637,13 +637,37 @@ Then the engine by itself (`HEXED_CORES=turns`, `TURNS=1 a script not published`
 | Power Saver, three programs of 40 % beside it | off | 48.1 (0.89) | 48.9 (0.51) | 49.2 (0.41) |
 | the same | on | 105.5 (0.95) | 106.5 (0.80) | 107.2 (0.65) |
 
-9,343 tokens read, two passes each: full speed 3.94 and 4.03 s free, 4.17 and 3.94 chosen, 4.18 and 4.03 awake (together with the first load no difference); Power Saver 4.01 and 4.02 free, 4.19 and 4.19 chosen, 4.04 and 4.04 awake. Not measured: on battery, the Snapdragon 8 Elite.
+9,343 tokens read, two passes each: full speed 3.94 and 4.03 s free, 4.17 and 3.94 chosen, 4.18 and 4.03 awake (together with the first load no difference); Power Saver 4.01 and 4.02 free, 4.19 and 4.19 chosen, 4.04 and 4.04 awake. Not measured: on battery.
+
+On the Snapdragon 8 Elite (AYN Odin 3, 2 cores of 4.09 GHz: 6 and 7, 6 of 3.53 GHz: 0 to 5; QUASAR IQ2_XXS in four processes, drafting, 32,768 tokens of context, on battery, 2026-12-29). One load, three questions, every layout twice in mirrored order, always awake but for "free"; the texts are the same:
+
+| Cores of processes 1, 2, 3, 4 | ms a step | Outside the NPU, mean | 95 % below | Battery |
+|---|---|---|---|---|
+| free | 55.82 | 1.35 | 2.88 | 14.2 W |
+| 6, 7, 6, 7 (the rule until then: one kind, at least two cores) | 56.37 | 1.92 | 3.81 | 15.0 W |
+| 0, 1, 2, 3 | 55.46 | 0.97 | 1.23 | 14.6 W |
+| 6, 7, 0, 1 | 55.35 | 0.92 | 1.14 | 15.2 W |
+| 0, 1, 6, 7 | 55.39 | 0.92 | 1.12 | 15.4 W |
+| 6, 0, 1, 7 (the rule now, but for which slower core comes first) | 55.35 | 0.88 | 1.07 | 15.1 W |
+
+So two kinds may be mixed, but no two processes should share a core: shared fast cores were slower than no choice at all, in all six pairs.
+
+A second load compared the three mixed orders, each also with helper threads on the two fast cores only: all six within 0.07 ms (55.19 to 55.26). Fast cores for the first and the last process had less time outside the NPU than for the first two in both loads (0.88 against 0.92, 0.86 against 0.91 ms); keeping the helpers off the slower cores brought nothing.
+
+The rule by itself there, with the fast cores for the first two processes (`HEXED_CORES=turns`, one load each, six answers a cell; ms a step, behind it the mean time outside the NPU). Without the threads that keep the cores awake it loses:
+
+| Drafting | Free | Chosen | Chosen and awake (default) |
+|---|---|---|---|
+| on | 56.24 (1.31) | 57.26 (2.31) | 55.88 (0.94) |
+| off | 39.56 (0.59) | 40.16 (1.19) | 39.40 (0.42) |
+
+It takes about 1 W more than free (battery, 13.0 to 13.9 W before).
 
 The column "awake" is not the whole of it: with `turns`, only the first awake request had the waking threads on one core each. The later ones left them on all chosen cores, because `hc_move()` binds every thread and they did not bind themselves again; so a chosen core may have slept deeply. Without `turns` this happened only after the allowed cores had changed while the engine ran (another power profile). Repaired on 2026-12-29, not measured again.
 
 Gemma 4 26B (general loader, two processes, q8_0, one load, performance profile, two answers each): 42.2 and 42.7 tokens/s free, 43.1 and 43.0 chosen, 43.2 and 42.4 awake, equal texts; 11,217 tokens read at 695, 712 and 708 tokens/s.
 
-Test: `cli/quasar/test/cores_test.c` (13 made-up processors, a real request with a child process, lists of cores with one taken away and given back, 12 planted errors).
+Test: `cli/quasar/test/cores_test.c` (18 made-up processors, a real request with a child process, lists of cores with one taken away and given back, 15 planted errors).
 
 ## Models of the universal loader in hexed
 

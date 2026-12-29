@@ -101,6 +101,7 @@ ModelFile read_model_file(const std::string & named) {
     }
     const auto x = numbers.find(m.arch + ".context_length");
     if (x != numbers.end() && x->second >= 1 && x->second < 1e9) m.context = (long long) x->second;
+    const auto n = numbers.find(m.arch + ".expert_count"); m.has_experts = n != numbers.end() && n->second > 0;
     return m;
 }
 
@@ -134,11 +135,15 @@ void fit_to_model(Config & c, const ModelFile & m, int family) {
         for (const char * k : { "model-draft", "draft-text" }) drop(k, "drafting works with Quasar only");
         drop("two-stage", "it works with Quasar only"); drop("compact", "the universal loader has no smaller kernels");
         drop("load-power-mode", "the universal loader has no level of its own for loading"); drop("table", "this model has no engram layers");
-        if (c.has("ssd-awake")) adapt("ssd-awake", "off", "the universal loader reads nothing from the SSD while it answers");
+        if (c.has("ssd-awake")) adapt("ssd-awake", "off", "the universal loader does not keep the SSD awake");
     }
     else {
         for (const char * k : { "cache-type-k", "cache-type-v" }) if (c.has(k) && c.text(k) == "f16") adapt(k, "q8_0", "Quasar caches keys and values in 8 bits at most");
         if (c.has("cache-rotation")) { if (c.text("cache-rotation") == "off") c.notes.push_back("cache-rotation is ignored: Quasar's cached keys are never rotated"); c.values.erase("cache-rotation"); }
+    }
+    if (c.has("expert-ram") && (!general || !m.has_experts)) {
+        if (c.values.at("expert-ram").origin != "built-in" && c["expert-ram"] != "auto") c.notes.push_back(std::string("expert-ram is ignored: ") + (general ? "this model has no experts" : "Quasar's experts always lie in memory, for now"));
+        c.values.erase("expert-ram");
     }
     if (c.integer("ubatch-size") > ctx) adapt("ubatch-size", ctx / 2 * 2, "it cannot be larger than the context");
 }

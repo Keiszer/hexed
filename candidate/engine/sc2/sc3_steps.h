@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "sc3_kv_rows.h"
+#include "sc3_swap.h"
 #ifdef __hexagon__
 #include "sc3_pp_norm.h"
 #include "sc3_pp_elem.h"
@@ -171,7 +172,13 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
             if (g->router_norm && (parts || g->w_arena >= n_w || kind[g->w_arena] != SC3_ARENA_KIND_W_NORMAL || (g->router_norm & 127u) || (g->w_arena == 0u && g->router_norm < 131072u) || g->router_norm + W * 4ull > size[g->w_arena])) return e + 17;
             if (g->scale_off && (parts || g->w_arena >= n_w || kind[g->w_arena] != SC3_ARENA_KIND_W_NORMAL || (g->scale_off & 127u) || (g->w_arena == 0u && g->scale_off < 131072u) || g->scale_off + g->n * 4ull > size[g->w_arena])) return e + 17;
             const uint32_t di[3] = { g->gate_desc, g->up_desc, g->down_desc }, st[3] = { g->stride_gate, g->stride_up, g->stride_down };
-            for (int k = 0; k < 3; k++) { const struct sc3_desc *z = h->desc + di[k]; if (z->arena_id >= n_w || !st[k] || (st[k] & 127u) || z->blob_off + (uint64_t)g->n * st[k] > size[z->arena_id] || z->blob_off + (uint64_t)g->n * st[k] > 0xFFFFFFFFull) return e + 17; } }
+#if defined(SC3_SWAP) || !defined(__hexagon__)
+#define SC3_EXP_THERE there /* experts in memory (sc3_swap.h) */
+            const uint32_t there = sc3_sw_slots(w0, h->ma_flags, p->index, g->n); if (there < g->used) return e + 17;
+#else
+#define SC3_EXP_THERE g->n
+#endif
+            for (int k = 0; k < 3; k++) { const struct sc3_desc *z = h->desc + di[k]; if (z->arena_id >= n_w || !st[k] || (st[k] & 127u) || z->blob_off + (uint64_t)SC3_EXP_THERE * st[k] > size[z->arena_id] || z->blob_off + (uint64_t)SC3_EXP_THERE * st[k] > 0xFFFFFFFFull) return e + 17; } }
         if (p->kind == SC3_STEP_GDNX) { const struct sc3_gdnx_layer *g = (const struct sc3_gdnx_layer *)SC3_STEPS_TAB(w0, q->gdn) + p->index; in = g->qkv_desc; out = g->out_desc; float ep; memcpy(&ep, &g->eps_bits, 4); const uint32_t V = g->heads, C = (32u + V) * 128u;
             if (g->reserved || g->gate > SC3_GDN_GATE_SILU || in >= h->n_desc || out >= h->n_desc || g->gate_desc >= h->n_desc || g->ba_desc >= h->n_desc || !V || V > 96u || V % 2u || C > 65536u || h->desc[in].R != C || h->desc[g->gate_desc].R != V * 128u || h->desc[g->gate_desc].K != W ||
                 h->desc[g->ba_desc].R != ((2u * V + 31u) & ~31u) || h->desc[g->ba_desc].K != W || h->desc[out].K != V * 128u || !(ep > 0.0f && ep < 1.0f)) return e + 8;
@@ -209,7 +216,11 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
 /* the places in sc3session_impl.c where steps come in; nothing without SC3_STEPS (sc3_session_layout.h) */
 #define SC3_STEPS_DECL       static int sc3_steps_share(struct sc3_ctx *c, uint32_t kind, uint32_t tid); static int sc3_steps_att_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid); static int sc3_steps_gdn_share(struct sc3_ctx *c, uint32_t kind, dma_ring *r, uint32_t tid); static int sc3_steps_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint32_t pos, uint32_t *at); \
                              static int32_t sc3_steps_range(const struct sc3_ctx *c, uint32_t first, uint32_t n, uint32_t pos); static void sc3_steps_batch(struct sc3_ctx *c, const struct sc3_req *req, struct sc3_rsp *rsp); static int sc3_steps_head_in(struct sc3_ctx *c, float *x);
+#ifdef SC3_SWAP
+#define SC3_STEPS_BLK        | SC3_MA_FLAG_STEPS | SC3_MA_FLAG_SWAP
+#else
 #define SC3_STEPS_BLK        | SC3_MA_FLAG_STEPS
+#endif
 #define SC3_STEPS_NEAR(i)    && !(SC3_STEPS_ON(hdr) && sc3_steps_far(hdr, c->w_base, (i)))
 #define SC3_STEPS_HEAD_OR(mix) (SC3_STEPS_ON(hdr) ? sc3_steps_head_in(c, x) : (mix))
 /* any vocabulary of whole strips of 32; matrices of more than 4,096 inputs, which only the batches take (sc3_pp_mat.h) */
@@ -219,7 +230,12 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
 #define SC3_STEPS_K256(K)    || (SC3_STEPS_ON(hdr) && (K) % 256u == 0u)
 #define SC3_STEPS_ROUTER_EXT(i, d, ext) if (sc3_steps_router(hdr, c->w_base, (i))) ext = ((uint64_t)(d)->R + 31ull) / 32ull * (uint64_t)((d)->K / 32u) * sc3_tile_bytes(mode); else
 #define SC3_STEPS_SKIP       if (SC3_STEPS_ON(hdr)) ; else
-#define SC3_STEPS_CTX        struct sc3_ppn ppn; struct sc3_ppc ppc; struct sc3_ppt ppt; struct sc3_moea ffn; struct sc3_mats mats; struct sc3_ppd ppd; uint32_t steps_half, steps_kind, steps_t[SC3_STEPS_TIMES], head_t[10] /* the output matrix of the last token: each thread's ticks, then its address */; /* K of a batch request: a bit for every SC3_STEP_* whose matrices are multiplied in halves, not in integers; bit 20, for tests: experts are chosen in a step of its own, and padding is loaded; the step at work */
+#ifdef SC3_SWAP
+#define SC3_SWAP_CTX         struct sc3_sw sw;
+#else
+#define SC3_SWAP_CTX
+#endif
+#define SC3_STEPS_CTX        struct sc3_ppn ppn; struct sc3_ppc ppc; struct sc3_ppt ppt; struct sc3_moea ffn; struct sc3_mats mats; struct sc3_ppd ppd; SC3_SWAP_CTX uint32_t steps_half, steps_kind, steps_t[SC3_STEPS_TIMES], head_t[10] /* the output matrix of the last token: each thread's ticks, then its address */; /* K of a batch request: a bit for every SC3_STEP_* whose matrices are multiplied in halves, not in integers; bit 20, for tests: experts are chosen in a step of its own, and padding is loaded; the step at work */
 /* the output matrix: its address (sess_gemv_qk_add) and each thread's ticks (sc3_qk_share) */
 #define SC3_STEPS_HEAD_JOB   if (top) { c->head_t[8] = (uint32_t)c->qk_job.w; c->head_t[9] = (uint32_t)(c->qk_job.w >> 32); }
 #define SC3_STEPS_HEAD_T0    const uint64_t head_t0 = HAP_perf_get_qtimer_count();

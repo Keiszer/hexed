@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include "model_info.h"
+#include "gguf_repacked.h"
 struct rd { FILE *f; uint64_t size; int bad; double *a; /* where the first 256 numbers of an array go, or NULL */ };
 static void get(struct rd *r, void *p, size_t n) { if (r->bad || fread(p, 1, n, r->f) != n) { r->bad = 1; memset(p, 0, n); } }
 static uint32_t u32(struct rd *r) { uint32_t v; get(r, &v, 4); return v; }
@@ -103,7 +104,7 @@ static int read_one(const char *gguf, struct model_info *m, char *err, size_t ca
             if (!known && !harmless(q, d)) { m->unread++; const size_t w = strlen(m->unread_names); if (w + strlen(q) + 2 < sizeof m->unread_names) { strcpy(m->unread_names + w, q); strcat(m->unread_names, " "); } } } }
     if (!why[0] && !r.bad && (blocks > 256 || m->extra > blocks)) snprintf(why, sizeof why, "%u layers", blocks);
     m->layers = blocks - m->extra; uint8_t bad[256] = {0};
-    if (!why[0]) for (uint64_t i = 0; i < nt && !r.bad; i++) { str(&r, k, sizeof k); const uint32_t nd = u32(&r); uint64_t dim[4] = {1, 1, 1, 1}; if (nd > 4) { r.bad = 1; break; } for (uint32_t j = 0; j < nd; j++) dim[j] = u64(&r); const uint32_t ty = u32(&r); (void)u64(&r);
+    if (!why[0]) for (uint64_t i = 0; i < nt && !r.bad; i++) { str(&r, k, sizeof k); const uint32_t nd = u32(&r); uint64_t dim[4] = {1, 1, 1, 1}; if (nd > 4) { r.bad = 1; break; } for (uint32_t j = 0; j < nd; j++) dim[j] = u64(&r); const uint32_t ty = gguf_plain_type(u32(&r)); (void)u64(&r);
         if (!strcmp(k, "per_layer_token_embd.weight") && nd == 2 && dim[0] < 65536 && dim[1] < 1ull << 40) m->table = dim[0] * dim[1] / 32u * (ty == 20 ? 18u : ty == 30 || ty == 1 ? 64u : 0u);
         { struct mi_matrix *x = !strcmp(k, "per_layer_token_embd.weight") ? &m->in_table : !strcmp(k, "per_layer_model_proj.weight") ? &m->in_proj : !strcmp(k, "per_layer_proj_norm.weight") ? &m->in_norm : NULL;
             if (x) *x = nd < 3 && dim[0] && dim[0] <= UINT32_MAX && dim[1] <= UINT32_MAX ? (struct mi_matrix){ (uint32_t)dim[0], (uint32_t)dim[1], 1u, ty } : (struct mi_matrix){ UINT32_MAX, 0, 0, ty }; }

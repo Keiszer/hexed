@@ -3,6 +3,7 @@
  * Host-only C; no DSP arena symbols; Python is offline tooling only. */
 #define _POSIX_C_SOURCE 200809L
 #include "sc3_repack.h"
+#include "../../../cli/gguf_repacked.h"
 #include "sc2_loader.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -625,7 +626,7 @@ int sc3_parse_gguf_q1b(const char *path, sc3_gguf_t *gguf, char *err, size_t err
     if (rd_u64(&r,&n_tensors) || rd_u64(&r,&n_kv)) { close(fd); return -1; }
     if (n_tensors > 100000) { close(fd); return failf("tensor_count_implausible count=%llu", (unsigned long long)n_tensors); }
     gguf->n_kv = n_kv;
-    uint64_t alignment = 32;
+    uint64_t alignment = 32, strides[GGUF_REPACKED_MOST], n_strides = 0, at_stride = 0;
     for (uint64_t i=0;i<n_kv;i++) {
         char key[512]; uint32_t vt;
         if (rd_str(&r,key,sizeof key,"kv_key") || rd_u32(&r,&vt)) { close(fd); return -1; }
@@ -640,12 +641,23 @@ int sc3_parse_gguf_q1b(const char *path, sc3_gguf_t *gguf, char *err, size_t err
             if (!strcmp(key,"split.no")) gguf->split_no = v;
             else if (!strcmp(key,"split.count")) gguf->split_count = v;
             else gguf->split_tensors_count = v;
+        } else if (!strcmp(key,GGUF_REPACKED_KEY "version") || !strcmp(key,GGUF_REPACKED_KEY "chip")) {
+            uint32_t v; if (vt != 4) { close(fd); return failf("its notes about repacking are damaged"); }
+            if (rd_u32(&r,&v)) { close(fd); return -1; }
+            if (key[strlen(GGUF_REPACKED_KEY)] == 'v') gguf->repacked_version = v; else gguf->repacked_chip = v;
+        } else if (!strcmp(key,GGUF_REPACKED_KEY "strides")) {
+            uint32_t et; if (vt != 9) { close(fd); return failf("its notes about repacking are damaged"); }
+            if (rd_u32(&r,&et) || rd_u64(&r,&n_strides)) { close(fd); return -1; }
+            if (et != 10 || n_strides > GGUF_REPACKED_MOST) { close(fd); return failf("its notes about repacking are damaged"); }
+            for (uint64_t k=0;k<n_strides;k++) if (rd_u64(&r,strides+k)) { close(fd); return -1; }
         } else if (skip_kv_value(&r,vt,key,0)) { close(fd); return -1; }
     }
     if (alignment==0 || alignment>65536 || (alignment & (alignment-1))!=0) {
         close(fd); return failf("alignment_invalid general.alignment=%llu not_pow2_in_[1,65536]", (unsigned long long)alignment);
     }
     gguf->alignment = alignment;
+    if (gguf->repacked_version > GGUF_REPACKED_VERSION) { close(fd); return failf("it was repacked by a newer hexed (version %u of such files, this one reads %u). Repack the original model again, or update hexed", gguf->repacked_version, GGUF_REPACKED_VERSION); }
+    if (gguf->repacked_version && (gguf->has_split || alignment % GGUF_REPACKED_PAGE)) { close(fd); return failf("its notes about repacking are damaged"); }
     sc3_tensor_t *ts = calloc(n_tensors?n_tensors:1, sizeof *ts);
     if (!ts) { close(fd); return failf("alloc_failed tensors=%llu", (unsigned long long)n_tensors); }
     gguf->tensors = ts; gguf->n_tensors = n_tensors;
@@ -657,7 +669,7 @@ int sc3_parse_gguf_q1b(const char *path, sc3_gguf_t *gguf, char *err, size_t err
         if (nd > 4) { failf("ndims_invalid tensor=%s ndims=%u max=4", t->name, nd); goto qfail; }
         for (uint32_t d=0;d<nd;d++) if (rd_u64(&r,&t->dims[d])) goto qfail;
         if (rd_u32(&r,&type_id) || rd_u64(&r,&off)) goto qfail;
-        t->type_id = type_id;
+        t->repacked = gguf_repacked_kernel(type_id); t->type_id = type_id = gguf_plain_type(type_id);
         for (uint64_t j=0;j<i;j++)
             if (strcmp(ts[j].name,t->name)==0) { failf("duplicate_name tensor=%s first_idx=%llu", t->name, (unsigned long long)j); goto qfail; }
         for (uint32_t d=0;d<nd;d++)
@@ -682,6 +694,11 @@ int sc3_parse_gguf_q1b(const char *path, sc3_gguf_t *gguf, char *err, size_t err
         unsigned __int128 nb128 = (unsigned __int128)(t->elems/be)*bb;
         if (nb128 > UINT64_MAX) { failf("nbytes_overflow tensor=%s", t->name); goto qfail; }
         t->nbytes = (uint64_t)nb128;
+        if (t->repacked) { /* its size in this file comes from the list of strides */
+            const uint64_t s = at_stride < n_strides ? strides[at_stride++] : 0;
+            if (!gguf->repacked_version || nd != 3 || !s || s % GGUF_REPACKED_PAGE || s > UINT64_MAX / t->dims[2]) { failf("its notes about repacking are damaged"); goto qfail; }
+            t->plain_nbytes = t->nbytes; t->nbytes = s * t->dims[2];
+        }
         /* NO 2-D shape gate in q1b (per-mode validation in pack driver) */
         if (alignment && (off % alignment)!=0) {
             failf("offset_alignment tensor=%s offset=%llu alignment=%llu", t->name,
@@ -691,6 +708,7 @@ int sc3_parse_gguf_q1b(const char *path, sc3_gguf_t *gguf, char *err, size_t err
         t->file_offset = off;
         t->layer = sc2_loader_layer_of(t->name);
     }
+    if (at_stride != n_strides) { failf("its notes about repacking are damaged"); goto qfail; }
     gguf->header_end = r.pos;
     {
         unsigned __int128 ds128 = ((unsigned __int128)r.pos + alignment - 1) / alignment * alignment;

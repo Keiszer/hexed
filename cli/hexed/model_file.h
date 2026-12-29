@@ -7,6 +7,7 @@ namespace hexed {
 struct ModelFile {
     std::string arch, name;
     long long context = 0;                 // the model's own limit, 0: not given
+    bool has_experts = false;
     bool has_template = false;
     std::map<std::string, Value> sampling; // temp, top-p, top-k, min-p, repeat-penalty, repeat-last-n, presence-penalty
     std::vector<std::string> ignored;      // sampling keys of the file that hexed cannot follow

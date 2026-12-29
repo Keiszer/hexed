@@ -72,6 +72,8 @@ typedef struct {
     uint64_t arena_512x3_off;
     uint32_t arena_2x512_reloc_id; /* metadata only  */
     uint64_t arena_2x512_reloc_off;
+    uint32_t repacked;     /* cli/gguf_repacked.h: the slices are packed already, for this kernel; type_id is the format they were made from. 0: no */
+    uint64_t plain_nbytes; /* then: their size in that format; nbytes is what they take in this file */
 } sc3_tensor_t;
 
 typedef struct {
@@ -85,6 +87,7 @@ typedef struct {
     /* Q1-2: split metadata when present in this shard (any int kv type). */
     int has_split;
     int64_t split_no, split_count, split_tensors_count;
+    uint32_t repacked_version, repacked_chip; /* 0: not a repacked file */
 } sc3_gguf_t;
 
 /* Checked GGUF parser. Derives every source range itself with

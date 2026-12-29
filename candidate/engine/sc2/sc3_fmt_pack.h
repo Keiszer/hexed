@@ -38,17 +38,21 @@ static int pick(int i, int compact) {
 static uint8_t g_fast_s[64];
 static int fast_s_kernel(void) { static int k; if (!k) { const char *e = getenv("QUASAR_S_90"); k = e && *e == '0' ? 745 : 769; } return k; }
 static uint32_t s_expert(const sc3_tensor_t *t, int *layer) { /* the tensor's bit, or 0 */
-    char r[8]; return t->type_id == 22 && sscanf(t->name, "blk.%d.ffn_%7[a-z]_exps.weight", layer, r) == 2 && *layer >= 0 && *layer < 64 ? !strcmp(r, "gate") ? 1u : !strcmp(r, "up") ? 2u : !strcmp(r, "down") ? 4u : 0u : 0u; }
+    char r[8]; return t->type_id == 22 && !t->repacked && sscanf(t->name, "blk.%d.ffn_%7[a-z]_exps.weight", layer, r) == 2 && *layer >= 0 && *layer < 64 ? !strcmp(r, "gate") ? 1u : !strcmp(r, "up") ? 2u : !strcmp(r, "down") ? 4u : 0u : 0u; }
 static int fast_s(const sc3_tensor_t *t) { int b; const uint32_t bit = s_expert(t, &b); return bit && g_dsp == 79 && (g_fast_s[b] & bit) != 0u; }
 static int engine_has(int m) { if (m < 500 || m == L_HC) return 1; for (size_t i = 0; i < sizeof engine_kernels/sizeof *engine_kernels; i++) if (engine_kernels[i] == m) return 1; return 0; }
 static int g_tied; /* the embedding table is the output matrix, too: packed like any other */
+static int (*g_small)(const char *); /* 1: this tensor gets the smallest kernel, whatever g_compact says */
 static place place_of(const sc3_tensor_t *t) {
     place p = { L_BAD, t->dims[0], t->ndims > 1 ? t->dims[1] : 1, t->ndims > 2 ? t->dims[2] : 1, 0, 0 };
     if (t->ndims > 3) return p;
     p.native = t->nbytes / p.n;
     if (strstr(t->name, "token_embd") && !g_tied) { p.layout = L_HOST; return p; } /* row lookups, stay in the file on the host */
+    if (t->repacked) { /* cli/gguf_repacked.h: the kernel is the file's choice, and the slices must be exactly what it reads */
+        const int k = (int)t->repacked; if (k < 500 || k == 510 || k == L_HC || !engine_has(k) || p.K % 256 || p.R % NTH) return p;
+        p.bytes = (uint64_t)NTH * ((p.R / NTH + 31) / 32) * (p.K / 32) * strip_tile(k); if (p.native == ((p.bytes + 4095u) & ~4095ull)) p.layout = k; return p; }
     if (t->ndims == 1 || p.K < 32) { if (t->type_id > 1) return p; p.layout = L_RAW; p.bytes = p.native; return p; }
-    int i = kp(t->type_id), m = i < 0 ? L_BAD : fast_s(t) ? fast_s_kernel() : pick(i, g_compact);
+    int i = kp(t->type_id), m = i < 0 ? L_BAD : fast_s(t) ? fast_s_kernel() : pick(i, g_compact || (g_small && g_small(t->name)));
     if (g_with && t->type_id == g_wtype) m = g_with;
     if (t->type_id == 0) for (int k = 0; k < g_nf16b; k++) if (g_f16b[k] == t) m = 701;
     if (t->type_id == 30 && (strstr(t->name, ".indexer.") || strstr(t->name, ".ssm_beta_alpha."))) m = L_RAW; /* the engine's indexer (mode 703) and beta/alpha steps read plain BF16 rows */
@@ -212,7 +216,7 @@ static void ggml_row(uint32_t ty, const uint8_t *q, float *y, int64_t K) {
 }
 /* F32 matrices whose weights all fit BF16 exactly: place_of stores them as BF16 */
 static void find_f16b(const sc3_gguf_t *g, const uint8_t *map) {
-    for (uint64_t k = 0; k < g->n_tensors; k++) { const sc3_tensor_t *t = g->tensors + k; if (t->type_id || t->ndims < 2 || t->dims[0] % 256 || t->nbytes > (256u<<20)) continue;
+    for (uint64_t k = 0; k < g->n_tensors; k++) { const sc3_tensor_t *t = g->tensors + k; if (t->type_id || t->repacked || t->ndims < 2 || t->dims[0] % 256 || t->nbytes > (256u<<20)) continue;
         const uint32_t *u = (const uint32_t *)(map + t->file_offset); uint32_t lo = 0, any = 0; for (uint64_t j = 0; j < t->nbytes/4; j++) { lo |= u[j] & 0xFFFF; any |= u[j]; }
         g_nf32++; if (!lo && any && g_nf16b < 256) g_f16b[g_nf16b++] = t; } /* all zero = a header-only file: unknown, stays F32 */
 }

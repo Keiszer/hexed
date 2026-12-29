@@ -181,6 +181,7 @@ static std::vector<std::string> engine_command(const Config & c, int family) {
     for (const char * k : { "cache-type-k", "cache-type-v" }) if (c.has(k) && c.text(k) != "q8_0") { a.push_back(std::string("--") + k); a.push_back(c.text(k)); }
     if (c.has("cache-rotation") && c.text("cache-rotation") == "off") { a.push_back("--cache-rotation"); a.push_back("off"); }
     if (c.has("load-power-mode")) { a.push_back("--load-power-mode"); a.push_back(c.text("load-power-mode")); }
+    if (c.has("expert-ram") && family == MI_STEPS) { a.push_back("--expert-ram"); a.push_back(c["expert-ram"].is_string() ? c.text("expert-ram") : c["expert-ram"].dump()); }
     if (c.has("ram-headroom")) { a.push_back("--ram-headroom"); a.push_back(c["ram-headroom"].dump()); }
     return a;
 }

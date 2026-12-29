@@ -228,7 +228,13 @@ static int sc3_steps_att(struct sc3_ctx *c, uint32_t index, const struct sc3_ste
 }
 #include "sc3_steps_exp.inc"
 #include "sc3_steps_gdn.inc"
-static int sc3_steps_batch_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint32_t pos, uint32_t M, const uint32_t cap, uint32_t *at) {
+#ifdef SC3_SWAP /* the search has a stack of its own, gone before the steps start; and sc3_steps_batch_run stays a part of its caller, whose room it shares: the queue's thread has 16 KB */
+static __attribute__((noinline)) int sc3_steps_slots(struct sc3_ctx *c, int first) { const int rc = sc3_sw_find(&c->sw, c->w_base, c->arena_size[0], c->hdr->ma_flags); if (!rc && first) sc3_sw_tick(&c->sw); return rc; }
+#define SC3_STEPS_RUN static inline __attribute__((always_inline))
+#else
+#define SC3_STEPS_RUN static
+#endif
+SC3_STEPS_RUN int sc3_steps_batch_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint32_t pos, uint32_t M, const uint32_t cap, uint32_t *at) {
     const struct sc3_header *hdr = c->hdr; const struct sc3_step *p = sc3_steps_of(c) + first; uint32_t waits = 0u; int rc; const uint32_t tc = sc3_steps_tokens(cap, sc3_steps_width(c)); /* places by cap, rows in them by tc */
     uint8_t *const work = (uint8_t *)SC3_S_PTR(c, SC3_PP_WORK_OFF(hdr, cap));
     const struct sc3_steps_places b = { (float *)SC3_S_PTR(c, SC3_PP_RES_OFF(hdr, cap)), (float *)SC3_S_PTR(c, SC3_PP_RES_OFF(hdr, cap) + (uint64_t)cap * 8192u), (__fp16 *)SC3_S_PTR(c, SC3_PP_X_OFF(hdr)), (__fp16 *)SC3_S_PTR(c, SC3_PP_Y_OFF(hdr, cap, M)), (__fp16 *)SC3_S_PTR(c, SC3_STEPS_IN_OFF(hdr, cap)), work };
@@ -260,7 +266,12 @@ static void sc3_steps_batch(struct sc3_ctx *c, const struct sc3_req *req, struct
     sc3_moe_pool_wake(c); c->pp_awake = 1u; c->pp_opt = 0u;
     c->steps_half = req->K; memset(c->steps_t, 0, sizeof c->steps_t); memcpy(c->steps_t + 23, c->head_t, sizeof c->head_t); /* the output layer of the token before */
     SC3_PP_VEC_SET(0);
+#ifdef SC3_SWAP
+    int rc = sc3_steps_slots(c, !req->token);
+    if (!rc) rc = sc3_steps_batch_run(c, req->token, req->flags, req->pos, M, cap, &at);
+#else
     const int rc = sc3_steps_batch_run(c, req->token, req->flags, req->pos, M, cap, &at);
+#endif
     if (!rc && M == 1u && req->K & SC3_STEPS_HEAD_NEXT) memcpy(SC3_S_PTR(c, SC3_HC_RES_OFF(hdr)), res, rb); /* an SC3_OP_QWEN4_HEAD is already waiting */
     c->pp_awake = 0u; atomic_store_explicit(&c->pool_active, 0u, memory_order_release); memcpy(SC3_S_PTR(c, SC3_PP_USE_OFF(hdr, cap)), c->steps_t, sizeof c->steps_t);
     qurt_mem_cache_clean((qurt_addr_t)0, 0, QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL, QURT_MEM_DCACHE); /* residual, times, caches of keys and values */

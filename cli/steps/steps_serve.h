@@ -1,7 +1,8 @@
 /* steps_serve.h: the universal loader as a process of hexed (cli/hexed/engine_protocol.h). Part of steps_gen.c, built with HEXED_ENGINE: one of the two drivers in hexed-engine (../engine/engine_main.c).
  *
- * hexed-engine --model FILE --ctx-size N --ubatch-size N [--sessions N] [--ram-headroom GB]     serves on the socket HEXED_ENGINE_FD
+ * hexed-engine --model FILE --ctx-size N --ubatch-size N [--sessions N] [--ram-headroom GB] [--expert-ram GB|auto|free]     serves on the socket HEXED_ENGINE_FD
  *              ... --check       plans only and prints "runs", or "NO: " and the reason. Nothing touches the NPU; hexed asks this of every model that is not Quasar's
+ *              --model FILE --repack OUT.gguf       writes a repacked copy (steps_repack.h); for hexed brew
  *
  * One conversation. It goes on where it stands if the new prompt repeats all of it. Keys and values can be counted back to any earlier place, with a window only as far as the ring still holds what the
  * window needs there. The states of GDN and convolutions cannot: copies of them are kept (marks) after the first turn of the prompt, where the instructions and tools end, and shortly before the end of
@@ -11,7 +12,7 @@ static uint64_t mem_line(const char *what) { FILE *m = fopen("/proc/meminfo", "r
 #include "../quasar/he_talk.h"
 #define HX_TAIL 16u /* what templates put after the last message, at most: "<|turn>model\n<|channel>thought\n<channel|>" */
 #define HX_FIRST 256u /* a shorter first turn is not worth a mark */
-static double hx_room = 1e9; /* --ram-headroom, bytes */
+static uint64_t hx_more(uint64_t want, uint64_t must); static void hx_note(const char *t) { fprintf(stderr, "note: %s\n", t); if (hx.fd >= 0) (void)hx_out(HX_NOTE, 0, t, strlen(t), NULL, 0); }
 
 #ifdef HX_MOCK /* tests: test/serve_mock.h */
 static int hx_states; static uint32_t hx_back;
@@ -22,36 +23,39 @@ static void refused(const char *text) {
     char t[1200]; size_t n = 0; static const char *const own[][2] = { { "--context", "--ctx-size" }, { "--batch", "--ubatch-size" }, { "--parts", "--sessions" } }; /* hexed has other names for these options */
     for (const char *p = text; hx.on && *p && n + 20u < sizeof t;) { size_t i = 0; while (i < 3u && strncmp(p, own[i][0], strlen(own[i][0]))) i++; if (i == 3u) { t[n++] = *p++; continue; } n += (size_t)sprintf(t + n, "%s", own[i][1]); p += strlen(own[i][0]); }
     if (hx.on) { t[n] = 0; text = t; }
-    fprintf(stderr, "steps_gen: %s\n", text); if (hx.out >= 0) dprintf(hx.out, "NO: %s\n", text);
+    fprintf(stderr, "%s: %s\n", hx.on == 2 ? "hexed" : "steps_gen", text); if (hx.out >= 0) dprintf(hx.out, "NO: %s\n", text);
     if (hx.fd >= 0) (void)hx_out(HX_FAILED, 0, text, strlen(text), NULL, 0); exit(2);
 }
 static void on_signal(int s) { (void)s; g_stop = 1; }
 
 /* ---- hexed's options, turned into the loader's own: helper processes get those ---- */
 static void hx_options(int *ac, char ***av) {
-    char **a = *av; const int n = *ac; static char *w[20], ctx[24], most[24], lib[PATH_MAX]; const char *model = NULL, *parts = NULL, *kv[2] = { NULL, NULL }, *turn = NULL; long long c = 32768, m = 0; int check = 0; const char *e = getenv("HEXED_ENGINE_FD"); hx.on = 1;
-    for (int i = 1; i < n; i++) if (!strcmp(a[i], "--check")) check = 1;
+    char **a = *av; const int n = *ac; static char *w[24], ctx[24], most[24], lib[PATH_MAX]; const char *model = NULL, *parts = NULL, *kv[2] = { NULL, NULL }, *turn = NULL, *pack = NULL, *cap = NULL; long long c = 32768, m = 0; int check = 0; const char *e = getenv("HEXED_ENGINE_FD"); hx.on = 1;
+    for (int i = 1; i < n; i++) if (!strcmp(a[i], "--check")) check = 1; else if (!strcmp(a[i], "--repack")) check = 2;
     if (sc3_power_pick(getenv("HOST_ENGINE_POWER_MODE"))) DIE("HOST_ENGINE_POWER_MODE takes one of: default, burst, sustained_high_performance, high_performance, balanced, low_balanced, high_power_saver, power_saver, low_power_saver");
-    if (check) { hx.out = fcntl(1, F_DUPFD_CLOEXEC, 3); const int z = open("/dev/null", O_WRONLY); if (hx.out < 0 || z < 0) exit(2); dup2(z, 1); close(z); }
+    if (check == 2) hx.on = 2; else if (check) { hx.out = fcntl(1, F_DUPFD_CLOEXEC, 3); const int z = open("/dev/null", O_WRONLY); if (hx.out < 0 || z < 0) exit(2); dup2(z, 1); close(z); }
     else { dsp_engine_other(n, a); if (!e || (hx.fd = atoi(e)) < 3 || fcntl(hx.fd, F_SETFD, FD_CLOEXEC)) { hx.fd = -1; DIE("this program is a part of hexed: hexed here -m FILE"); } }
     for (int i = 1; i < n; i++) { const char *o = a[i], *x = i + 1 < n ? a[i + 1] : NULL; if (!strcmp(o, "--check") || !strcmp(o, "--ubatch-exact")) continue; if (!x) DIE("%s: a value is missing", o); i++;
-        if (!strcmp(o, "--model")) model = x; else if (!strcmp(o, "--ctx-size")) c = atoll(x); else if (!strcmp(o, "--ubatch-size")) m = atoll(x); else if (!strcmp(o, "--sessions")) parts = x; else if (!strcmp(o, "--cache-type-k")) kv[0] = x; else if (!strcmp(o, "--cache-type-v")) kv[1] = x; else if (!strcmp(o, "--cache-rotation")) turn = x; else if (!strcmp(o, "--ram-headroom")) hx_room = atof(x) * 1e9; else if (strcmp(o, "--conversations") /* one, READY says so */) DIE("%s: the universal loader does not have this option", o); }
+        if (!strcmp(o, "--model")) model = x; else if (!strcmp(o, "--repack")) pack = x; else if (!strcmp(o, "--ctx-size")) c = atoll(x); else if (!strcmp(o, "--ubatch-size")) m = atoll(x); else if (!strcmp(o, "--sessions")) parts = x; else if (!strcmp(o, "--cache-type-k")) kv[0] = x; else if (!strcmp(o, "--cache-type-v")) kv[1] = x; else if (!strcmp(o, "--cache-rotation")) turn = x; else if (!strcmp(o, "--ram-headroom")) g_room = atof(x) * 1e9; else if (!strcmp(o, "--expert-ram")) cap = x; else if (strcmp(o, "--conversations") /* one, READY says so */) DIE("%s: the universal loader does not have this option", o); }
     if (!model) DIE("no --model"); c &= ~31ll; if (c < 32 || c > 1048576) DIE("a context of %lld tokens: it has to be from 32 to 1048576", c); if (m < 0 || m > 8192) DIE("--batch: 1 to 8192"); if (!m) m = 4096; if (m > c) m = c;
     if (check) { static const int known[] = { 81, 79, 73 }; const ssize_t k = readlink("/proc/self/exe", lib, sizeof lib - 40); if (k <= 0) DIE("cannot find the folder of this program"); lib[k] = 0; char *b = strrchr(lib, '/') + 1; size_t i = 0; for (; i < 3u; i++) { snprintf(b, 40, "libsc3session-v%d.so", known[i]); if (!access(lib, R_OK)) break; } if (i == 3u) DIE("there is no NPU library beside this program"); }
     else { char why[400]; int v; if (dsp_library(NULL, 1, lib, &v, why, sizeof why)) DIE("%s", why); }
-    snprintf(ctx, sizeof ctx, "%lld", c); snprintf(most, sizeof most, "%lld", m); int k = 0; w[k++] = a[0]; w[k++] = lib; w[k++] = (char *)model; w[k++] = (char *)"--context"; w[k++] = ctx; w[k++] = (char *)"--batch"; w[k++] = most; if (parts) { w[k++] = (char *)"--parts"; w[k++] = (char *)parts; } for (int i = 0; i < 2; i++) if (kv[i]) { w[k++] = (char *)(i ? "--cache-type-v" : "--cache-type-k"); w[k++] = (char *)kv[i]; } if (turn) { w[k++] = (char *)"--cache-rotation"; w[k++] = (char *)turn; } if (check) w[k++] = (char *)"--plan"; w[k] = NULL; *av = w; *ac = k;
+    snprintf(ctx, sizeof ctx, "%lld", c); snprintf(most, sizeof most, "%lld", m); int k = 0; w[k++] = a[0]; w[k++] = lib; w[k++] = (char *)model; w[k++] = (char *)"--context"; w[k++] = ctx; w[k++] = (char *)"--batch"; w[k++] = most; if (parts) { w[k++] = (char *)"--parts"; w[k++] = (char *)parts; } for (int i = 0; i < 2; i++) if (kv[i]) { w[k++] = (char *)(i ? "--cache-type-v" : "--cache-type-k"); w[k++] = (char *)kv[i]; } if (turn) { w[k++] = (char *)"--cache-rotation"; w[k++] = (char *)turn; } if (cap) { w[k++] = (char *)"--expert-ram"; w[k++] = (char *)cap; } if (check) w[k++] = (char *)"--plan"; if (pack) { w[k++] = (char *)"--repack"; w[k++] = (char *)pack; } w[k] = NULL; *av = w; *ac = k; more_room = hx_more; told = hx_note;
 }
 
 /* ---- loading ---- */
 static void *hx_loader(void *u) { (void)u;
     while (atomic_load(&hx.loading) == 1) { uint64_t k = atomic_load(&packed_); for (uint32_t i = 0; sh && i + 1u < n_parts; i++) k += atomic_load(&sh->part[i].packed); if (k > hx.total) k = hx.total; const struct hx_loading l = { (uint32_t)(k >> 20), (uint32_t)(hx.total >> 20) }; if (hx_out(HX_LOADING, 0, &l, sizeof l, NULL, 0)) { hx.end = 1; break; } usleep(250000); }
     return NULL; }
-/* memory for all parts; what is missing, idle memory of other programs can give (he_room.h) */
+/* memory for all parts; what is missing, idle memory of other programs can give (he_room.h). By force only what there is no start without (must); else a model leaves experts on the SSD rather than let programs wait */
+static uint64_t hx_more(uint64_t want, uint64_t must) {
+    if (getenv("QUASAR_GEN_TEST_FREE")) return there_is();
+    if (must) hr_make(want, must); else hr_try(want);
+    const uint64_t have = there_is(); printf("ROOM: %.1f GB wanted, %.1f GB available, %s\n", (double)want / 1e9, (double)have / 1e9, hr_how()); return have; }
 static void hx_make_room(void) {
-    uint64_t need = (shares() ? 1u : n_parts) * s_bytes(ml.vocab); for (int i = 0; i < n_q; i++) { const char *n = qe[i].name; if (!strncmp(n, "blk.", 4) || !strcmp(n, whole.tied ? "token_embd.weight" : "output.weight") || !strncmp(n, "per_layer_model", 15)) hx.total += qe[i].bytes * qe[i].n; }
-    for (uint32_t i = 0; i < whole.n; i++) need += cache_of(whole.step + i); need += hx.total + n_parts * 40000000ull; if (sh) need += shares() ? 0u : (uint64_t)g_cap * ml.width * 4u;
-    const uint64_t want = need + (uint64_t)hx_room; uint64_t have = mem_line("MemAvailable:"); if (have < want) { hr_make(want, want); have = mem_line("MemAvailable:"); printf("ROOM: %.1f GB wanted, %.1f GB available, %s\n", (double)want / 1e9, (double)have / 1e9, hr_how()); }
-    if (have < want) DIE("not enough free memory: %.1f GB needed and %.1f GB to stay free, %.1f GB available, and other programs cannot give up more. What helps: closing programs, a shorter --context, a smaller file of this model", (double)need / 1e9, hx_room / 1e9, (double)have / 1e9);
+    hx.total = weights(); const uint64_t need = need_of(&whole, n_parts), slack = g_exp_fit ? ROOM_SLACK : 0u, want = need + (uint64_t)g_room - (g_room > (double)slack ? slack : (uint64_t)g_room);
+    uint64_t have = there_is(); if (have < want && g_exp_fit != 3) have = hx_more(want, want);
+    if (have < want) DIE("not enough free memory: %.1f GB needed and %.1f GB to stay free, %.1f GB available, and other programs cannot give up more. What helps: closing programs, a shorter --context, a smaller file of this model", (double)need / 1e9, g_room / 1e9, (double)have / 1e9);
 }
 
 /* ---- the conversation ---- */
@@ -102,7 +106,7 @@ static int hx_generate(uint64_t id, const struct hx_generate *g, const uint32_t 
         const uint32_t m = to - co.n < g_fit ? to - co.n : g_fit; if (hx_feed(p + co.n, m, co.n + m == n)) { hx_done(id, d, "the engine failed while reading the prompt"); return 1; }
         if (co.n < n && (co.n == first || co.n == tail)) hx_mark();
         const struct hx_reading r = { d.reused, co.n, n, 0 }; (void)hx_out(HX_READING, id, &r, sizeof r, NULL, 0); hx_busy(id, &b_at, &b_had); }
-    t1 = us(); d.read_ms = (t1 - t0) / 1e3; d.why = HX_CANCELLED;
+    t1 = us(); d.read_ms = (t1 - t0) / 1e3; d.why = HX_CANCELLED; swap_say("reading", co.n - d.reused);
     void *z = g->temp > 0 || (g->repeat_last_n > 0 && (g->repeat_penalty != 1 || g->presence_penalty != 0)) ? hx_sampler_new(g, p) : NULL;
     while (!stop) {
         uint32_t top = 0; const float *s = scores(0, &top, z != NULL); if (!s) { bad = 1; break; } hx_dsp += head_dsp;
@@ -114,7 +118,7 @@ static int hx_generate(uint64_t id, const struct hx_generate *g, const uint32_t 
         if (hx_stopped(id)) break;
         co.ids[co.n] = one; head_after = 1; bad = hx_feed(&one, 1u, 2); head_after = 0; if (bad) break;
         hx_busy(id, &b_at, &b_had); }
-    hx_sampler_free(z); d.answer_ms = (us() - t1) / 1e3; if (bad) d.why = HX_ERROR;
+    hx_sampler_free(z); d.answer_ms = (us() - t1) / 1e3; if (bad) d.why = HX_ERROR; swap_say("writing", d.made);
     printf("request %llu: prompt %u (kept %u) in %.1f ms, answer %u in %.1f ms, end %u\n", (unsigned long long)id, n, d.reused, d.read_ms, d.made, d.answer_ms, d.why); (void)hx_done(id, d, bad ? "the engine failed while answering" : NULL);
     if (!bad && lseek(1, 0, SEEK_CUR) > (4 << 20)) { fflush(stdout); if (!ftruncate(1, 0)) (void)lseek(1, 0, SEEK_SET); } /* a server runs for a long time */
     return bad;

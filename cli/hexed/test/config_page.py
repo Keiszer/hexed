@@ -9,7 +9,7 @@ with tempfile.TemporaryDirectory() as d:
 o = '# Settings of hexed\n\nMade by cli/hexed/test/config_page.py from the program; change the table in cli/hexed/settings.cpp instead.\n\n## Commands\n\n```\n'+names+'\n```\n\n## Order\n\nThe first one that sets a value wins: flag, variable of your shell, what the [last start](#order) had, `env` in the config file, `models` entry, section of the command, `args`, what fits the model, built-in value.\n`hexed config show` tells where every value comes from.\n\n'
 # by where a setting acts; a setting that is in no group stops this program
 GROUPS = (
-    ('Loading the model: what it takes in memory', 'Read once, when the model is loaded. A change needs a new start.', 'model table ctx-size cache-type-k cache-type-v cache-rotation compact sessions shared-memory ram-headroom threads'),
+    ('Loading the model: what it takes in memory', 'Read once, when the model is loaded. A change needs a new start.', 'model table ctx-size cache-type-k cache-type-v cache-rotation compact sessions shared-memory ram-headroom expert-ram threads'),
     ('Speed, power and the SSD', 'How the machine works while hexed runs.', 'ubatch-size two-stage power-mode load-power-mode ssd-awake'),
     ('Drafting', 'Faster writing by guessing ahead: [drafting.md](drafting.md).', 'model-draft draft-text draft-max'),
     ('Answers', 'What the model writes. A request to the server may give its own values.', 'predict temp top-p top-k min-p repeat-penalty repeat-last-n presence-penalty seed reasoning-effort chat-template-file chat-template-kwargs'),

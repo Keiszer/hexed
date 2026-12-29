@@ -15,7 +15,7 @@
 #define HX_VERSION 1u
 #define HX_MOST_BYTES (64u << 20)
 
-enum { HX_LOADING = 1, HX_READY, HX_FAILED, HX_READING, HX_TOKENS, HX_DONE, HX_BUSY, /* from the engine */ HX_GENERATE = 32, HX_CANCEL, HX_FORGET, HX_QUIT /* to the engine */ };
+enum { HX_LOADING = 1, HX_READY, HX_FAILED, HX_READING, HX_TOKENS, HX_DONE, HX_BUSY, HX_NOTE, /* from the engine; HX_NOTE: a line for people, while it loads */ HX_GENERATE = 32, HX_CANCEL, HX_FORGET, HX_QUIT /* to the engine */ };
 enum { HX_END = 1, HX_LENGTH, HX_CANCELLED, HX_ERROR }; /* why an answer ended: the model ended it, as long as allowed, cancelled, a failure */
 
 struct hx_head { uint32_t type, bytes; uint64_t request; };

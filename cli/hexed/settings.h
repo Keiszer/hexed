@@ -19,7 +19,7 @@ struct Refusal : std::runtime_error {
     explicit Refusal(const std::string & why, int c = REFUSED) : std::runtime_error(why), code(c) {}
 };
 
-enum class Type { Int, Number, Text, Path, Name, Flag, Object, Awake };
+enum class Type { Int, Number, Text, Path, Name, Flag, Object, Awake, Memory };
 
 enum Command : unsigned { HERE = 1, EVERYWHERE = 2, SERVE = HERE | EVERYWHERE, SCRY = 4, TUNE = 8, MODEL_COMMANDS = SERVE | SCRY | TUNE };
 
