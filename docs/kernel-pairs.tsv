@@ -13,6 +13,10 @@
 # Hexagon v79 (Snapdragon 8 Elite, an AYN Odin 3 with six vector units), 12096x8192, median us of 2 runs of 50 windows, 2026-12-27, all kernels of a format with the same bits
 #     (2026-12-27): IQ2_XXS 747 1023, 746 787, 765 577, 768 581; IQ2_XS 763 1506, 744 835, 766 800; IQ2_S 764 2288, 745 835, 767 1137.
 #     So the loader takes there (sc3_fmt_pack.h, pick79): fast 768, 766, 745; --compact 768, 766, 767. No X2 times of 765 to 768 yet: status new, v81 keeps its pairs.
+# Hexagon v73 (Snapdragon X Elite, a Yoga Slim 7x with four vector units), 12096x8192, median us, kbench/ with DSP=v73 FAST=1 TWO=1, 2026-12-30, one input | two inputs:
+#     IQ2_XXS 746 897, 765 739 | 1009, 768 874 | 1125; IQ2_XS 744 1449, 758 1375, 766 1280 | 1543; IQ2_S 745 1452, 767 1742 | 2111, 769 949 | 1303;
+#     IQ3_XXS 761 1097 | 1349, 748 867; IQ3_S 762 1207 | 1486, 649 868; Q3_K 740 1264 | 2341; Q5_K 752 1162 | 1782; Q6_K 756 1671 | 2624; Q8_0 753 1718 | 1747; Q4_K 733 964; IQ4_XS 646 892.
+#     So the loader takes there (sc3_fmt_pack.h, pick73): fast 765, 766, 769; --compact 768, 766, 767. 748 and 649 have no loops for two inputs or for prompt batches.
 # retired or diagnostic modes, never candidates: 600 601 602 603 610 620 623 624 625 626 627 641 642 643 644 645 651 652 653 654 655 668 671 672 681 696 712 713 714 715
 # modes that are not weight kernels: 732 (input preparation) 760 (token benchmark). Same stored layout as another mode, different input: 734 (628) 735 (731) 736 (670)
 format	type	mode	bytes	native	us	status

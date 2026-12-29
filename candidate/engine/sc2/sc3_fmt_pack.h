@@ -28,12 +28,18 @@ static int pick79(uint32_t type, int compact, int m) {
     static int old = -1; if (old < 0) { const char *e = getenv("QUASAR_IQ2_OLD"); old = e && *e == '1'; }
     return old ? m : type == 16 ? 768 : type == 17 ? 766 : type == 22 && compact ? 767 : m;
 }
+/* v73 (Snapdragon X Elite): the same kernels, their packets split for one vector shift (sim-test/chip/split73.py), timed on that NPU on 2026-12-30 (docs/kernel-pairs.tsv). QUASAR_IQ2_OLD=1 as above */
+static int pick73(uint32_t type, int compact, int m) {
+    static int old = -1; if (old < 0) { const char *e = getenv("QUASAR_IQ2_OLD"); old = e && *e == '1'; }
+    return old ? m : type == 16 ? compact ? 768 : 765 : type == 17 ? 766 : type == 22 ? compact ? 767 : 769 : m;
+}
 static int pick(int i, int compact) {
     const int m = compact ? kern_pairs[i].compact : kern_pairs[i].fast; if (g_dsp == 79) return pick79(kern_pairs[i].type, compact, m);
     static int v81 = -1; if (v81 < 0) { const char *e = getenv("QUASAR_IQ2_NEW"); v81 = e && *e == '1'; } /* the scheduled IQ2 kernels on v81 as well, to time them */
     if (v81 && g_dsp == 81) return pick79(kern_pairs[i].type, compact, m);
     static int split = -1; if (split < 0) { const char *e = getenv("QUASAR_V73_SPLIT"); split = !(e && *e == '0'); } /* v73: their loops with packets split for one shift (sim-test/chip/split73.py); 0: the kernels of before */
-    return g_dsp >= 79 || (g_dsp == 73 && split) ? m : m == 761 ? 750 : m == 762 ? 751 : m == 765 || m == 768 ? 747 : m == 766 ? 763 : m == 767 ? 764 : m; /* the loops of 761, 762 and 765 to 769 have two shifts a packet as written */
+    if (g_dsp == 73 && split) return pick73(kern_pairs[i].type, compact, m);
+    return g_dsp >= 79 ? m : m == 761 ? 750 : m == 762 ? 751 : m == 765 || m == 768 ? 747 : m == 766 ? 763 : m == 767 ? 764 : m; /* the loops of 761, 762 and 765 to 769 have two shifts a packet as written */
 }
 /* v79 with the smallest kernels: experts in IQ2_S that take a faster kernel all the same (769, 90 bytes per 256 weights, or with QUASAR_S_90=0 745, 106, as until 2026-12-27, instead of 767, 82), a bit per tensor: gate 1, up 2, down 4. The same results; chosen by sc3_ql_fast_s */
 static uint8_t g_fast_s[64];
