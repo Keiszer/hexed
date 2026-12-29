@@ -1,7 +1,7 @@
 # hexed on the AYN Odin 3 Portal with Armada
 
-> **Very experimental, tried on one device.** Quasar IQ2_XXS answered here in December 2026, measured with our own build of the version below (hexed 206f171d).
-> The package is a new build of it and has **not run on an Odin**. Save your work first: a fault in this area can stop the whole device ([known limits](limits.md)).
+> **Very experimental, tried on one device.** Quasar IQ2_XXS answers here. The engine of the version below was tested in December 2026 in a test build; the release package
+> itself has **not run on an Odin** (its NPU library matches the tested one, addresses aside). Save your work first: a fault in this area can stop the whole device ([known limits](limits.md)).
 >
 > **Do not load a model with `v0.1.0-pre.1`.** It does not know about the unprotected NPU connections of this device ([why](snapdragon-8-elite.md#why-only-some-connections-are-used)) and stops it.
 
@@ -110,11 +110,11 @@ D=~/Downloads/Swift-Qwen4-35B-A3B-QUASAR-IQ2_XXS
 ```
 
 - `--compact` takes the smallest kernels; without it the weights need several GB more, which this device does not have.
-- A context of 4,096 is what was measured. An earlier test build also ran 8,192; 16,384 is only calculated.
+- The test build of pre.4's engine also ran with a context of 32,768 and the 4-bit cache (`--ctx-size 32768 --cache-type-k q4_0 --cache-type-v q4_0`).
 - hexed moves idle memory of other programs to zram and swap if it needs room, and does not start if that is not enough.
 - `hexed here` with the same options opens the chat and coding agent and has been used on the device, with an earlier build. It needs Pi or Pi-Bolt in the container.
 
 ## What to expect
 
-About 22 tokens per second writing and about 1,050 reading a prompt of 3,900 tokens; loading 12 to 13 seconds. All figures:
-[benchmarks.md](benchmarks.md#this-release-on-the-8-elite). Why only some NPU connections are used: [snapdragon-8-elite.md](snapdragon-8-elite.md#why-only-some-connections-are-used).
+About 24 tokens per second writing and about 1,270 reading a prompt of 9,348 tokens; loading 12 to 13 seconds (measured with pre.3). All figures:
+[benchmarks.md](benchmarks.md#v010-pre4-on-the-8-elite). Why only some NPU connections are used: [snapdragon-8-elite.md](snapdragon-8-elite.md#why-only-some-connections-are-used).

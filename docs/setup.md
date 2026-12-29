@@ -5,7 +5,7 @@ please report them.
 
 ## Making room at launch
 
-`~/hexed/hexed-room here ...` works like `hexed`, but first makes room. It stops the services named in `configs/room-services`
+The one-line install command adds this script; the archive alone does not have it. `~/hexed/hexed-room here ...` works like `hexed`, but first makes room. It stops the services named in `configs/room-services`
 (one per line; without that file, `vela-npu.service`, and `sudo` asks for your password). Then it asks about each of your apps
 that holds 300 MB or more, and closes the ones you answer `y` for. Unsaved work in a closed app is lost. Once no server runs, it
 starts the services and apps again. If the script itself is killed, or the machine restarts, closed apps are not reopened.
@@ -215,12 +215,10 @@ While the counter is locked, the monitor shows a hint. A click on the hint hides
 
 | What you see | Meaning and what to do |
 |---|---|
-| `not enough free memory: X GB needed, Y GB available` | close programs or use a smaller `--ctx-size` |
-| `engram table does not belong to this model`, `needs an engram table` | wrong or missing table: see [getting-models.md](getting-models.md#the-engram-table) |
+| `not enough free memory: X GB needed, Y GB available, ...` | close programs or use a smaller `--ctx-size`; the message says what else helps |
+| `this model needs an engram table, and there is none in its folder` | wrong or missing table: see [getting-models.md](getting-models.md#the-engram-table) |
 | `The engine stopped while answering. It is being started again.` | the NPU reported an error. Ask again, and please report it with the two outputs below |
 | `the engine has failed three times within five minutes` | hexed gives up. Look at the log for the reason, then start it again; if that does not help, restart the laptop |
-| in the log: `no effective domain` | no compute DSP was found: see section 3 |
-| in the log: `the first DSP session did not start` | check device access, the shell file and `dmesg` |
 
 The log stands at the bottom of the monitor; **Alt+L** or a click makes it larger. For every stop of the engine it notes the position, the checksum of the engine
 library and what the NPU itself reported. It holds no text of your chats, so it can go into a report as it is:

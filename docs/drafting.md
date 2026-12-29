@@ -6,7 +6,8 @@ those it agrees with. Checking five tokens at once takes less than twice as long
 **The text does not get worse.** Every guess is kept or replaced by a rule (speculative sampling) that gives each token
 exactly the chance the main model gives it. All sampling settings of a request still count.
 
-Drafting is **off** unless a drafter is set. It works for one model so far: Quasar, on the Snapdragon X2 Elite.
+Drafting is **off** unless a drafter is set. It works for one model so far: Quasar, on the Snapdragon X2 Elite and, new in `v0.1.0-pre.4` and
+little tested, on the [8 Elite](#snapdragon-8-elite).
 
 ## Models
 
@@ -60,7 +61,7 @@ hexed drafts only if its config file (`hexed config path`) names the drafter, fo
 
 `"model-draft": ""` means no drafting. For a single start, `--model-draft FILE` or `--draft-max 0` say otherwise; that is not remembered.
 
-The standard build of the engine library for the X2 can draft (`SC3_PP_SMALL`, `SC3_DFLASH2`). If the engine says "built without drafting", those two were switched off.
+The libraries in the release packages can draft, for both chips. If you build your own and the engine says "built without drafting", see the switches in [building.md](building.md#build).
 
 ### Making the two files
 
@@ -111,9 +112,14 @@ needs a chance of at least 40 % to be kept, all further ones together at least 2
   smaller than 128 tokens or memory is short.
 - **Output** stays even: the tokens of a step go out one by one, spread over the time the next step takes.
 
+## Snapdragon 8 Elite
+
+Set it up as above; a 4-bit drafter is recommended (less memory, faster drafts). hexed splits the model over more NPU sessions there and drafts all the same.
+One figure so far, from a test build of pre.4's engine (IQ2_XXS, one coding prompt, one start): 44.7 tokens per second; without a drafter it writes 24.4.
+
 ## Benchmarks
 
-Snapdragon X2 Elite laptop, 2026-12-26, Quasar IQ3_S, temperature 1.0, top-p 0.95, top-k 20, DSP at its full clock of 2,112 MHz.
+From before `v0.1.0-pre.3`; drafting got slightly faster since (see the changelog). Snapdragon X2 Elite laptop, 2026-12-26, Quasar IQ3_S, temperature 1.0, top-p 0.95, top-k 20, DSP at its full clock of 2,112 MHz.
 
 **By kind of text** (300 tokens each, short prompts, one run each; test program):
 

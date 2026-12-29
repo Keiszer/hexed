@@ -2,7 +2,19 @@
 
 Measured in December 2026 on one device per chip. They are not a promise for another machine. The settings: [tuning.md](tuning.md).
 
-## This release on the X2 Elite
+## v0.1.0-pre.4 on the 8 Elite
+
+Odin 3 Portal, IQ2_XXS, context 32,768, 4-bit cache; a test build of the engine in pre.4, 2026-12-28, not the release package.
+
+| Test | Tokens per second |
+|---|---|
+| Reading 9,348 tokens | about 1,270 |
+| Writing after that, no drafter | 24.4 |
+| Writing one coding prompt with a 4-bit drafter (one start) | 44.7 |
+
+On the X2 Elite pre.4 has not been measured under the conditions below; the figures there are from earlier versions.
+
+## v0.1.0-pre.3 on the X2 Elite
 
 Quasar IQ3_S, processor limited to 2.8 GHz, engram table read from the SSD.
 
@@ -24,7 +36,7 @@ With drafting and a context of 200,000 (**one pass each**):
 
 Five short answers of 25 to 160 tokens in two chats wrote 41.5 to 71.2 tokens per second (one pass).
 
-## This release on the 8 Elite
+## v0.1.0-pre.3 on the 8 Elite
 
 Odin 3 Portal, IQ2_XXS, four NPU sessions, context 4,096, `--compact`, batches of 1,536, **one pass each**.
 

@@ -4,7 +4,7 @@ hexed is experimental. **Save your work before you use it.**
 
 ## Crashes
 
-- The development laptop restarted without warning six times on 2026-12-26 and 27. The cause is unknown. NPU programs were running in
+- The development laptop has restarted without warning several times since 2026-12-26. The cause is unknown. NPU programs were running in
   some of these cases, not in all; in one, an NPU program was just starting.
 - On a Snapdragon 8 Elite (Odin 3 Portal) a fault in this area can stop the whole device. **Never load a model there with `v0.1.0-pre.1`.**
 
@@ -16,9 +16,17 @@ hexed is experimental. **Save your work before you use it.**
 
 - Snapdragon X, first generation (Hexagon v73), Snapdragon 8 Gen 2 and 8 Gen 3, Windows, Android.
 - Other X2 chips than the one tested are untested.
-- Drafting on the 8 Elite: it needs exactly two NPU sessions, and there are four.
+- On the X2, drafting with a drafter needs exactly two NPU sessions; with a model split over more, hexed writes without it. On the 8 Elite
+  drafting is new and has had little testing.
 - Qwen3 is not connected to `hexed`. Only the model layouts in [models.md](models.md) load.
 - The NPU takes one request at a time.
+
+## Features with a catch
+
+- `two-stage` needs a small matrix file made for your model file. None is shipped, and this repository has no way to make one yet.
+- `ssd-awake` needs a helper that is not in the release packages ([security.md](security.md#the-ssd-helper)).
+- `hexed simmer` (`tune`) is not finished.
+- An older hexed cannot read a 4-bit drafter.
 
 ## Memory and heat
 

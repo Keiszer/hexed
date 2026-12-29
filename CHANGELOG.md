@@ -7,7 +7,7 @@ Earlier history is not published.
 - New setting `two-stage`, off unless you give it a matrix file made for your model file: about 1 ms less a token. No such file is shipped.
 - Smaller drafters: `hexed brew ... --quant Q4` stores most drafter weights with 4 bits, about half the file size. Older hexed cannot read them.
 - `hexed-room`, installed by the one-line command, frees services and apps at launch and brings them back afterwards.
-- On the 8 Elite, the model starts, reads prompts and writes faster.
+- On the 8 Elite, the model starts, reads prompts and writes faster, and drafting now runs there (little tested).
 - Long prompts are read a little faster on the X2 Elite.
 - About 0.1 GB less memory on the X2 Elite with the default prompt batches of 4,096, same speed and results.
 - Short chat turns begin a little sooner: about 50 new tokens took 238 ms to the first token instead of 262 (median of 308 turns, X2 Elite, 4-bit cache, clock up to 5 GHz).

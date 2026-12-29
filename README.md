@@ -14,7 +14,7 @@ Not affiliated with or endorsed by Qualcomm. Snapdragon and Hexagon are trademar
 |---|---|---|
 | Snapdragon X2 Elite | Hexagon v81 | **works**, tested on one laptop |
 | Snapdragon X2 Elite Extreme, X2 Plus | not checked | not tested; needs a Hexagon v81 |
-| Snapdragon 8 Elite, with Linux | Hexagon v79 | **very experimental**: Quasar IQ2_XXS on one device, an AYN Odin 3 Portal, writes about 22 tokens per second. [What differs](docs/snapdragon-8-elite.md) |
+| Snapdragon 8 Elite, with Linux | Hexagon v79 | **very experimental**: Quasar IQ2_XXS on one device, an AYN Odin 3 Portal, writes about 24 tokens per second. [What differs](docs/snapdragon-8-elite.md) |
 | Snapdragon X Elite, X Plus, X (first generation) | Hexagon v73 | **does not run** |
 | Snapdragon 8 Gen 2, 8 Gen 3 | older | **not supported** |
 
@@ -54,16 +54,17 @@ enough. The whole way, with every check: **[docs/setup.md](docs/setup.md)**.
 |---|---|
 | `hexed here` | Starts a server on this machine only and opens a chat and coding agent (Pi or Pi-Bolt) in the terminal. Ctrl+D in it offers a new or earlier session, or closes the server. |
 | `hexed everywhere` | Starts the server for other machines on the network, with an API key. |
-| `hexed simmer` or `tune` | Tries settings on this machine for a given model, context size and cache format, and writes the best ones as a config file. |
+| `hexed simmer` or `tune` | Not finished: it is meant to try settings on this machine and write the best ones as a config file. |
 | `hexed scry` or `describe` | Says what a GGUF holds, how much memory it needs and whether the engine can run it. |
 | `hexed summon` or `download` | Saves a model from Hugging Face. |
 | `hexed brew` or `quantize` | Makes a smaller GGUF from a GGUF, or a drafter's files from its original weights. |
 | `hexed haunt` or `monitor` | Watches the running server. |
 | `hexed omen` or `status` | One line about the running server. |
 | `hexed banish` or `stop` | Ends the running server. |
+| `hexed familiars` or `extensions` | Chooses which extensions of your own Pi `hexed here` loads. |
 | `hexed grimoire` or `config` | Shows the settings and where each comes from, or creates the config file. |
 
-Where there are two names, both do the same. `tune` is not finished yet. `hexed help COMMAND` lists the options; most are named
+Where there are two names, both do the same. `~/hexed/hexed-room here ...` first [makes room in memory](docs/setup.md#making-room-at-launch). `hexed help COMMAND` lists the options; most are named
 as in llama.cpp. Every setting can also stand in a config file, and hexed remembers
 what it was last started with: [docs/config.md](docs/config.md).
 
@@ -88,7 +89,7 @@ Models are not included. Check the licence of each model you download.
 
 ## Measured speed
 
-One Snapdragon X2 Elite laptop, processor limited to 2.8 GHz, Quasar IQ3_S, engram table read from the SSD:
+Measured with `v0.1.0-pre.3`; not measured again with pre.4. One Snapdragon X2 Elite laptop, processor limited to 2.8 GHz, Quasar IQ3_S, engram table read from the SSD:
 
 | Test | Time | Tokens per second |
 |---|---|---|
@@ -96,7 +97,8 @@ One Snapdragon X2 Elite laptop, processor limited to 2.8 GHz, Quasar IQ3_S, engr
 | Reading 87,118 tokens (same) | 44.8 s | 1,943 |
 | Writing with drafting, after 85,321 tokens (one pass) | | 50.6 |
 
-On a Snapdragon 8 Elite (Odin 3 Portal, IQ2_XXS): writing 22.0 tokens per second, reading 1,050 at 3,877 tokens (one pass each).
+On a Snapdragon 8 Elite (Odin 3 Portal, IQ2_XXS, the engine of pre.4 in a test build): writing 24.4 tokens per second, reading about 1,270 after a 9,348-token prompt
+(context 32,768, 4-bit cache).
 All figures, settings and how they were measured: [docs/benchmarks.md](docs/benchmarks.md) and [docs/tuning.md](docs/tuning.md).
 
 The NPU handles one request at a time; further ones wait.

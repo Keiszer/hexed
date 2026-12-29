@@ -39,7 +39,7 @@ The engine reads BF16 and IQ4_NL tables. Q8_0 and Q5_1 tables are not read.
 
 ## The drafter
 
-Optional, X2 Elite only: a second model that guesses ahead ([drafting.md](drafting.md)). The tested one is
+Optional (on the 8 Elite new and little tested): a second model that guesses ahead ([drafting.md](drafting.md)). The tested one is
 [quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent](https://huggingface.co/quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent) (0.8 GB, Apache 2.0 as shown there).
 `hexed brew` turns its weights into the two files hexed reads:
 
@@ -49,6 +49,8 @@ hexed download --hf quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent --target safete
 hexed brew $M/quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent/model.safetensors \
   --for $M/QUASAR-QAT/Swift-Qwen4-35B-A3B-GGUF/Swift-Qwen4-35B-A3B-QUASAR-IQ3_S-00001-of-00002.gguf
 ```
+
+`--quant Q4` makes the files about half as large (`model-Q4.df2`), which matters most on the 8 Elite ([drafting.md](drafting.md#setup)).
 
 This makes `model.df2` and `model.books` (`--out NAME` for another name). It runs the main model on the processor and takes a few minutes.
 The downloaded files have not been run through this whole chain in one go.

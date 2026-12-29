@@ -62,5 +62,5 @@ Please report, for example:
   way the guide does not describe, that does count.
 - Running a config file or program from someone you do not trust. Treat a config file like a program.
 - A damaged file of your own that only stops hexed with an error. An ordinary issue is fine.
-- Problems in software hexed does not contain: Pi-Bolt, the Hexagon SDK, FastRPC, the Linux kernel, firmware. Report
+- Problems in software hexed does not contain: Pi, Pi-Bolt, the Hexagon SDK, FastRPC, the Linux kernel, firmware. Report
   them to their authors. If a version that hexed installs or requires is affected, please tell us too.

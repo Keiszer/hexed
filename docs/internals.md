@@ -18,7 +18,7 @@ For trying and testing the engine. `hexed` does not have them; its own settings 
 | `--plan` (`quasar_gen`; not in the released package) | how the model would be split over NPU sessions, and the memory it needs |
 | `--describe` (`hexrun`) | what a GGUF holds and whether it can run |
 | `--show-command` (`hexrun`) | print the command it would start |
-| `--plan-dir`, `--blobs`, `--a1act` (Qwen3) | Qwen3 setup data; `hexrun` adds them |
+| `--plan-dir`, `--a1act` (Qwen3) | Qwen3 setup data; `hexrun` adds them |
 
 ## Environment variables
 
@@ -41,7 +41,7 @@ FastRPC has its own variables. Our test runs set `ADSP_LIBRARY_PATH` to the fold
 
 | Variable | What it does |
 |---|---|
-| `QUASAR_BATCH` | reads prompts in batches of up to this many tokens ; 0 reads one token at a time |
+| `QUASAR_BATCH` | reads prompts in batches of exactly this many tokens (0: one at a time) ; 0 reads one token at a time |
 | `QUASAR_PREFILL` | parts of the faster prompt reading; 15215 on the X2 Elite, 12399 on the 8 Elite and 111 on older NPUs by default ([development.md](development.md)) |
 | `QUASAR_PAIRS` | reads prompts two tokens at a time (1 or 2) |
 | `QUASAR_GEN_HOP=old` | earlier way of passing a token between DSP sessions |

@@ -1,7 +1,7 @@
 # Models
 
-The aim is to run a wide variety of GGUF models. Today the engine has **two layer sequences**, so two kinds of model run.
-A file of another layout is refused with the reason, wherever it comes from.
+The aim is to run a wide variety of GGUF models. Today the engine behind `hexed` has **two layer sequences**, so two kinds of model run.
+`hexed` refuses a file of another layout and says why.
 
 ## What runs today
 
@@ -13,7 +13,8 @@ A file of another layout is refused with the reason, wherever it comes from.
 | Tested files | IQ3_S, 16.6 GB (X2 Elite); IQ2_XXS, 11.9 GB (8 Elite); with an engram table ([where to get them](getting-models.md#where-to-get-quasar)) | Q4_0 |
 | Weight formats in that file | Q8_0, Q3_K, IQ3_S, Q6_K, Q5_K, IQ3_XXS, IQ4_XS, Q4_K, IQ4_NL, BF16, F16, F32 | Q4_0, Q4_1, Q6_K, F32 |
 | Files | one, or split into parts; the engram table may be in any of them or in a file of its own | one, or split into parts |
-| Context | 32,768 by default; up to 87,095 tokens tested; the model itself allows 1,048,576 | 1,024, prompt and answer together |
+| Context | 32,768 by default; up to 94,924 tokens read in a test; the model itself allows 1,048,576 | 1,024, prompt and answer together |
+| Drafter | DFlash2, with 8 or 4 bits ([drafting.md](drafting.md)) | none |
 | Free memory | see [tuning.md](tuning.md#memory) | not measured |
 | Speed and accuracy | [benchmarks.md](benchmarks.md) | [benchmarks.md](benchmarks.md#qwen3-17b) |
 | State of testing | most of the development and testing | an earlier engine version passed speed and accuracy tests; little use since |
@@ -78,9 +79,8 @@ See [getting-models.md](getting-models.md#the-engram-table).
 
 No dates. In rough order:
 
-- Qwen3 up to its own context length (40,960 tokens for 1.7B).
-- Qwen3 8B.
-- More architectures, and more formats tested for accuracy.
+- More architectures in `hexed` itself.
+- More formats tested for accuracy.
 
 ## Asking for a model
 

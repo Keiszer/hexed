@@ -22,8 +22,9 @@ Machine paths come from the environment or from `local.env`:
 cp local.env.example local.env    # then fill in HEXAGON_SDK_ROOT, CDSPRPC_DIR, FASTRPC_LICENSE,
                                   # LLAMA_BUILD, LLAMA_SRC, LLAMA_STATIC, GGML_SRC
 
-# 1. the NPU library for all models, about a minute
-KEEP_MNT=1 SC3_UNIVERSAL=1 SC3_SESSION_BUILD_DIR="$PWD/candidate/engine/sc2/build-sc3-session-hexed" \
+# 1. the NPU library for all models, about a minute (the switches of the release packages)
+KEEP_MNT=1 SC3_UNIVERSAL=1 SC3_PP_SMALL=1 SC3_DFLASH2=1 SC3_S_LEAN=1 SC3_DF2_OWN=1 SC3_TWO_STAGE=1 \
+  SC3_QK_SCALAR=1 SC3_QK_ACT_FAST=1 SC3_PP_BYTES_FAST=1 SC3_CALM_WAITS=1 SC3_ALIGN128=1 SC3_QK_SWITCH=1 SC3_SESSION_BUILD_DIR="$PWD/candidate/engine/sc2/build-sc3-session-hexed" \
   bash candidate/engine/sc2/build_sc3_session.sh
 
 # 2. the programs and everything they need, in one folder
@@ -43,7 +44,8 @@ A second library is added, and `PORTABLE=1` refuses anything that only this lapt
 
 ```sh
 KEEP_MNT=1 SC3_DSP=v79 SC3_UNIVERSAL=1 \
-  SC3_QK_SCALAR=1 SC3_QK_ACT_FAST=1 SC3_PP_BYTES_FAST=1 SC3_CALM_WAITS=1 SC3_QK_SWITCH=1 SC3_SESSION_BUILD_DIR="$PWD/candidate/engine/sc2/build-sc3-session-v79" \
+  SC3_QK_SCALAR=1 SC3_QK_ACT_FAST=1 SC3_PP_BYTES_FAST=1 SC3_CALM_WAITS=1 SC3_QK_SWITCH=1 \
+  SC3_PP_SMALL=1 SC3_DFLASH2=1 SC3_S_LEAN=1 SC3_DF2_OWN=1 SC3_TWO_STAGE=1 SC3_SESSION_BUILD_DIR="$PWD/candidate/engine/sc2/build-sc3-session-v79" \
   bash candidate/engine/sc2/build_sc3_session.sh
 bash sim-test/chip/loads.sh candidate/engine/sc2/build-sc3-session-v79/libsc3session-v79.so \
   candidate/engine/sc2/build-sc3-session-hexed/libsc3session-v81.so        # does the NPU have every function it asks for?

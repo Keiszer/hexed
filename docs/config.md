@@ -22,7 +22,7 @@ Made by cli/hexed/test/config_page.py from the program; change the table in cli/
 
 ## Order
 
-The first one that sets a value wins: flag, variable of your shell, `env` in the config file, `models` entry, section of the command, `args`, what fits the model, built-in value.
+The first one that sets a value wins: flag, variable of your shell, what the [last start](#order) had, `env` in the config file, `models` entry, section of the command, `args`, what fits the model, built-in value.
 `hexed config show` tells where every value comes from.
 
 ## Loading the model: what it takes in memory

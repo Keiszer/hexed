@@ -95,14 +95,14 @@ encryption, written to run one request at a time for people you trust. To reach 
 
 - The log of server and engine, `~/.local/state/hexed/hexed.log`: times, token counts, speeds and faults, not the text of prompts or
   answers. The websites that the agent opens stand in it, too.
-- With `hexed here`, the coding agent keeps your conversations as files under `~/.local/share/hexed/pi/sessions`. Delete them
+- With `hexed here`, the coding agent keeps your conversations as files under `~/.local/share/hexed/pi/sessions` (plain Pi: `.../pi-plain/sessions`). Delete them
   if they hold private data.
 - The test program `quasar_gen` prints the answer to the terminal. `--show-prompt`, `--log`, `--scores` and the test
   variables in [internals.md](internals.md) can write your text or data derived from it to files.
 
 ## A coding agent can act on your machine
 
-`hexed here` starts Pi-Bolt, a coding agent. It runs the commands the model asks for **without asking you first**, so hexed puts it
+`hexed here` starts Pi or Pi-Bolt, a coding agent. It runs the commands the model asks for **without asking you first**, so hexed puts it
 into a sandbox: it sees the folder you start it in, its own settings and the websites on a list, not the rest of your files, your
 environment variables or your home network. What the sandbox can and cannot do: [here.md](here.md#the-sandbox).
 
@@ -170,7 +170,7 @@ the publisher is honest. hexed has [pre-releases](https://github.com/Keiszer/hex
 
 ## The SSD helper
 
-`sudo bash cli/ssd-awake/install.sh` compiles a small program, installs it as a system service that runs as root, and
+It is not in the release packages; from a copy of this repository, `sudo bash cli/ssd-awake/install.sh` compiles a small program, installs it as a system service that runs as root, and
 creates a socket that only your account can open. It changes power settings of the first NVMe drive while a program
 holds a connection, and restores them afterwards. It reads nothing that a client sends.
 

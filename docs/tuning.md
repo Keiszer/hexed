@@ -4,6 +4,8 @@ The figures are in [benchmarks.md](benchmarks.md). Every setting here also works
 
 ## X2 Elite
 
+**The figures on this page are from `v0.1.0-pre.3`;** they have not been measured again with pre.4.
+
 **Defaults:** context 32,768, prompt batches of 4,096, 8-bit cache, `burst` power mode, no drafting. The faster prompt reading of this
 release (`QUASAR_PREFILL`) is on by itself on both chips; nothing to set.
 
@@ -54,6 +56,11 @@ NPU connections were free.
 | Writing | the same | the same |
 | Accuracy | probably a little lower (nll about +0.008 over four texts) | the same as `q5_0` |
 
+## Output layer in two stages
+
+`--two-stage FILE` (config: `two-stage`) takes a small matrix made for exactly one model file and scores only the tokens that can matter: about 1 ms less a token. It is used
+with `top-k` from 1 to 20 and no repetition penalty, and is off without a file. **No such file is shipped**, and the scripts that make one are not published yet.
+
 ## Heat and battery
 
-The NPU stays at full clock while hexed runs. End it when you do not use it; `--power-mode balanced` is slower and saves power, how much is not measured.
+The NPU stays at full clock while hexed runs. `--ssd-awake` needs the SSD helper, which is not in the release packages ([security.md](security.md#the-ssd-helper)). End it when you do not use it; `--power-mode balanced` is slower and saves power, how much is not measured.
