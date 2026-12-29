@@ -238,7 +238,7 @@ enum { PF_LAST = 1, PF_WAIT = 2, PF_TAIL = 4, PF_ODD = 8, PF_HELP = 16, PF_DIREC
 #else
     PF_ONCE = 0, PF_ALL = 131071 - 128 };
 #endif
-#define PF_DEFAULT (far_ok ? "113519" : g_near_dsp == 79 ? "12399" : "111") /* 1 + 2 + 4 + 8 + 32 + 64, on v79 also 4096 + 8192, on v81 also 256 + 512 + 2048 (long prompts) + 4096 + 8192 + 32768 + 65536 (run on the NPU and accuracy checked there only) */
+#define PF_DEFAULT (far_ok ? "113519" : g_near_dsp == 79 ? "110703" : "111") /* 1 + 2 + 4 + 8 + 32 + 64, on v79 also 4096 + 8192 + 32768 + 65536, on v81 these and 256 + 512 + 2048 (long prompts) (run on the NPU and accuracy checked there only) */
 static int g_even; /* the library has refused a batch of odd size (an older one, or little VTCM): only even ones from then on */
 static const char *pf_env(void) { const char *e = getenv("QUASAR_PREFILL"); return e && *e ? e : PF_DEFAULT; }
 static uint32_t batch_cut(uint32_t left);

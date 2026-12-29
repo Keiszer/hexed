@@ -42,7 +42,7 @@ FastRPC has its own variables. Our test runs set `ADSP_LIBRARY_PATH` to the fold
 | Variable | What it does |
 |---|---|
 | `QUASAR_BATCH` | reads prompts in batches of exactly this many tokens (0: one at a time) ; 0 reads one token at a time |
-| `QUASAR_PREFILL` | parts of the faster prompt reading; 15215 on the X2 Elite, 12399 on the 8 Elite and 111 on older NPUs by default ([development.md](development.md)) |
+| `QUASAR_PREFILL` | parts of the faster prompt reading; 113519 on the X2 Elite, 110703 on the 8 Elite and 111 on older NPUs by default ([development.md](development.md)) |
 | `QUASAR_PAIRS` | reads prompts two tokens at a time (1 or 2) |
 | `QUASAR_GEN_HOP=old` | earlier way of passing a token between DSP sessions |
 | `QUASAR_MOE_ANY`, `QUASAR_INT_OFF` | force the general expert block; turn off whole-number steps (profiled builds) |
