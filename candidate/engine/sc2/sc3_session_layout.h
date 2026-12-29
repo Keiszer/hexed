@@ -713,7 +713,8 @@ _Static_assert(sizeof(struct sc3_header) <= 131072u, "header must fit W reserve"
 #define SC3_EARLY_OFF(h) (SC3_HC_INJ_OFF(h) + 64ull) /* u32; the rest of a line of which 16 bytes are used */
 #define SC3_EARLY_OF(batch, K, pos) ((batch) ? 0x80000000u | ((pos) & 0x1FFFFFFu) << 6 | ((K) >> 24 & 63u) : (K) & SC3_EARLY_TAG)
 /* resid_scale_bits of SC3_OP_QWEN4_CHAIN for one token, engines with SC3_TWINS or SC3_CHAIN_PAIR: not 0: the engram rows (SC3_PLE_IN_OFF) are still on their way from the storage. The step before layer 1 waits until the host has left this
- * number at SC3_ROWS_OFF, a line that only the host writes, behind the rows; with SC3_ROWS_BAD they could not be read. rsp.reserved[5] = SC3_ROWS_DID says that the engine knows this: never send it to one that has not */
+ * number at SC3_ROWS_OFF, a line that only the host writes, behind the rows; with SC3_ROWS_BAD they could not be read. rsp.reserved[5] = SC3_ROWS_DID says that the engine knows this: never send it to one that has not.
+ * The same for a draft (SC3_OP_QWEN4_CHAIN_BATCH): the rows of all its tokens (SC3_PP_ENG_OFF). An engine that knows it says so in the answer to every batch; one that says it only for single tokens does not wait here */
 #define SC3_ROWS_BAD 0x80000000u
 #define SC3_ROWS_DID 0x53574F52u
 #define SC3_ROWS_OFF(h) (SC3_PLE_IN2_OFF(h) + 8192ull) /* u32; free up to SC3_GDN_TL_ACT_OFF */

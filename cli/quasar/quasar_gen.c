@@ -186,15 +186,17 @@ static void early_note(int on, uint32_t m, double t) {
 static int early_cmp(const void *a, const void *b) { const float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
 static FILE *early_out(void) { const char *f = getenv("QUASAR_EARLY_LOG"); FILE *o = f ? fopen(f, "a") : NULL; return o ? o : stdout; } /* QUASAR_EARLY_LOG=F: there instead of the log */
 static void early_done(FILE *o) { if (o != stdout) fclose(o); }
-static double rows_us[2][9]; static uint32_t rows_n[2][9]; static int rows_early; /* drafts: how long the rows of a check took by its size; [1]: asked for ahead (he_draft.h, dr_rows) */
+static double rows_us[4][9]; static uint32_t rows_n[4][9]; static int rows_early; /* drafts: how long the rows of a check took by its size; [1]: asked for ahead (he_draft.h, dr_rows); [2]: all asked for before the first is read (batch_in); [3]: only the embeddings, the engram rows follow the request */
 static double dr_part[5]; static uint32_t dr_part_n; static double back_us[2]; static uint32_t back_n[2]; /* the drafter: until session 1 has woken up, its inputs, request and answer, results, until the first process is back */
 static void rows_lines(FILE *o) { for (int e = 0; e < 2; e++) if (back_n[e]) fprintf(o, "BACK from a check, waited %s: %u times, %.0f us\n", e ? "awake" : "asleep", back_n[e], back_us[e] / back_n[e]);
     if (dr_part_n) fprintf(o, "DRAFTER, %u times, us: session wakes %.0f, inputs %.0f, request and answer %.0f, results %.0f, back %.0f\n", dr_part_n, dr_part[0] / dr_part_n, dr_part[1] / dr_part_n, dr_part[2] / dr_part_n, dr_part[3] / dr_part_n, dr_part[4] / dr_part_n);
-    for (int e = 0; e < 2; e++) for (uint32_t m = 2; m < 9u; m++) if (rows_n[e][m]) fprintf(o, "ROWS %s, a check of %u: %u times, %.0f us\n", e ? "asked for ahead" : "read when needed", m, rows_n[e][m], rows_us[e][m] / rows_n[e][m]); }
+    for (int e = 0; e < 4; e++) for (uint32_t m = 2; m < 9u; m++) if (rows_n[e][m]) fprintf(o, "ROWS %s, a check of %u: %u times, %.0f us\n", e == 3 ? "behind the request" : e == 2 ? "all asked for first" : e ? "asked for ahead" : "read when needed", m, rows_n[e][m], rows_us[e][m] / rows_n[e][m]); }
 static void early_lines(void) { if (!early_t) { rows_lines(stdout); return; } FILE *const o = early_out(); rows_lines(o); for (uint32_t i = 0; i < 36u; i++) if (early_t[i].n) { qsort(early_t[i].v, early_t[i].n, 4, early_cmp); fprintf(o, "EARLY %s, %s%u tokens a step: %u steps, quarter %.0f, median %.0f, three quarters %.0f us\n", i / 9u & 1u ? "on" : "off", i > 17u ? "two stages, " : "", i % 9u, early_t[i].n, early_t[i].v[early_t[i].n / 4u], early_t[i].v[early_t[i].n / 2u], early_t[i].v[early_t[i].n * 3u / 4u]); } if (est_slept) fprintf(o, "EARLY: session 0 slept too long %u times of %u\n", est_slept, est_puts); early_done(o); free(early_t); early_t = NULL; }
 /* Late rows (sc3_session_layout.h, SC3_ROWS_OFF), from the 8 Elite's branch (2b45a756, 006f6556): the request for a single token goes out with its embedding only; its 16 engram rows, needed before layer 1, are asked for and read while the
  * NPU is at work on layer 0. QUASAR_ROWS_LATE=1, the default; 0: off; 2: also for a prompt's tokens, whose rows are there already (a test) */
-static uint32_t late_due, late_tag; static int late_knows; static int late_finish(void); 
+static uint32_t late_due, late_tag; static int late_knows; static int late_finish(void);
+/* The same for a check of a draft (QUASAR_DRAFT_ROWS=3): late_n of its tokens have rows to be read, once the request is out */
+static uint32_t late_n; static int late_checks; /* the engine has said that it waits here, too */ static void late_check(void);
 static int packet_fast(uint32_t op, uint32_t token, uint32_t pos, uint32_t flags, uint32_t n, struct sc3_rsp *rsp) { /* n = 2: two tokens in one request */
     static struct he_est ests[2]; struct he_est *const est = &ests[n == 2u]; if (!g_fast && n != 2u) return packet(op, token, pos, flags, rsp);
     const uint32_t k_ = early_k; early_k = 0u; const int early = (k_ & SC3_EARLY_WAITS) != 0u; const double e_ = g_fast ? est_get(est) : 0, w_ = early ? sh->due[g_me - 1] - us() : 0, m = e_ > 0 && w_ > 0 ? e_ + w_ : e_; int late = 0;
@@ -322,7 +324,7 @@ static int packet_batch_(uint32_t pos, uint32_t m, struct sc3_rsp *rsp) {
 #ifdef SC3_PP_DRAFT
     if (g_bs && g_bs->want && g_me == NS - 1) (void)ts_set(sh->some != 0u); /* before this request gets its number */
 #endif
-    struct sc3_req q = { .seq = S.seq++, .op = SC3_OP_QWEN4_CHAIN_BATCH, .flags = pb_count ? pb_count : (uint32_t)NL, .magic = SC3_MAGIC_PKT, .token = pb_first, .pos = pos, .mode = m, .R = g_batch, .K = g_skip | (g_pf() & PF_HELP ? SC3_PP_HELP : 0u) | (g_pf() & PF_DIRECT ? SC3_PP_DIRECT : 0u) | (g_pf() & PF_QUICK ? SC3_PP_QUICK : 0u) | (g_pf() & PF_LEVELS ? SC3_PP_LEVELS : 0u) | (g_pf() & PF_DEEP ? SC3_PP_DEEP : 0u) | (g_pf() & PF_PICK_INT ? SC3_PP_PICK_INT : 0u) | (g_pf() & PF_ADD ? SC3_PP_ADD_DMA : 0u) | (g_pf() & PF_ENG ? SC3_PP_ENG_FAST : 0u) | (g_pf() & PF_LAST && g_me == NS - 1 && !pb_count ? SC3_PP_NO_RESULT : 0u) }; { const char *e = getenv("QUASAR_INT_OFF"); if (e) q.R |= (uint32_t)strtoul(e, NULL, 10) << 16;
+    struct sc3_req q = { .seq = S.seq++, .op = SC3_OP_QWEN4_CHAIN_BATCH, .flags = pb_count ? pb_count : (uint32_t)NL, .magic = SC3_MAGIC_PKT, .token = pb_first, .pos = pos, .mode = m, .R = g_batch, .K = g_skip | (g_pf() & PF_HELP ? SC3_PP_HELP : 0u) | (g_pf() & PF_DIRECT ? SC3_PP_DIRECT : 0u) | (g_pf() & PF_QUICK ? SC3_PP_QUICK : 0u) | (g_pf() & PF_LEVELS ? SC3_PP_LEVELS : 0u) | (g_pf() & PF_DEEP ? SC3_PP_DEEP : 0u) | (g_pf() & PF_PICK_INT ? SC3_PP_PICK_INT : 0u) | (g_pf() & PF_ADD ? SC3_PP_ADD_DMA : 0u) | (g_pf() & PF_ENG ? SC3_PP_ENG_FAST : 0u) | (g_pf() & PF_LAST && g_me == NS - 1 && !pb_count ? SC3_PP_NO_RESULT : 0u), .resid_scale_bits = late_n ? late_tag : 0u }; { const char *e = getenv("QUASAR_INT_OFF"); if (e) q.R |= (uint32_t)strtoul(e, NULL, 10) << 16;
         static const char *few; static uint32_t turn; if (!turn++) few = getenv("QUASAR_FEW"); if (few && NL) { static const char *at; if (!at || !*at) at = few; char *z; const uint32_t off = (uint32_t)strtoul(at, &z, 10) & FEW_ALL; at = *z == ',' ? z + 1 : ""; q.R |= off << 24; q.mode |= FEW_MORE(off); q.K |= off & SC3_PP_K_FEW; printf("FEW at %u: off %u\n", pos, off); } } /* QUASAR_FEW=0,255,254: engines with SC3_PP_SMALL, parts switched off; the bits from 65536 on switch parts ON (sc3_pp_small.h), those from 16777216 on for prompt batches, too, another set with every batch, in turn. The first: tests, engines with SC3_PP_INT and SC3_PP_PROF: parts without integers (sc3_pp_int.h) */
 #ifdef SC3_PP_DRAFT
     if ((m <= 8u && draft_of()) || (g_bs && g_bs->draft)) q.mode |= SC3_PP_DRAFT; /* a test's whole batches are none */
@@ -344,10 +346,12 @@ static int packet_batch_(uint32_t pos, uint32_t m, struct sc3_rsp *rsp) {
     const uint32_t est = 0; const int with = 0; const double due = 0, e_ = 0;
 #endif
     hg_request("first request: layers for a batch"); g_woken = 0; int rc = dspqueue_write(S.q, 0, 0, NULL, sizeof q, (const uint8_t *)&q, 2000000u); if (k_) early_said(due > 0 ? t0 + due : 0);
+    if (late_n) late_check(); /* a failure goes to the engine, whose answer ends the run */
     if (!rc) { rc = AEE_EWOULDBLOCK; if (due > 0) { sleep_until(t0 + est_sleep(due)); for (late = 1; (rc = dspqueue_read_noblock(S.q, &fl, 0, &nb, NULL, sizeof *rsp, &len, (uint8_t *)rsp)) == AEE_EWOULDBLOCK && us() - t0 < pk_watch(due); late = 0) relax(); }
         pk_vain = rc == AEE_EWOULDBLOCK; if (pk_vain) rc = dspqueue_read(S.q, &fl, 0, &nb, NULL, sizeof *rsp, &len, (uint8_t *)rsp, 60000000u); }
     if (rc || len != sizeof *rsp) { printf("TRANSPORT_FAIL batch rc=%d\n", rc); lost(); }
     if (rsp->reserved[4] == SC3_EARLY_DID) early_knows = 1;
+    if (rsp->reserved[5] == SC3_ROWS_DID) late_checks = 1;
     early_took = early ? (double)rsp->reserved[1] / 19.2 : 0; if (rsp->status == SC3_ST_NOT_READY && early) return rsp->status;
 #ifdef SC3_PP_DID_OFF
     if (few && !calm_knows && !rsp->status) { const uint32_t *d = (const uint32_t *)(S.b[3] + SC3_PP_DID_OFF(H, g_batch)); calm_knows = d[3] == SC3_PP_DID && (d[0] & CALM_BIT) != 0u; }
@@ -626,6 +630,14 @@ static int late_finish(void) { float v[SC3_PLE_EMB]; uint8_t *const b = S.b[3]; 
     for (int h = 0; h < SC3_PLE_HEADS; h++) if (late_rows[h] < ple.n_rows) (void)posix_fadvise(ple.fd, (off_t)(ple.data + late_rows[h] * ple.row_bytes), (off_t)ple.row_bytes, POSIX_FADV_WILLNEED);
     int bad = sc3_ple_gather(&ple, late_rows, v); if (hs_fault() == 93) bad = 1; if (bad) printf("engram rows unreadable\n"); else memcpy(b + SC3_PLE_IN_OFF(H), v, sizeof v);
     atomic_store_explicit((_Atomic uint32_t *)(void *)(b + SC3_ROWS_OFF(H)), late_tag | (bad ? SC3_ROWS_BAD : 0u), memory_order_release); return bad; }
+static struct { uint32_t rows[SC3_PLE_HEADS]; float *eng; } late_of[8]; static int late_asis, late_on; /* late_on: rows_in only notes the engram rows of its token */
+static void late_check(void) { float v[SC3_PLE_EMB]; int bad = 0;
+    for (uint32_t t = 0; t < late_n; t++) for (int h = 0; h < SC3_PLE_HEADS; h++) if (late_of[t].rows[h] < ple.n_rows) (void)posix_fadvise(ple.fd, (off_t)(ple.data + late_of[t].rows[h] * ple.row_bytes), (off_t)ple.row_bytes, POSIX_FADV_WILLNEED);
+    for (uint32_t t = 0; t < late_n && !bad; t++) bad = late_asis ? sc3_ple_read(&ple, late_of[t].rows, (uint8_t *)(void *)late_of[t].eng) || sc3_ple_floats(&ple, (const uint8_t *)(const void *)late_of[t].eng, v) : sc3_ple_gather(&ple, late_of[t].rows, late_of[t].eng);
+    if (hs_fault() == 93) bad = 1;
+    if (bad) printf("engram rows unreadable\n");
+    late_n = 0u; atomic_store_explicit((_Atomic uint32_t *)(void *)(S.b[3] + SC3_ROWS_OFF(H)), late_tag | (bad ? SC3_ROWS_BAD : 0u), memory_order_release); }
+static int rows_mode(void) { static int k = -1; if (k < 0) { const char *e = getenv("QUASAR_DRAFT_ROWS"); k = e ? atoi(e) : g_near_dsp == 79 ? 0 /* not measured there */ : 3; } return k; } /* he_draft.h, dr_rows */
 /* QUASAR_EMB_AHEAD=MB (no gain on the 8 Elite, 2026-12-27: 51 to 60 of 399 rows were not in memory without it, 2 with it, the step took 96 us either way): once the model is loaded, the embedding table goes into the page cache, so many MB a second (0, the default: off). A second after the start at the earliest, a piece of 1 MB at a time; it ends for good when less than the
  * free memory to be kept is available. Cached pages are given up like any others: nothing depends on them. Every token's row that is not there is counted, with and without this */
 static uint32_t emb_all, emb_late; static struct { _Atomic uint32_t stop, mb; int on; pthread_t t; double rate; } ea;
@@ -642,11 +654,12 @@ static void ea_end(void) { if (ea.on) { atomic_store(&ea.stop, 1u); pthread_join
 static int rows_in(uint32_t tok, uint32_t pos, float *res, float *eng, int as_is) { /* a token's embedding and engram rows; as_is: these as they are in the table */
     uint8_t raw[8192]; float v[2048]; uint32_t rows[SC3_PLE_HEADS];
     win[2] = win[1]; win[1] = win[0]; win[0] = (int32_t)tok;
-    if (!(late_may && late_mode() == 2) && pre_has(pos) && g_ids[pos] == tok) { /* a wrong token of a draft is not the text's */ const size_t k = pos % pre.w; pre.took++; memcpy(raw, pre.emb + k * emb_row, emb_row); if (as_is) memcpy(eng, pre.eng + k * pre_eng_bytes(), pre_eng_bytes()); /* pre_gather has checked them */ else if (!rows_packed()) memcpy(eng, pre.eng + k * 8192u, 8192); else if (sc3_ple_floats(&ple, pre.eng + k * pre_eng_bytes(), eng)) return -1; goto have; }
+    if (!late_on && !(late_may && late_mode() == 2) && pre_has(pos) && g_ids[pos] == tok) { /* a wrong token of a draft is not the text's */ const size_t k = pos % pre.w; pre.took++; memcpy(raw, pre.emb + k * emb_row, emb_row); if (as_is) memcpy(eng, pre.eng + k * pre_eng_bytes(), pre_eng_bytes()); /* pre_gather has checked them */ else if (!rows_packed()) memcpy(eng, pre.eng + k * 8192u, 8192); else if (sc3_ple_floats(&ple, pre.eng + k * pre_eng_bytes(), eng)) return -1; goto have; }
     pre.own++; const int later = late_may && turn(TURN_LATE, late_mode() != 0);
     if (later && !sc3_ple_rows(&ple.k, win, late_rows)) { if (emb_get(raw, tok)) { printf("embedding row %u unreadable\n", tok); return -1; }
         if (!late_tag) atomic_store((_Atomic uint32_t *)(void *)(S.b[3] + SC3_ROWS_OFF(H)), 0u);
         late_tag = late_tag % 0x7FFFFFFEu + 1u; late_due = 1u; goto have; }
+    if (late_on) { if (sc3_ple_rows(&ple.k, win, late_of[late_n].rows) || emb_get(raw, tok)) { printf("table rows of token %u unreadable\n", tok); return -1; } late_of[late_n++].eng = eng; goto have; }
     if (g_fast) (void)posix_fadvise(emb_fd, (off_t)(emb_at + tok * emb_row), (off_t)emb_row, POSIX_FADV_WILLNEED); /* on its way while the engram rows are read */
     if (!g_fast && emb_get(raw, tok)) { printf("embedding row %u unreadable\n", tok); return -1; }
     if (sc3_ple_rows(&ple.k, win, rows) || (as_is ? sc3_ple_read(&ple, rows, (uint8_t *)(void *)eng) || sc3_ple_floats(&ple, (const uint8_t *)(const void *)eng, v) : sc3_ple_gather(&ple, rows, eng))) { printf("engram rows for token %u unreadable\n", tok); return -1; }
@@ -683,8 +696,14 @@ static int batch_in(const uint32_t *tok, uint32_t m, uint32_t pos) { /* m tokens
     static int keep = -1; if (keep < 0) { const char *e = getenv("QUASAR_TAP_ALL"); keep = e && *e == '1'; }
     g_skip = !keep && g_end >= 2048u && pos + m <= g_end - 2048u ? SC3_PP_NO_TAP : 0u; sh->skip = g_skip;
     const double g0 = us(); struct sc3_rsp r; float *res = (float *)(S.b[3] + SC3_PP_RES_OFF(H, g_batch)), *eng = (float *)(S.b[3] + SC3_PP_ENG_OFF(H, g_batch)); const int as_is = (H->ma_flags & SC3_MA_FLAG_PP_BF16) != 0; const size_t row = SC3_PP_ENG_B(H->ma_flags) / 4u;
-    for (uint32_t t = 0; t < m; t++) if (rows_in(tok[t], pos + t, res + (size_t)t * 8192u, eng + (size_t)t * row, as_is)) return -1;
-    if (m < 9u && g_bs && g_bs->draft) { rows_us[rows_early][m] += us() - g0; rows_n[rows_early][m]++; }
+    late_n = 0u; late_on = 0; if (m < 9u) {
+        if (draft_of()) rows_early = rows_mode(); /* a test's drafts */
+        if ((g_bs && g_bs->draft) || draft_of()) { late_on = rows_early == 3 && late_checks && g_fast; late_asis = as_is;
+            if (late_on) { if (!late_tag) atomic_store((_Atomic uint32_t *)(void *)(S.b[3] + SC3_ROWS_OFF(H)), 0u); late_tag = late_tag % 0x7FFFFFFEu + 1u; for (uint32_t t = 0; t < m; t++) (void)posix_fadvise(emb_fd, (off_t)(emb_at + tok[t] * emb_row), (off_t)emb_row, POSIX_FADV_WILLNEED); }
+            else if (rows_early >= 2) { int32_t w[3] = { win[0], win[1], win[2] }; for (uint32_t t = 0; t < m; t++) { w[2] = w[1]; w[1] = w[0]; w[0] = (int32_t)tok[t]; rows_ask(w); } } } } /* the reads of all tokens in flight at once, not token by token */
+    for (uint32_t t = 0; t < m; t++) if (rows_in(tok[t], pos + t, res + (size_t)t * 8192u, eng + (size_t)t * row, as_is)) { late_on = 0; late_n = 0u; return -1; }
+    late_on = 0;
+    if (m < 9u && g_bs && g_bs->draft) { if (late_n) step_on |= TURN_LATE; const int e = late_n ? 3 : rows_early == 3 ? 2 : rows_early; rows_us[e][m] += us() - g0; rows_n[e][m]++; }
     if (m <= 8u) watch_set();
 #ifdef SC3_PP_DRAFT
     { static int k = -1, own; if (k < 0) { const char *e = getenv("QUASAR_CALM"); own = e != NULL; k = e ? atoi(e) : 1; } static uint32_t nth; sh->calm = m <= 8u ? turn(TURN_CALM, own || calm_knows ? k : 0) /* on since 2026-12-28 (NPU: -0.11 +- 0.04 ms a check, the same bytes), once the engine has said that it knows it; QUASAR_CALM: at once */ : k > 1 && ((nth++ + 1u) & 2u); if (m > 8u && sh->calm) step_on |= TURN_CALM; }

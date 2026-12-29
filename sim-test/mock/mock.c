@@ -185,7 +185,7 @@ int mock_req(dspqueue_t q, uint32_t f, uint32_t n, struct dspqueue_buffer *b, ui
 #if defined(SC3_PP_BATCH) && defined(SC3_QWEN4_PLE)
     if (r->op == SC3_OP_QWEN4_CHAIN_BATCH) { /* one token after the other. MOCK_BUG 65: one residual is off; 66: odd batches refused, as by engines before QUASAR_PREFILL. With MOCK_EARLY a draft is taken as a batch of right tokens (QUASAR_DRAFT_ALL=1), without scores; else refused, as by an engine that knows none */
         const uint32_t only = early_mode() ? 0xFFFFu : ~0u, m = r->mode & only, cap = r->R & only; if (cap > SC3_PP_MAX_M || m < 2u || m > cap || (m & 1u && bug == 66) || SC3_PP_RES_OFF(H, cap) + SC3_PP_CHAIN_BYTES(cap, H->ma_flags) > Z[SARENA]) { R.status = SC3_ST_BAD_ARG; return 0; }
-        float *b_ = (float *)(s + SC3_PP_RES_OFF(H, cap)), *e_ = (float *)(s + SC3_PP_ENG_OFF(H, cap)), *r0 = (float *)(s + SC3_HC_RES_OFF(H)); struct sc3_req z = *r; z.op = SC3_OP_QWEN4_CHAIN; z.mode = z.R = z.K = 0;
+        float *b_ = (float *)(s + SC3_PP_RES_OFF(H, cap)), *e_ = (float *)(s + SC3_PP_ENG_OFF(H, cap)), *r0 = (float *)(s + SC3_HC_RES_OFF(H)); struct sc3_req z = *r; z.op = SC3_OP_QWEN4_CHAIN; z.mode = z.R = z.K = z.resid_scale_bits = 0;
         for (uint32_t t = 0; t < m; t++, z.pos++) { memcpy(r0, b_ + t * 8192u, 32768); if (H->ma_flags & SC3_MA_FLAG_PP_BF16) for (uint32_t i = 0; i < 2048u; i++) { const uint32_t v = (uint32_t)((const uint16_t *)(const void *)e_)[t * 2048u + i] << 16; memcpy(s + SC3_PLE_IN_OFF(H) + i * 4u, &v, 4); } else memcpy(s + SC3_PLE_IN_OFF(H), e_ + t * 2048u, 8192); mock_req(q, 0, 0, NULL, sizeof z, (const uint8_t *)&z, 0); if (R.status) return 0; if (bug == 65 && t == m - 1u) for (int i = 0; i < 2048; i++) r0[i] *= 1.3f; memcpy(b_ + t * 8192u, r0, 32768); }
         return 0; }
 #endif
@@ -288,11 +288,13 @@ static uint32_t early_seen[2]; /* early requests that came in time, and too earl
 #include <sys/file.h>
 #include <time.h>
 #include <unistd.h>
-/* Late rows (SC3_ROWS_OFF): rows that are there with the request are spoilt, and the request waits for the number as the engine does; without MOCK_EARLY it is run when somebody asks for the answer. MOCK_LATE_ROWS=0: an engine that does not know them. MOCK_BUG 92: does not wait */
-static uint32_t rows_seen; static int rows_known(void) { static int on = -1; if (on < 0) on = !(getenv("MOCK_LATE_ROWS") && *getenv("MOCK_LATE_ROWS") == '0'); return on; }
-static int rows_late(const uint8_t *m) { const struct sc3_req *r = (const struct sc3_req *)m; return r->op == SC3_OP_QWEN4_CHAIN && r->resid_scale_bits; }
-static void rows_spoil(const uint8_t *m) { if (!rows_late(m)) return; if (((const struct sc3_req *)m)->mode == 2u || !(H->ma_flags & SC3_MA_FLAG_PLE) || !rows_known()) { printf("MOCK_CHECK_FAIL late rows are not allowed here\n"); fflush(stdout); } memset(B[SARENA] + SC3_PLE_IN_OFF(H), 0x5A, 8192); }
-static int rows_wait(const uint8_t *m) { if (!rows_late(m) || bug == 92) return 0; const uint32_t t = ((const struct sc3_req *)m)->resid_scale_bits; volatile uint32_t *const at = (volatile uint32_t *)(B[SARENA] + SC3_ROWS_OFF(H)); rows_seen++;
+/* Late rows (SC3_ROWS_OFF): rows that are there with the request are spoilt, and the request waits for the number as the engine does; without MOCK_EARLY it is run when somebody asks for the answer. MOCK_LATE_ROWS=0: an engine that does not know them; 1: only for single tokens, as before 2026-12-28. MOCK_BUG 92: does not wait */
+static uint32_t rows_seen, rows_seen_b; static int rows_known(uint32_t op) { static int on = -1; if (on < 0) on = getenv("MOCK_LATE_ROWS") ? atoi(getenv("MOCK_LATE_ROWS")) : 2; return op == SC3_OP_QWEN4_CHAIN ? on > 0 : op == SC3_OP_QWEN4_CHAIN_BATCH && on > 1; }
+static int rows_late(const uint8_t *m) { const struct sc3_req *r = (const struct sc3_req *)m; return (r->op == SC3_OP_QWEN4_CHAIN || r->op == SC3_OP_QWEN4_CHAIN_BATCH) && r->resid_scale_bits; }
+static void rows_spoil(const uint8_t *m) { if (!rows_late(m)) return; const struct sc3_req *const r = (const struct sc3_req *)m; const int batch = r->op == SC3_OP_QWEN4_CHAIN_BATCH; const uint32_t n = r->mode & 0xFFFFu;
+    if ((batch ? n > 8u || !(r->mode & SC3_PP_DRAFT) : r->mode == 2u) || !(H->ma_flags & SC3_MA_FLAG_PLE) || !rows_known(r->op)) { printf("MOCK_CHECK_FAIL late rows are not allowed here\n"); fflush(stdout); }
+    if (batch) memset(B[SARENA] + SC3_PP_ENG_OFF(H, r->R & 0xFFFFu), 0x5A, (size_t)n * SC3_PP_ENG_B(H->ma_flags)); else memset(B[SARENA] + SC3_PLE_IN_OFF(H), 0x5A, 8192); }
+static int rows_wait(const uint8_t *m) { if (!rows_late(m) || bug == 92) return 0; const uint32_t t = ((const struct sc3_req *)m)->resid_scale_bits; volatile uint32_t *const at = (volatile uint32_t *)(B[SARENA] + SC3_ROWS_OFF(H)); rows_seen++; rows_seen_b += ((const struct sc3_req *)m)->op == SC3_OP_QWEN4_CHAIN_BATCH;
     for (int i = 0; i < 50000; i++) { const uint32_t v = *at; if (v == t) { __sync_synchronize(); return 0; } if (v == (t | SC3_ROWS_BAD)) break; usleep(100); } memset(&R, 0, sizeof R); R.status = SC3_ST_GEMV_BAD; R.aux = 47; return 1; }
 static int run_req(dspqueue_t q, uint32_t f, uint32_t n, struct dspqueue_buffer *b, uint32_t l, const uint8_t *m, uint32_t us, int early) {
     static uint32_t want; if (((const struct sc3_req *)m)->seq != want++) { memset(&R, 0, sizeof R); R.status = SC3_ST_SEQ; return 0; } /* as the engine: numbers start at 0 */
@@ -300,7 +302,7 @@ static int run_req(dspqueue_t q, uint32_t f, uint32_t n, struct dspqueue_buffer 
     if (((const struct sc3_req *)m)->op == SC3_OP_QWEN4_TWO_STAGE) return two_stage_req((const struct sc3_req *)m);
 #endif
     static int fd = -2; if (fd == -2) fd = getenv("MOCK_LOCK") ? open(getenv("MOCK_LOCK"), O_RDWR | O_CREAT, 0644) : -1;
-    if (fd < 0) { if (rows_wait(m)) return 0; const int rc = cached_req(q, f, n, b, l, m, us); if (((const struct sc3_req *)m)->op == SC3_OP_QWEN4_CHAIN && rows_known()) R.reserved[5] = SC3_ROWS_DID; return rc; }
+    if (fd < 0) { if (rows_wait(m)) return 0; const int rc = cached_req(q, f, n, b, l, m, us); if (rows_known(((const struct sc3_req *)m)->op)) R.reserved[5] = SC3_ROWS_DID; return rc; }
     if (flock(fd, early ? LOCK_EX : LOCK_EX | LOCK_NB)) { printf("MOCK_CHECK_FAIL two sessions at once\n"); fflush(stdout); return 1; }
     const pid_t me = getpid(); pid_t was = 0; if (pread(fd, &was, sizeof was, 0) != sizeof was) was = me; pwrite(fd, &me, sizeof me, 0);
     const struct sc3_req *const e = (const struct sc3_req *)m; const int may = early && (e->op == SC3_OP_QWEN4_CHAIN || e->op == SC3_OP_QWEN4_CHAIN_BATCH), batch = e->op == SC3_OP_QWEN4_CHAIN_BATCH; volatile uint32_t *const tag = early ? (volatile uint32_t *)(B[SARENA] + SC3_EARLY_OFF(H)) : NULL;
@@ -310,7 +312,7 @@ static int run_req(dspqueue_t q, uint32_t f, uint32_t n, struct dspqueue_buffer 
     if (may && empty >= 0) { static const double T[9] = { 0, 12100, 16700, 18400, 19900, 22200, 23200, 26400, 30300 }; static uint32_t r = 7; r = r * 1103515245u + 12345u; const uint32_t z = batch ? e->mode & 0xFFFFu : 1u; const double t = (z > 8u ? 30300. * z / 8 : T[z]) * (1 + empty * .01 * ((double)(r >> 16 & 1023u) / 511.5 - 1));
         const long at = e0.tv_nsec + (long)(t * 1e3); const struct timespec to = { e0.tv_sec + at / 1000000000L, at % 1000000000L }; memset(&R, 0, sizeof R); clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &to, NULL); R.dsp_ticks = (uint64_t)(t * 19.2); }
     else if (!rows_wait(m)) rc = cached_req(q, f, n, b, l, m, us);
-    if (e->op == SC3_OP_QWEN4_CHAIN && rows_known()) R.reserved[5] = SC3_ROWS_DID;
+    if (rows_known(e->op)) R.reserved[5] = SC3_ROWS_DID;
     if (may && getenv("MOCK_STEP")) { const long ms = atol(getenv("MOCK_STEP")) * (batch ? (long)(e->mode & 0xFFFFu) : 1L); e0.tv_sec += ms / 1000; e0.tv_nsec += ms % 1000 * 1000000L; if (e0.tv_nsec >= 1000000000L) { e0.tv_nsec -= 1000000000L; e0.tv_sec++; } clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &e0, NULL); }
     if (may && !rc) { early_seen[0] += (e->K & SC3_EARLY_WAITS) != 0u; if (e->K & SC3_EARLY_PASS && !R.status) *tag = SC3_EARLY_OF(batch, e->K, e->pos) + (bug != 91); R.reserved[4] = SC3_EARLY_DID; }
     if (bug == 17 && was != me && ((const struct sc3_req *)m)->op == SC3_OP_QWEN4_CHAIN && (H->ma_flags & SC3_MA_FLAG_HEAD)) ((float *)(B[SARENA] + SC3_HEAD_LOGITS_OFF(H)))[77] *= 1.0001f;
@@ -327,7 +329,7 @@ static void *early_thread(void *a) { (void)a; static uint32_t turn; const char *
     ev.rc = run_req(ev.q, 0, 0, NULL, sizeof ev.r, (const uint8_t *)&ev.r, 0, 1); atomic_store(&ev.done, 1); return NULL; }
 static int early_poll(void) { return early_mode() && ev.open && !atomic_load(&ev.done); }
 static void early_join(void) { if (ev.open) { pthread_join(ev.t, NULL); ev.open = 0; if (ev.rc) { printf("MOCK_CHECK_FAIL request rc %d\n", ev.rc); fflush(stdout); } } }
-static void early_told(void) { if (rows_seen) { printf("STAND-IN late rows: %u\n", rows_seen); fflush(stdout); } if (early_seen[0] || early_seen[1]) { printf("STAND-IN early requests: %u done, %u came too early\n", early_seen[0], early_seen[1]); fflush(stdout); } }
+static void early_told(void) { if (rows_seen) { printf("STAND-IN late rows: %u, %u of them for drafts\n", rows_seen, rows_seen_b); fflush(stdout); } if (early_seen[0] || early_seen[1]) { printf("STAND-IN early requests: %u done, %u came too early\n", early_seen[0], early_seen[1]); fflush(stdout); } }
 static struct sc3_req late_q; static int late_on; static void late_now(void) { if (!late_on) return; late_on = 0; if (run_req(NULL, 0, 0, NULL, sizeof late_q, (const uint8_t *)&late_q, 0, 0)) { printf("MOCK_CHECK_FAIL late request\n"); fflush(stdout); } }
 int dspqueue_write(dspqueue_t q, uint32_t f, uint32_t n, struct dspqueue_buffer *b, uint32_t l, const uint8_t *m, uint32_t us) {
     if (((const struct sc3_req *)m)->op == SC3_OP_QUIT) early_told();

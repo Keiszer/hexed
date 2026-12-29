@@ -155,13 +155,15 @@ static int64_t dr_try(float *row, const float *high, const dr_cand *q, uint32_t 
     dr_cand p[64]; const uint32_t m = dr_dist(row, high, dr.nv, p); uint32_t to; if (!m) return -1; (void)dr_judge(p, m, q, nq, x, &to); return to;
 }
 /* the rows of token i of the next check (0: known) are asked for while the drafter works or as soon as a guess is made: read one token after the other they took 0.6 ms for 2 and 1.7 ms for 8 tokens, asked for
- * ahead 0.2 (rows_time.c, 2026-12-27), and the NPU waits meanwhile. But in real answers the drafter and the check lost what the rows gained (+0.02 +- 0.07 ms a check, 2026-12-27), so only with QUASAR_DRAFT_ROWS=1 */
+ * ahead 0.2 (rows_time.c, 2026-12-27), and the NPU waits meanwhile. But in real answers the drafter and the check lost what the rows gained (+0.02 +- 0.07 ms a check, 2026-12-27), so only with QUASAR_DRAFT_ROWS=1.
+ * QUASAR_DRAFT_ROWS=2: all are asked for once the guesses stand, before the first is read (batch_in); the drafter is done by then. SSD alone, medians, 2026-12-28: 2 tokens 0.63 -> 0.47 ms, 4: 1.07 -> 0.66, 6: 1.44 -> 0.89, 8: 1.70 -> 0.87.
+ * QUASAR_DRAFT_ROWS=3: only the embeddings before the request, the engram rows while the NPU is at work on layer 0 (sc3_session_layout.h, SC3_ROWS_OFF); as 2 until the engine has said that it knows this. The default but for v79 since 2026-12-29 (NPU, 1,175 checks in real answers, by chance in every check: a check -0.34 +- 0.11 ms, outside the NPU -0.50 +- 0.03; 2: -0.18 +- 0.11, -0.14 +- 0.03; the same texts). 0: one token after the other. 4: 2 or 3 by chance (a measurement; in the step log a check with 3 has the bit of late rows, too) */
 static void dr_rows(const uint32_t *txt, uint32_t pos, uint32_t known, const uint32_t *d, uint32_t i) {
-    if (!rows_early) return;
+    if (rows_early != 1) return;
     int32_t w[3]; for (uint32_t j = 0; j < 3u; j++) w[j] = i >= j + 1u ? (int32_t)d[i - j - 1u] : i == j ? (int32_t)known : pos >= j - i ? (int32_t)txt[pos - (j - i)] : -1;
     rows_ask(w);
 }
-static void dr_rows_turn(void) { static int k = -1; if (k < 0) { const char *e = getenv("QUASAR_DRAFT_ROWS"); k = e ? atoi(e) : 0; } rows_early = turn(TURN_ROWS, k); }
+static void dr_rows_turn(void) { const int k = rows_mode(); rows_early = turn(TURN_ROWS, k) ? k == 4 ? 2 + (int)((step_no + 1u) * 2654435761u >> 27 & 1u) : k : 0; }
 /* The whole draft at once (cli/hexed/block.h): the same probabilities, a few more tokens stay (block.py: 0.2 to 0.4 %). How many tokens in out, *kept of them drafted ones; 0: judge them one by one; -1: unusable scores.
  * QUASAR_DRAFT_BLOCK=0: off */
 static int dr_block(const dr_cand (*q)[DR_K], const uint32_t *nq, const uint32_t *d, uint32_t k, uint32_t *out, uint32_t *kept) {

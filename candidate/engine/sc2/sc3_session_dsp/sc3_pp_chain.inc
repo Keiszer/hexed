@@ -37,6 +37,9 @@ static int sc3_pp_chain_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint3
         if (cl->kind == SC3_CHAIN_GDN && (cl->flags & SC3_CHAIN_F_PLE)) {
             if (y) { if ((rc = sc3_pp_hc_run(c, NULL, b.res, b.inj, y, M, cap)) != 0) return rc; sc3_pp_use(c, 0u, cap, SC3_PPH_N, SC3_PPH_N); }
             y = NULL; SC3_PP_LAP(0);
+#ifdef SC3_ROWS_WAIT
+            if ((rc = sc3_rows_wait(c, b.eng, (size_t)M * SC3_PP_ENG_B(hdr->ma_flags))) != 0) return rc;
+#endif
             if ((rc = sc3_pp_engram_run(c, b.eng, b.res, M, cap)) != 0) return rc;
             sc3_pp_use(c, 1u, cap, SC3_PPX_T_WAIT, 1u);
             SC3_PP_LAP(1);
@@ -217,7 +220,13 @@ static void sc3_pp_chain_request(struct sc3_ctx *c, const struct sc3_req *req, s
 #ifdef SC3_PP_SMALL
     c->draft_on = draft; c->carry_have = c->ahead_have = NULL; c->ahead_due = c->ahead_steps = c->code_steps = c->tops_used = c->tight_steps = 0u; c->unit_takes = c->quick_steps = 0u; c->unit_held = 0u; c->unit_keep = FEW_ASKED(SC3_FEW_UNIT_ONCE) != 0u;
 #endif
+#ifdef SC3_ROWS_WAIT
+    sc3_rows_tag = draft ? req->resid_scale_bits : 0u; rsp->reserved[5] = SC3_ROWS_DID;
+#endif
     int rc = sc3_pp_chain_run(c, req->token, req->flags, req->pos, M, cap, &at);
+#ifdef SC3_ROWS_WAIT
+    sc3_rows_tag = 0u;
+#endif
 #ifdef SC3_PP_SMALL
     c->draft_on = 0u; if (draft && rc == 0) { c->draft.pos = req->pos; c->draft.n = M; }
     if (scores && rc == 0) { const uint64_t h0 = HAP_perf_get_qtimer_count(); rc = sc3_pp_head_run(c, res, M, cap); at = 0xFFu; c->pp_use[1][3] = HAP_perf_get_qtimer_count() - h0; } /* the steps' count of the unused place: this session has no engram step */

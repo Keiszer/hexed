@@ -8086,11 +8086,11 @@ static void sc3_head_lean_out(struct sc3_ctx *c) {
 #if defined SC3_TWINS || defined SC3_CHAIN_PAIR
 #define SC3_ROWS_WAIT
 static uint32_t sc3_rows_tag; /* of the request at work: the rows come later (SC3_ROWS_OFF); 0: they are there */
-static int sc3_rows_wait(struct sc3_ctx *c) { /* 0, or an error: unreadable, or nothing after five seconds */
+static int sc3_rows_wait(struct sc3_ctx *c, const void *rows, size_t bytes) { /* 0, or an error: unreadable, or nothing after five seconds */
     const uint32_t tag = sc3_rows_tag; if (!tag) return 0;
     const void *const at = SC3_S_PTR(c, SC3_ROWS_OFF(c->hdr)); const uint64_t t0 = HAP_perf_get_qtimer_count(); sc3_rows_tag = 0u;
     for (;;) { sc3_lean_in(at, 128u); const uint32_t v = *(const volatile uint32_t *)at; if (v == tag) break; if (v == (tag | SC3_ROWS_BAD) || HAP_perf_get_qtimer_count() - t0 > 96000000ull) return -47; for (int i = 0; i < 64; i++) __asm__ __volatile__("nop"); }
-    sc3_lean_in(SC3_S_PTR(c, SC3_PLE_IN_OFF(c->hdr)), 8192u); return 0; /* written before the number */
+    sc3_lean_in(rows, bytes); return 0; /* written before the number */
 }
 #endif
 /* Engram step for one token. The pool is awake. On an error the residual and
@@ -8098,7 +8098,7 @@ static int sc3_rows_wait(struct sc3_ctx *c) { /* 0, or an error: unreadable, or 
 static int sc3_ple_run(struct sc3_ctx *c) {
     const struct sc3_header *hdr = c->hdr;
 #ifdef SC3_ROWS_WAIT
-    { const int rw = sc3_rows_wait(c); if (rw) return rw; }
+    { const int rw = sc3_rows_wait(c, SC3_S_PTR(c, SC3_PLE_IN_OFF(hdr)), 8192u); if (rw) return rw; }
 #endif
     const struct sc3_ple *p = (const struct sc3_ple *)(c->w_base + hdr->ple_off);
     const float *emb = (const float *)(SC3_S_PTR(c, SC3_PLE_IN_OFF(hdr)));
