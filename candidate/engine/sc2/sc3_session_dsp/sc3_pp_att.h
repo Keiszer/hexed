@@ -7,6 +7,7 @@
  *   keys    [block][head / 32] tiles: values of a head as inputs, positions as outputs      values  [block][head / 32] tiles: positions as inputs, values of a head as outputs
  * They go through VTCM in chunks of up to 32 blocks. A unit is 32 tokens of one query head; for every chunk it keeps the largest score, the sum of its weights and the weighted sum so far, rescaled when a
  * later chunk has a larger score, so any number of chunks gives one softmax.
+ * One token: its row is put into its block in VTCM, where the block is needed anyway, and goes back to memory from there by DMA; no STORE. Batches store through the cache and drop the lines, so none is left of them there.
  * Phases, each finished by all threads before the next: NORM; STORE the new rows; then for each key/value head and chunk LOAD and RUN; END divides by the sums and applies the gate.
  * In RUN a unit goes through its place in a ring: queries (HVX), scores (HMX), softmax (HVX), sums (HMX), added up (HVX). -551 to -556: a value is not finite (NOT_FINITE in sc3_pp_att.c). The rows of the batch are then to be written again. */
 #include "sc3_pp_vec.h"
@@ -55,7 +56,7 @@ struct sc3_ppt {
     const __fp16 *z; uint32_t qs;  /* GATE_VALUE: a gate for every value of the result, rows like those of q; qs: values from a row of q, and of z, to the next, 0: H hd */
     uint32_t apart;  /* 1: one token by the vector threads alone in any case */
     uint32_t few_from; /* query heads a key/value head from which on the matrix unit takes one token; 0: SC3_PPT_FEW */
-    uint32_t late;   /* 1: one token asks for the cache only once its own row is stored, for tests; 0: what the row does not change is on its way from the beginning */
+    uint32_t late;   /* 1: one token's row is stored in a phase of its own, as a batch's, and only what it does not change is on its way from the beginning; for tests */
     uint32_t reads;  /* 1: k and v are not there; the cache holds the rows of these tokens already */
     uint32_t v_norm; /* 1: values are normalized, too, by their own size alone */
     const float *q_norm, *k_norm;  /* [hd]; NULL: queries and keys stay as they are, only turned */
@@ -65,10 +66,10 @@ struct sc3_ppt {
     /* state */
     float *acc, *best, *gates; uint32_t first, chunks, last, kv, c0, nb, r0, units; /* first position seen by any token, a multiple of 32; the chunk at work: its first position, blocks, first unit row, units */
     atomic_int err; struct sc3_ppt_at phase, here, next, prep, soft, add, take /* pieces given out, one token */, ring[SC3_PPT_RING];
-    uint32_t one;                  /* one token by the vector threads */
+    uint32_t one, own;             /* one token by the vector threads; its own row goes back to memory from VTCM */
     uint32_t few, each, rows, rs, hs, heads; /* one token by units of query heads; units of a key/value head for 32 rows, rows, halves from a row to the next and from a head to the next, heads of a row */
     uint32_t score, sum;           /* thread 7's own */
-    struct { _Alignas(128) uint32_t phase, there, sent, ahead /* the phase whose chunk is on its way */, in, out, piece[SC3_PPT_ONE_D], wait /* one token: 19.2 MHz ticks this thread stood still for its next piece */; } th[SC3_PPT_HVX + 1u];
+    struct { _Alignas(128) uint32_t phase, there, sent, ahead /* the phase whose chunk is on its way */, gone /* transfers that have landed; sent: those that have not */, in, out, piece[SC3_PPT_ONE_D], upto[SC3_PPT_ONE_D], back[SC3_PPT_ONE_D] /* a piece is there, its place is free again, when so many have landed */, wait /* one token: 19.2 MHz ticks this thread stood still for its next piece */; } th[SC3_PPT_HVX + 1u];
 };
 int  sc3_ppt_reset(struct sc3_ppt *o);                               /* before the threads start: 0, or -77 */
 #ifndef SC3_PPT_CTL

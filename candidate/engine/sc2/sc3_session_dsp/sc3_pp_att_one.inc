@@ -44,25 +44,29 @@ static int one_piece(struct sc3_ppt *o, uint32_t tid, uint32_t i, uint32_t slot)
 }
 /* blocks of piece i, and how many of them lie before the end of a ring; the rest are at its beginning */
 INL uint32_t one_parts(const struct sc3_ppt *o, uint32_t i, uint32_t *b0, uint32_t *nb) { const uint32_t B = ONE_BLK(o->hd); *b0 = o->first / 32u + i % one_chunks(o) * B; *nb = le(B, (o->pos + 32u) / 32u - *b0); return o->wrap ? le(*nb, o->wrap / 32u - slot_of(o, *b0)) : *nb; }
-/* a thread's pieces on their way. They are given out in this order: those that end before the token's own block, for all key/value heads, then the last one of each. early: only the first kind, the row is not stored yet */
+/* a thread's pieces on their way. They are given out in this order: those that end before the token's own block, for all key/value heads, then the last one of each. early: only the first kind, the row is still to be stored */
 static int one_fill(struct sc3_ppt *o, dma_ring *r, uint32_t tid, int early) {
     const uint32_t n = o->hd / 32u, cs = one_chunks(o), old = (cs - 1u) * o->G, all = cs * o->G; const uint64_t plane = SC3_PPT_PLANE(rows_of(o), o->hd); uint32_t b0, nb; uint32_t *in = &o->th[tid].in; const uint32_t *out = &o->th[tid].out;
-    while (*in - *out < SC3_PPT_ONE_D) {
+    const uint32_t deep = le(SC3_PPT_ONE_D, (all + SC3_PPT_HVX - 1u) / SC3_PPT_HVX); /* few pieces: some for every thread */
+    while (*in - *out < deep) {
         uint32_t q = atomic_load_explicit(&o->take.v, memory_order_relaxed); if (q >= (early ? old : all)) break; if (!atomic_compare_exchange_weak_explicit(&o->take.v, &q, q + 1u, memory_order_relaxed, memory_order_relaxed)) continue;
+        if (landed(o, r, tid, o->th[tid].back[*in % SC3_PPT_ONE_D])) return -41; /* what went back to memory from this place */
         const uint32_t i = q < old ? q / (cs - 1u) * cs + q % (cs - 1u) : (q - old) * cs + cs - 1u;
         const uint32_t n1 = one_parts(o, i, &b0, &nb); const uint64_t head = i / cs * plane, at = head + (uint64_t)slot_of(o, b0) * n * TILE; uint8_t *d = ONE_SLOT(o, tid, *in);
         o->th[tid].piece[*in % SC3_PPT_ONE_D] = i; for (uint32_t k = 0; k < 2u; k++) { uint8_t *to = d + k * (SC3_PPT_ONE_B / 2u); const uint8_t *from = k ? o->vc : o->kc;
             if (!gg_push2d(r, (dma_addr_t)(uintptr_t)to, (dma_addr_t)(uintptr_t)(from + at), TILE, TILE, TILE, n1 * n)) return -41; o->th[tid].sent++;
             if (n1 < nb) { if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(to + (size_t)n1 * n * TILE), (dma_addr_t)(uintptr_t)(from + head), TILE, TILE, TILE, (nb - n1) * n)) return -41; o->th[tid].sent++; } }
-        (*in)++;
+        o->th[tid].upto[*in % SC3_PPT_ONE_D] = ALL_SENT(o, tid); (*in)++;
     }
     return 0;
 }
 static int one_step(struct sc3_ppt *o, dma_ring *r, uint32_t tid) {
-    uint32_t b0, nb; const uint32_t *in = &o->th[tid].in; uint32_t *out = &o->th[tid].out; if (one_fill(o, r, tid, 0)) return -41;
+    const uint32_t *in = &o->th[tid].in; uint32_t *out = &o->th[tid].out; if (one_fill(o, r, tid, 0)) return -41;
     if (*in == *out) return 2;
-    const uint32_t t0 = ticks(); for (uint32_t k = one_parts(o, o->th[tid].piece[*out % SC3_PPT_ONE_D], &b0, &nb) < nb ? 4u : 2u; k; k--) { if (gg_pop_timeout(r, 2000000ull) <= 0) return -41; o->th[tid].sent--; } o->th[tid].wait += ticks() - t0;
-    const int rc = one_piece(o, tid, o->th[tid].piece[*out % SC3_PPT_ONE_D], *out); (*out)++; return rc;
+    const uint32_t s = *out % SC3_PPT_ONE_D, i = o->th[tid].piece[s], cs = one_chunks(o), t0 = ticks(); if (landed(o, r, tid, o->th[tid].upto[s])) return -41; o->th[tid].wait += ticks() - t0;
+    int rc = 1; if (o->own && !o->reads && i % cs == cs - 1u) { uint32_t b0, nb; one_parts(o, i, &b0, &nb); uint8_t *k = ONE_SLOT(o, tid, s) + (size_t)(nb - 1u) * (o->hd / 32u) * TILE; /* the last block is the token's own */
+        rc = own_store(o, r, tid, i / cs, k, k + SC3_PPT_ONE_B / 2u, 16u); o->th[tid].back[s] = ALL_SENT(o, tid); }
+    if (rc > 0) rc = one_piece(o, tid, i, *out); (*out)++; return rc;
 }
 /* head h: its pieces in the order of the positions, divided by the sum of all weights, times the gate */
 static void one_join(struct sc3_ppt *o, uint32_t h) {

@@ -56,16 +56,16 @@ static __attribute__((noinline)) float dot(const __fp16 *x, const float *w, uint
     for (uint32_t i = 0; i < W / 64u; i++) { const HVX_VectorPair p = wide(a[i]); s = ADD(s, MUL(Q6_V_lo_W(p), b[2u * i])); t = ADD(t, MUL(Q6_V_hi_W(p), b[2u * i + 1u])); }
     return vsum(ADD(s, t));
 }
-/* few tokens: their heads are shared out, too, and the gates' weights fetched ahead (128 KB for 16 heads of width 2,048) */
-#define PARTS(o) ((o)->M < SC3_PPT_HVX ? 8u : 1u)
+/* few tokens: every head by itself, query heads first, and the gates' weights fetched ahead (128 KB for 16 heads of width 2,048) */
+#define PARTS(o) ((o)->M < SC3_PPT_HVX ? (o)->H + ((o)->reads ? 0u : (o)->G) : 1u)
 static int norm_token(struct sc3_ppt *o, uint32_t i, uint32_t tid) {
-    const uint32_t n = PARTS(o), t = i / n, k = i % n, h0 = o->H * k / n, h1 = o->H * (k + 1u) / n; if (n > 1u && o->gate == SC3_PPT_GATE_HEAD) for (uint32_t h = h0; h < h1; h++) l2f(o->gate_w + (size_t)h * o->W, 128u, 128u, o->W / 32u);
+    const uint32_t n = PARTS(o), t = i / n, k = i % n, h0 = n > 1u ? le(k, o->H) : 0u, h1 = n > 1u ? le(k + 1u, o->H) : o->H, g0 = n > 1u ? k - h0 : 0u, g1 = n > 1u ? k + 1u - h1 : o->G; if (n > 1u && o->gate == SC3_PPT_GATE_HEAD) for (uint32_t h = h0; h < h1; h++) l2f(o->gate_w + (size_t)h * o->W, 128u, 128u, o->W / 32u);
     HVX_Vector *y = (HVX_Vector *)(o->vtcm + SC3_PPT_UNITS + tid * 4096u); const float *cs = o->rope + (size_t)t * o->rot;
     for (uint32_t h = h0; h < h1; h++) if (!norm_turn(o->q + (size_t)t * o->qs + h * o->hd, o->q_norm, cs, o->hd, o->rot, o->eps, o->scale, y)) return NOT_FINITE(1);
     if (o->reads) goto gates;
-    for (uint32_t g = o->G * k / n; g < o->G * (k + 1u) / n; g++) if (!norm_turn(o->k + ((size_t)t * o->G + g) * o->hd, o->k_norm, cs, o->hd, o->rot, o->eps, 1.0f, y)) return NOT_FINITE(2);
+    for (uint32_t g = g0; g < g1; g++) if (!norm_turn(o->k + ((size_t)t * o->G + g) * o->hd, o->k_norm, cs, o->hd, o->rot, o->eps, 1.0f, y)) return NOT_FINITE(2);
     if (o->v_norm) { HVX_Vector *one = y + 16; for (uint32_t i = 0; i < o->hd / 32u; i++) one[i] = fl(1.0f); /* y takes 512 floats at most, half of the thread's place */
-        for (uint32_t g = o->G * k / n; g < o->G * (k + 1u) / n; g++) if (!norm_turn((__fp16 *)o->v + ((size_t)t * o->G + g) * o->hd, (const float *)one, cs, o->hd, 0u, o->eps, 1.0f, y)) return NOT_FINITE(4); }
+        for (uint32_t g = g0; g < g1; g++) if (!norm_turn((__fp16 *)o->v + ((size_t)t * o->G + g) * o->hd, (const float *)one, cs, o->hd, 0u, o->eps, 1.0f, y)) return NOT_FINITE(4); }
 gates:
     if (o->gate == SC3_PPT_GATE_HEAD) for (uint32_t h = h0; h < h1; h++) { const float z = dot(o->x + (size_t)t * o->W, o->gate_w + (size_t)h * o->W, o->W); if (bad(z)) return NOT_FINITE(3); o->gates[t * 32u + h] = z >= 0.0f ? 1.0f / (1.0f + small_exp(-z)) : small_exp(z) / (1.0f + small_exp(z)); }
     if (o->gate == SC3_PPT_GATE_VALUE) { const HVX_Vector e = Q6_Vh_vsplat_R(0x7FFF), *z = (const HVX_Vector *)(o->z + (size_t)t * o->qs); HVX_Vector m = Q6_V_vzero(); for (uint32_t i = h0 * o->hd / 64u; i < h1 * o->hd / 64u; i++) m = Q6_Vh_vmax_VhVh(m, Q6_V_vand_VV(z[i], e)); for (uint32_t r = 64u; r > 1u; r /= 2u) m = Q6_Vh_vmax_VhVh(m, Q6_V_vror_VR(m, r)); if ((Q6_R_vextract_VR(m, 0) & 0xFFFF) >= 0x7C00) return NOT_FINITE(3); }
@@ -75,14 +75,18 @@ gates:
 /* where block b of 32 positions lies in a plane, in blocks */
 INL uint32_t rows_of(const struct sc3_ppt *o) { return o->wrap ? o->wrap : o->seq_max; }
 INL uint32_t slot_of(const struct sc3_ppt *o, uint32_t b) { return o->wrap ? b % (o->wrap / 32u) : b; }
-/* position c of a block: keys as pairs of values, one in every line of the tiles; values as every other half of one line a tile. 0: a value is not finite */
-static __attribute__((noinline)) int store_row(uint16_t *restrict kt, uint16_t *restrict vt, const uint16_t *restrict k, const uint16_t *restrict v, uint32_t c, uint32_t n) {
-    uint32_t *a = (uint32_t *)kt + c; const uint32_t *p = (const uint32_t *)k; for (uint32_t t = 0; t < n; t++) for (uint32_t j = 0; j < 16u; j++) a[t * 512u + j * 32u] = p[t * 16u + j];
-    HVX_Vector *b = (HVX_Vector *)vt + c / 2u, top = Q6_V_vzero(); const HVX_Vector *q = (const HVX_Vector *)v, mag = Q6_Vh_vsplat_R(0x7FFF), keep = Q6_V_vsplat_R(c & 1u ? 0x0000FFFF : (int32_t)0xFFFF0000u);
+/* position c of a block. Values: every other half of one line a tile, tiles `step` lines apart. 0: a value is not finite */
+INL int store_values(HVX_Vector *restrict b, const uint16_t *restrict v, uint32_t c, uint32_t n, uint32_t step) {
+    HVX_Vector top = Q6_V_vzero(); const HVX_Vector *q = (const HVX_Vector *)v, mag = Q6_Vh_vsplat_R(0x7FFF), keep = Q6_V_vsplat_R(c & 1u ? 0x0000FFFF : (int32_t)0xFFFF0000u); b += c / 2u;
     for (uint32_t t = 0; t < n; t += 2u) { const HVX_Vector x = q[t / 2u]; const HVX_VectorPair w = Q6_Wuw_vunpack_Vuh(x); HVX_Vector l = Q6_V_lo_W(w), h = Q6_V_hi_W(w); if (c & 1u) { l = Q6_Vw_vasl_VwR(l, 16); h = Q6_Vw_vasl_VwR(h, 16); }
-        b[t * 16u] = Q6_V_vor_VV(Q6_V_vand_VV(b[t * 16u], keep), l); b[(t + 1u) * 16u] = Q6_V_vor_VV(Q6_V_vand_VV(b[(t + 1u) * 16u], keep), h); top = Q6_Vh_vmax_VhVh(top, Q6_V_vand_VV(x, mag)); }
+        b[t * step] = Q6_V_vor_VV(Q6_V_vand_VV(b[t * step], keep), l); b[(t + 1u) * step] = Q6_V_vor_VV(Q6_V_vand_VV(b[(t + 1u) * step], keep), h); top = Q6_Vh_vmax_VhVh(top, Q6_V_vand_VV(x, mag)); }
     for (int r = 64; r >= 2; r >>= 1) top = Q6_Vh_vmax_VhVh(top, Q6_V_vror_VR(top, r));
     return ((uint32_t)Q6_R_vextract_VR(top, 0) & 0xFFFFu) < 0x7C00u;
+}
+/* and keys: pairs of values, one in every line of the tiles */
+static __attribute__((noinline)) int store_row(uint16_t *restrict kt, uint16_t *restrict vt, const uint16_t *restrict k, const uint16_t *restrict v, uint32_t c, uint32_t n) {
+    uint32_t *a = (uint32_t *)kt + c; const uint32_t *p = (const uint32_t *)k; for (uint32_t t = 0; t < n; t++) for (uint32_t j = 0; j < 16u; j++) a[t * 512u + j * 32u] = p[t * 16u + j];
+    return store_values((HVX_Vector *)vt, v, c, n, 16u);
 }
 static int store_block(struct sc3_ppt *o, uint32_t b, uint32_t g0, uint32_t g1) { /* the key/value heads g0 to g1 - 1 */
     const uint32_t n = o->hd / 32u, p0 = b * 32u < o->pos ? o->pos : b * 32u, p1 = le(b * 32u + 32u, o->pos + o->M), at = slot_of(o, b); const uint64_t plane = SC3_PPT_PLANE(rows_of(o), o->hd);
@@ -96,6 +100,22 @@ static int store_block(struct sc3_ppt *o, uint32_t b, uint32_t g0, uint32_t g1) 
         for (uint32_t t = 0; t < n; t++) qurt_mem_cache_clean((qurt_addr_t)((uintptr_t)vt + (size_t)t * TILE + l0 * 128u), (l1 - l0) * 128u, QURT_MEM_CACHE_FLUSH_INVALIDATE, QURT_MEM_DCACHE);
     }
     return 1;
+}
+/* one token's row into its block in VTCM, with vectors alone: single loads and stores are slow there */
+static __attribute__((noinline)) int own_row(HVX_Vector *restrict kt, HVX_Vector *restrict vt, const uint32_t *restrict k, const uint16_t *restrict v, uint32_t c, uint32_t n, uint32_t step) { SC3_LOOP_SHIFT
+    static const int32_t iota[32] __attribute__((aligned(128))) = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31 };
+    const HVX_VectorPred at = Q6_Q_vcmp_eq_VwVw(*(const HVX_Vector *)iota, Q6_V_vsplat_R(c)); for (uint32_t i = 0; i < 16u * n; i++) kt[i] = Q6_V_vmux_QVV(at, Q6_V_vsplat_R(k[i]), kt[i]);
+    return store_values(vt, v, c, n, step);
+}
+/* until this many of the thread's transfers have landed */
+#define ALL_SENT(o, tid) ((o)->th[tid].gone + (o)->th[tid].sent)
+static int landed(struct sc3_ppt *o, dma_ring *r, uint32_t tid, uint32_t upto) { for (; (int32_t)(upto - o->th[tid].gone) > 0; o->th[tid].gone++, o->th[tid].sent--) if (gg_pop_timeout(r, 2000000ull) <= 0) return -41; return 0; }
+/* key/value head g of one token: the row into the block, which has just landed at kt and vt, and the block back to memory. Tiles of values lie `step` lines apart */
+static int own_store(struct sc3_ppt *o, dma_ring *r, uint32_t tid, uint32_t g, uint8_t *kt, uint8_t *vt, uint32_t step) {
+    const uint32_t n = o->hd / 32u, c = o->pos % 32u, line = c / 2u * 128u; const uint64_t at = g * SC3_PPT_PLANE(rows_of(o), o->hd) + (uint64_t)slot_of(o, o->pos / 32u) * n * TILE;
+    if (!own_row((HVX_Vector *)kt, (HVX_Vector *)vt, (const uint32_t *)(o->k + (size_t)g * o->hd), (const uint16_t *)(o->v + (size_t)g * o->hd), c, n, step)) return NOT_FINITE(4);
+    SYNC(); if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(o->kc + at), (dma_addr_t)(uintptr_t)kt, TILE, TILE, TILE, n)) return -41; o->th[tid].sent++;
+    if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(o->vc + at + line), (dma_addr_t)(uintptr_t)(vt + line), 128u, step * 128u, TILE, n)) return -41; o->th[tid].sent++; return 1;
 }
 /* ---- a unit ---- */
 INL uint32_t row_of(const struct sc3_ppt *o, uint32_t u) { return o->r0 + u / o->each; }
@@ -184,6 +204,7 @@ int sc3_ppt_reset(struct sc3_ppt *o) {
     o->first = o->window && o->pos + 1u > o->window ? (o->pos + 1u - o->window) & ~31u : 0u; o->chunks = (end - o->first + SC3_PPT_BLK * 32u - 1u) / (SC3_PPT_BLK * 32u); o->last = 2u + 2u * o->G * o->chunks;
     if (o->wrap && (o->wrap % 32u || !o->window || end - o->first > o->wrap)) return -77; /* a batch must not overwrite what its first token still sees */
     if (o->one) { o->last = 3u; o->gates = one_place(o, one_chunks(o), 0u); }
+    o->own = (o->one || o->few) && !o->late;
     atomic_store(&o->err, 0); atomic_store(&o->phase.v, 0u); atomic_store(&o->here.v, 0u); atomic_store(&o->next.v, 0u); atomic_store(&o->take.v, 0u); o->score = o->sum = 0u; memset(o->th, 0, sizeof o->th); return 0;
 }
 void sc3_ppt_fail(struct sc3_ppt *o, int rc) { int z = 0; atomic_compare_exchange_strong(&o->err, &z, rc); }
@@ -217,17 +238,19 @@ static int load_start(struct sc3_ppt *o, dma_ring *r, uint32_t tid, uint32_t p) 
 }
 static int load_blocks(struct sc3_ppt *o, dma_ring *r, uint32_t tid, uint32_t p) {
     if (o->th[tid].ahead != p && load_start(o, r, tid, p)) return -41; const uint32_t t0 = ticks();
-    for (; o->th[tid].sent; o->th[tid].sent--) if (gg_pop_timeout(r, 2000000ull) <= 0) return -41;
-    o->th[tid].wait += ticks() - t0; return 2;
+    if (landed(o, r, tid, ALL_SENT(o, tid))) return -41; o->th[tid].wait += ticks() - t0; if (!o->own || o->reads) return 2;
+    const uint32_t i = (p - 2u) / 2u, b = o->pos / 32u - o->c0 / 32u, n = o->hd / 32u; if (i % o->chunks != o->chunks - 1u || b % SC3_PPT_HVX != tid) return 2; /* the token's own block came to this thread */
+    uint8_t *k = room_of(o, p); const int rc = own_store(o, r, tid, i / o->chunks, k + (size_t)b * n * TILE, k + SC3_PPT_KV_B(o->hd) + (size_t)b * TILE, o->nb * 16u); return rc < 0 ? rc : 2;
 }
 static int step(struct sc3_ppt *o, dma_ring *r, uint32_t tid, uint32_t p) {
     const uint32_t k = kind(o, p); if (tid == SC3_PPT_HVX) return k == SC3_PPT_RUN ? run_matrix(o) : 2;
     if (k == SC3_PPT_LOAD) return o->units || o->few ? load_blocks(o, r, tid, p) : 2;
     if (k == SC3_PPT_RUN) { if (o->few && p + 1u < o->last && o->th[tid].ahead != p + 1u && load_start(o, r, tid, p + 1u)) return -41; return run_vector(o); }
     if (k == SC3_PPT_ONE) return one_step(o, r, tid);
-    if (k == SC3_PPT_NORM && !o->late) { /* what this token's row does not change may come now: with units of query heads the first chunk, if the row does not lie in it, else whole pieces */
-        if (o->few && o->chunks > 1u && o->th[tid].ahead != 2u && load_start(o, r, tid, 2u)) return -41;
-        if (o->one && one_fill(o, r, tid, 1)) return -41; }
+    if (k == SC3_PPT_NORM) { /* one token's first chunk or pieces may come now; if its row is to be stored in memory first, only what that does not change */
+        if (o->few && (o->own || o->chunks > 1u) && o->th[tid].ahead != 2u && load_start(o, r, tid, 2u)) return -41;
+        if (o->one && one_fill(o, r, tid, !o->own)) return -41; }
+    if (k == SC3_PPT_END && landed(o, r, tid, ALL_SENT(o, tid))) return -41; /* the token's row is in memory before anybody can ask for it */
     const uint32_t i = atomic_fetch_add_explicit(&o->next.v, 1u, memory_order_relaxed);
     if (k == SC3_PPT_NORM) return i < o->M * PARTS(o) ? norm_token(o, i, tid) : 2;
     if (k == SC3_PPT_STORE && o->reads) return 2;
@@ -244,7 +267,7 @@ int sc3_ppt_poll(struct sc3_ppt *o, dma_ring *r, uint32_t tid) {
     rc = step(o, r, tid, *p); if (rc < 0) { sc3_ppt_fail(o, rc); return rc; } if (rc != 2) return rc;
     *there = 1u; SYNC();
     if (atomic_fetch_add_explicit(&o->here.v, 1u, memory_order_acq_rel) == SC3_PPT_HVX) { /* the last one prepares the next phase */
-        const uint32_t q = now + 1u; atomic_store_explicit(&o->next.v, 0u, memory_order_relaxed); if (kind(o, q) == SC3_PPT_LOAD) { chunk_of(o, q); atomic_store_explicit(&o->prep.v, 0u, memory_order_relaxed); atomic_store_explicit(&o->soft.v, 0u, memory_order_relaxed); atomic_store_explicit(&o->add.v, 0u, memory_order_relaxed); for (uint32_t i = 0; i < SC3_PPT_RING; i++) atomic_store_explicit(&o->ring[i].v, 0u, memory_order_relaxed); o->score = o->sum = 0u; }
+        const uint32_t q = now + 1u + (now == SC3_PPT_NORM && o->own); /* no STORE */ atomic_store_explicit(&o->next.v, 0u, memory_order_relaxed); if (kind(o, q) == SC3_PPT_LOAD) { chunk_of(o, q); atomic_store_explicit(&o->prep.v, 0u, memory_order_relaxed); atomic_store_explicit(&o->soft.v, 0u, memory_order_relaxed); atomic_store_explicit(&o->add.v, 0u, memory_order_relaxed); for (uint32_t i = 0; i < SC3_PPT_RING; i++) atomic_store_explicit(&o->ring[i].v, 0u, memory_order_relaxed); o->score = o->sum = 0u; }
         atomic_store_explicit(&o->here.v, 0u, memory_order_relaxed); put(&o->phase, q);
     }
     return 1;
