@@ -14,6 +14,28 @@ Odin 3 Portal, IQ2_XXS, context 32,768, 4-bit cache; a test build of the engine 
 
 On the X2 Elite pre.4 has not been measured under the conditions below; the figures there are from earlier versions.
 
+## v0.1.0-pre.4 against pre.3 on the X2 Elite
+
+The published packages, one start each, 2026-12-28: IQ3_S, 8-bit cache, context 32,768, batches of 4,096, with the drafter, processor limited to 4.03 GHz
+(not the 2.8 GHz of the older tables).
+
+| Test | pre.3 | pre.4 |
+|---|---|---|
+| Reading 9,909 tokens (tokens per second) | 2,159 | 2,234 |
+| Ten answers of 400 tokens, total time | 65.8 s | 64.9 s |
+
+Writing with the drafter, tokens per second, average of two rounds:
+
+| Question | pre.3 | pre.4 |
+|---|---|---|
+| Story | 54.2 | 54.9 |
+| Code | 77.4 | 68.4 |
+| Facts | 56.2 | 60.1 |
+| List | 74.2 | 79.3 |
+| Long prompt | 90.7 | 91.9 |
+
+The two versions write different texts, which changes how many drafted tokens are kept: do not read these rows as one version drafting faster than the other.
+
 ## v0.1.0-pre.3 on the X2 Elite
 
 Quasar IQ3_S, processor limited to 2.8 GHz, engram table read from the SSD.
