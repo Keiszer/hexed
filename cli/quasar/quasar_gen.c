@@ -571,7 +571,6 @@ static void session_main(const char *so, const char *pack, const char *head) { /
             if (await(&sh->go[k], n)) break; /* behind an early one, too: the session in front writes down its times, or has to say that something failed. Then its tag is missing, and the early request has come back as too early */
         } else if (w_) break;
         else if (sh->keep == n && !hs->cmd && sh->head != 3u) { if (atomic_load(&sh->soon[k - 1]) == n) n_first++; else n_unsaid++; }
-        cores_turn(n);
         if (hs->cmd) { hs_child(); continue; }
 #ifdef HE_DRAFT
         if (sh->head == 3u) { if (!last) { say(&sh->go[k + 1], n); continue; } /* the last session drafts; the others only pass it on, so that all count the same */ const int st = dr_child(&r); if (st) { sh->status = st; sh->aux = r.aux; sh->layer = 0; sh->failed = (uint32_t)k; } say(&sh->go[0], n); dr_ahead(); continue; }
@@ -603,7 +602,7 @@ static int emb_fd; static uint32_t emb_n; /* rows of the table */ static uint64_
 /* time outside the DSP, per token: the embedding and engram rows; what the requests cost around the DSP's own time (first session, all others); all hops between processes */
 static double *gap[4]; static uint32_t n_gap, g_nids;
 static void gap_part(const char *who, uint32_t lo, uint32_t hi) { static const char *const n[4] = { "rows", "request 1", "other requests", "hops" }; const uint32_t k = hi - lo; if (hi <= lo) return; printf("OUTSIDE DSP us, %d sessions, %s, median (p95) of %u:", NS, who, k); for (int i = 0; i < 4; i++) { qsort(gap[i] + lo, k, 8, cmpd); printf(" %s %.0f (%.0f)", n[i], gap[i][lo + k/2], gap[i][hi - 1 - k/20]); } printf("\n"); }
-static void gap_line(void) { const uint32_t p = n_gap < g_nids ? n_gap : g_nids; gap_part("prompt", 1, p); gap_part("answer", p, n_gap); cores_report(stdout); n_gap = 0; }
+static void gap_line(void) { const uint32_t p = n_gap < g_nids ? n_gap : g_nids; gap_part("prompt", 1, p); gap_part("answer", p, n_gap); n_gap = 0; }
 /* The prompt's rows, read ahead by a helper thread while the engine loads and runs: at most PRE_WIN tokens ahead, or two batches if that is more, in a ring: with less than a batch the DSP would wait for the SSD in the middle of one. */
 #ifndef PRE_WIN
 #define PRE_WIN 4096u
@@ -619,7 +618,7 @@ static void rows_ask(const int32_t w[3]) { /* w[0]: a token that is read soon, w
     uint32_t r[SC3_PLE_HEADS]; if (sc3_ple_rows(&ple.k, w, r)) return;
     (void)posix_fadvise(emb_fd, (off_t)(emb_at + (uint32_t)w[0] * emb_row), (off_t)emb_row, POSIX_FADV_WILLNEED); for (int h = 0; h < SC3_PLE_HEADS; h++) if (r[h] < ple.n_rows) (void)posix_fadvise(ple.fd, (off_t)(ple.data + r[h] * ple.row_bytes), (off_t)ple.row_bytes, POSIX_FADV_WILLNEED); }
 static void pre_ask(uint32_t i) { int32_t w[3]; last_three(w, g_ids, i + 1u); rows_ask(w); }
-static void *pre_main(void *u) { (void)u; uint32_t asked = pre.at; int32_t w[3]; uint32_t rows[SC3_PLE_HEADS]; last_three(w, g_ids, hs_fault() == 98 ? 0u : pre.at);
+static void *pre_main(void *u) { (void)u; cores_helper(); uint32_t asked = pre.at; int32_t w[3]; uint32_t rows[SC3_PLE_HEADS]; last_three(w, g_ids, hs_fault() == 98 ? 0u : pre.at);
     for (uint32_t i = pre.at; i < pre.n && !atomic_load(&pre.stop); i++) { w[2] = w[1]; w[1] = w[0]; w[0] = (int32_t)g_ids[i]; const size_t k = i % pre.w;
         while (i - atomic_load(&pre.used) >= pre.w && !atomic_load(&pre.stop)) usleep(200);
         if (atomic_load(&pre.stop)) break;
@@ -676,7 +675,7 @@ have:
     return 0;
 }
 static int tokens_in(const uint32_t *tok, uint32_t n, uint32_t pos, int head) { /* n = 1, or 2: at pos and pos + 1. 0; -1 engine failure */
-    cores_turn(n_go + 1u); const double g0 = us(); struct sc3_rsp r; uint8_t *b = S.b[3]; float *res = (float *)(b + SC3_HC_RES_OFF(H)), *res2 = (float *)(b + SC3_HC_TOK_OFF(H));
+    const double g0 = us(); struct sc3_rsp r; uint8_t *b = S.b[3]; float *res = (float *)(b + SC3_HC_RES_OFF(H)), *res2 = (float *)(b + SC3_HC_TOK_OFF(H));
     late_may = n == 1u; const int rows_rc = rows_in(tok[0], pos, res, (float *)(b + SC3_PLE_IN_OFF(H)), 0); late_may = 0; if (rows_rc || (n == 2u && rows_in(tok[1], pos + 1u, res2, (float *)(b + SC3_PLE_IN2_OFF(H)), 0))) return -1;
     watch_set(); const double g1 = us(); const int on = n == 1u && early_on(); sh->keep = on ? n_go + 1u : 0u;
     if (on) { sh->n = 1u; sh->pos = pos; sh->head = (uint32_t)head; early_k = SC3_EARLY_PASS | early_tag(0, n_go + 1u); } /* before the request: the next session may send its own while this one is at work */
@@ -690,7 +689,7 @@ static int tokens_in(const uint32_t *tok, uint32_t n, uint32_t pos, int head) { 
     if (sh->status) { printf("layers %d-%d: position %u status %d aux %u layer %u\n", g_lo[sh->failed], g_hi[sh->failed], pos, sh->status, sh->aux, sh->layer); return -1; }
     double d = 0, h = 0; for (int k = 1; k < NS; k++) { d += sh->dsp[k]; h += sh->host[k]; }
     if (n_gap < KV_CAP) { gap[0][n_gap] = g1 - g0; gap[1][n_gap] = q1; gap[2][n_gap] = h - d; gap[3][n_gap++] = us() - g2 - h; }
-    if (n == 1u) { cores_note(us() - g0 - d - q0); early_note(on, 1u, us() - g0); step_from = g0; step_note(1u, us() - g0, d + q0, g1 - g0); }
+    if (n == 1u) { early_note(on, 1u, us() - g0); step_from = g0; step_note(1u, us() - g0, d + q0, g1 - g0); }
     t_dsp += d; if (g_times) { const double v[2] = { d + q0, us() - g0 }; if (fwrite(v, 8, 2, g_times) != 2) { printf("times: disk full\n"); return -1; } }
     return 0;
 }
@@ -1236,7 +1235,7 @@ int main(int argc, char **argv) {
     he.log = logp ? fopen(logp, "w+") : tmpfile(); if (!he.out || !he.log || lbad) return refuse("%s", logp ? "--log: cannot write there" : "cannot set up output");
     struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = on_stop; sigaction(SIGINT, &sa, NULL); sigaction(SIGTERM, &sa, NULL); signal(SIGPIPE, SIG_IGN);
     sh = mmap(NULL, sizeof *sh, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); if (sh == MAP_FAILED) return refuse("out of memory");
-    if (cores_open()) return refuse("QUASAR_FAST_CORES: 0, 1 or a number of requests");
+    if (cores_open()) return refuse("HEXED_CORES: auto, off, turns or how many at most");
     { const char *h = getenv("QUASAR_GEN_HOP"); g_fast = !h || strcmp(h, "old"); } if (g_fast) prctl(PR_SET_TIMERSLACK, 1000ul); sh->want = !g_fast || scores || he.temp > 0 || getenv("QUASAR_DFLASH") || getenv("QUASAR_DRAFT_TEXT"); sh->some = !scores && !(he.temp > 0);
     g_parent = getpid(); sh->n_prompt = g_nids; pf_next(); { const char *f = getenv("QUASAR_TIMES"); if (f && !(g_times = fopen(f, "wbx"))) return refuse("QUASAR_TIMES: cannot create %s", f); }
     if (!far_ok) room_for = room_guard;
@@ -1247,7 +1246,7 @@ int main(int argc, char **argv) {
             close(hx.fd); hx.fd = -1; /* or hexed would not see that the first process has ended */
 #endif
             signal(SIGINT, SIG_IGN); signal(SIGTERM, SIG_IGN); if (dup2(fileno(g_slog[k]), 1) < 0) _exit(1); setvbuf(stdout, NULL, _IOLBF, 0); session_main(lib, pk[k], pk[NS]); }
-        g_kid[k] = c; }
+        g_kid[k] = c; cores_child(c); }
     if (g_tight) g_planned = hp_session(&hpm, g_lo[0], g_hi[0], g_ctx * 256ull, 0);
     he.clean = 1; if (dup2(fileno(he.log), 1) < 0) return 1; setvbuf(stdout, NULL, _IOLBF, 0); fflush(stdout); /* what was printed before (settings in turns) is still in a buffer: only behind a flush glibc goes over to lines */ atexit(on_exit_); g_armed = 1; ssd_begin(awake); printf("SSD %s\n", ssd_busy() ? "kept awake" : awake == SSD_OFF ? "left alone" : "may sleep: no helper"); if (!serve) pre_start();
 #ifdef HEXED_ENGINE

@@ -126,6 +126,7 @@ static int hx_serve(void) {
     hx_fault();
 #endif
     if (!(co.ids = malloc(((size_t)g_ctx + 1u) * 4u))) DIE("out of memory");
+    if (cores_open()) DIE("HEXED_CORES: auto, off, turns or how many at most"); for (uint32_t k = 0; k + 1u < n_parts; k++) cores_child(hp[k].pid);
     hx_make_room(); atomic_store(&hx.loading, 1); const int told = !pthread_create(&hx.t, NULL, hx_loader, NULL); const int bad = open_all(); atomic_store(&hx.loading, 0); if (told) pthread_join(hx.t, NULL); if (bad) return 1;
     const struct hx_ready r = { HX_VERSION, ml.vocab, g_ctx, 1u, g_fit, 0u }; int rc = 0; if (hx_out(HX_READY, 0, &r, sizeof r, NULL, 0)) hx.end = 1;
     while (!rc && !hx.end && !g_stop) {
@@ -134,7 +135,7 @@ static int hx_serve(void) {
         uint8_t *b = malloc((size_t)h.bytes + 1u); if (!b || (h.bytes && hx_read(hx.fd, b, h.bytes))) { free(b); break; }
         if (h.type == HX_QUIT) hx.end = 1; else if (h.type == HX_FORGET) rc = hx_empty();
         else if (h.type == HX_GENERATE && h.bytes >= sizeof(struct hx_generate)) { struct hx_generate g; memcpy(&g, b, sizeof g);
-            if (g.slot || h.bytes != sizeof g + (uint64_t)g.tokens * 4u) { const struct hx_done d = { .why = HX_ERROR }; hx_done(h.request, d, "a damaged request"); } else rc = hx_generate(h.request, &g, (const uint32_t *)(const void *)(b + sizeof g)); }
+            if (g.slot || h.bytes != sizeof g + (uint64_t)g.tokens * 4u) { const struct hx_done d = { .why = HX_ERROR }; hx_done(h.request, d, "a damaged request"); } else { cores_begin(); rc = hx_generate(h.request, &g, (const uint32_t *)(const void *)(b + sizeof g)); cores_end(); } }
         free(b); }
     return close_all() | rc;
 }

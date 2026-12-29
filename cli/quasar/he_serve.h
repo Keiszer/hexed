@@ -24,7 +24,7 @@ static struct { int fd, slots, now, end; uint32_t order, vocab; uint64_t total; 
 /* A draft brings several tokens at once. They go out one by one, spread over the time the next step takes: the first at once, the last shortly before the next ones come */
 static struct { pthread_t t; pthread_mutex_t m; pthread_cond_t c; uint32_t id[DR_M + 1], at, n; double due[DR_M + 1], last; uint64_t req; int on, gone, end; } hxp = { .m = PTHREAD_MUTEX_INITIALIZER };
 static void hx_pace_one(void) { hxp.gone |= hx_out(HX_TOKENS, hxp.req, &hxp.id[hxp.at], 4, NULL, 0) != 0; hxp.at++; } /* with hxp.m held */
-static void *hx_pace_main(void *u) { (void)u; pthread_mutex_lock(&hxp.m);
+static void *hx_pace_main(void *u) { (void)u; cores_helper(); pthread_mutex_lock(&hxp.m);
     while (!hxp.end) { if (hxp.at == hxp.n) { pthread_cond_wait(&hxp.c, &hxp.m); continue; }
         const double w = hxp.due[hxp.at]; if (us() < w) { const struct timespec t = { (time_t)(w / 1e6), (long)(fmod(w, 1e6) * 1e3) }; pthread_cond_timedwait(&hxp.c, &hxp.m, &t); continue; } /* looks again: others may have come meanwhile */
         hx_pace_one(); }
@@ -227,7 +227,7 @@ static int hx_serve(uint32_t vocab) { /* after all sessions have loaded. 0, or 1
         else if (h.type == HX_FORGET && h.bytes == sizeof(struct hx_forget)) { struct hx_forget f; memcpy(&f, b, sizeof f); if (f.slot < (uint32_t)hx.slots) { hx_drop(hxc + f.slot); if ((int)f.slot == hx.now && hs_run(HS_EMPTY)) rc = 1; } }
         else if (h.type == HX_GENERATE && h.bytes >= sizeof(struct hx_generate)) { struct hx_generate g; memcpy(&g, b, sizeof g);
             if (g.slot >= (uint32_t)hx.slots || h.bytes != sizeof g + (uint64_t)g.tokens * 4u) { const struct hx_done d = { .why = HX_ERROR }; hx_done(h.request, d, "a damaged request"); }
-            else rc = hx_generate(h.request, &g, (const uint32_t *)(const void *)(b + sizeof g)); }
+            else { cores_begin(); rc = hx_generate(h.request, &g, (const uint32_t *)(const void *)(b + sizeof g)); cores_end(); } }
         free(b);
     }
     return rc;

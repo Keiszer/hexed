@@ -1,32 +1,55 @@
-/* he_cores.h: the threads that hand a token from one NPU session to the next, on the fast cores. In power-saving profiles Linux may prefer the slow ones, and a token waits for these threads about five times.
- * QUASAR_FAST_CORES: 0 off (default); 1 on; N >= 2: on and off in turns of N requests, to compare within one answer. Cores the user did not allow (taskset) are never taken. Test: test/cores_test.c */
+/* he_cores.h: which processor cores the engine works on, and how they stay awake while it answers. A token is handed from process to process about five times; each time a core has to wake up and see it.
+ * The rule: up to HC_MOST cores of one kind, the fastest kind that has at least two. A single prime core above the others (many phone chips) is left out, and kinds are never mixed: measured in docs/development.md, "Cores".
+ * Cores of one kind are within 10 % of the best of them by the kernel's cpu_capacity, or by the highest clock where that says nothing. Cores the user (taskset) or the power profile does not allow are never taken; that is asked again
+ * before every request, so a change of the profile is followed. Loading uses all cores as before.
+ * Each process that runs a part of the model on the NPU has cores of its own among them: it watches for its answer, and two that watch on one core wait for each other's time slice (0.5 to 0.9 ms a token, 2026-12-29).
+ * HEXED_CORES: auto (default), off, 1 to 64 (at most so many; 1 also takes a single one), turns (tests: one request as with off, one on our cores, one on our cores kept awake, and again).
+ * HEXED_CORES_AWAKE=0: the cores may sleep deeply between two steps. Test: test/cores_test.c */
 #ifndef HE_CORES_H
 #define HE_CORES_H
+#include <dirent.h>
+#include <linux/futex.h>
+#include <pthread.h>
 #include <sched.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
 #ifndef HE_CORES_SYS
 #define HE_CORES_SYS "/sys/devices/system/cpu/cpu%d/cpu_capacity"
+#define HE_CORES_HZ "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq"
+#define HE_CORES_GROUP "/sys/devices/system/cpu/cpu%d/topology/cluster_id"
 #endif
-static struct { uint32_t every; int on; cpu_set_t all, fast; double sum[2]; uint32_t n[2], last; } hc_;
+#define HC_MOST 4
+#define HC_KEEP 64 /* threads that keep cores awake, at most */
+static int hc_read(const char *form, int cpu) { char p[320]; int v = 0; snprintf(p, sizeof p, form, cpu); FILE *f = fopen(p, "r"); if (f) { if (fscanf(f, "%d", &v) != 1) v = 0; fclose(f); } return v > 0 ? v : 0; }
 /* the fastest of the allowed cores into *fast; how many, 0 if all are alike or nothing is known */
 static int cores_fast(const cpu_set_t *all, cpu_set_t *fast) {
     int cap[CPU_SETSIZE], most = 0, n = 0, k = 0; CPU_ZERO(fast);
-    for (int i = 0; i < CPU_SETSIZE; i++) { cap[i] = 0; if (!CPU_ISSET(i, all)) continue; char p[96]; snprintf(p, sizeof p, HE_CORES_SYS, i); FILE *f = fopen(p, "r"); if (f) { if (fscanf(f, "%d", &cap[i]) != 1) cap[i] = 0; fclose(f); } if (cap[i] > most) most = cap[i]; n++; }
+    for (int i = 0; i < CPU_SETSIZE; i++) { cap[i] = CPU_ISSET(i, all) ? n++, hc_read(HE_CORES_SYS, i) : 0; if (cap[i] > most) most = cap[i]; }
     for (int i = 0; most && i < CPU_SETSIZE; i++) if (cap[i] * 10 >= most * 9) { CPU_SET(i, fast); k++; }
     return k == n ? 0 : k; }
-/* before the sessions are forked, while the thread still has the cores the user gave. 0, or -1: not a number */
-static int cores_open(void) {
-    const char *e = getenv("QUASAR_FAST_CORES"); char *z; if (!e || !*e) return 0;
-    const long v = strtol(e, &z, 10); if (*z || v < 0 || v > 100000) return -1;
-    if (sched_getaffinity(0, sizeof hc_.all, &hc_.all) || !cores_fast(&hc_.all, &hc_.fast)) return 0;
-    hc_.every = (uint32_t)v; return 0; }
-/* before request number n, by the thread that makes it; both processes count alike */
-static void cores_turn(uint32_t n) {
-    if (!hc_.every) return;
-    const int on = hc_.every == 1u || (n / hc_.every & 1u); hc_.last = hc_.every > 1u && n % hc_.every < 2u; /* the first two after a change count for neither */
-    if (on != hc_.on && !sched_setaffinity(0, sizeof hc_.all, on ? &hc_.fast : &hc_.all)) hc_.on = on; }
+/* up to `most` of the allowed cores into *out, by the rule above; those that share a cache first. How many, 0: nothing known, or no kind has two */
+static int cores_pick(const cpu_set_t *may, int most, cpu_set_t *out) {
+    static int v[CPU_SETSIZE], g[CPU_SETSIZE]; int one = 1, first = 0, n = 0; CPU_ZERO(out); if (most < 1) return 0;
+    for (int i = 0; i < CPU_SETSIZE; i++) { v[i] = g[i] = 0; if (!CPU_ISSET(i, may)) continue; v[i] = hc_read(HE_CORES_SYS, i); g[i] = hc_read(HE_CORES_GROUP, i); if (!first) first = v[i]; one &= v[i] == first; }
+    if (one) { static int hz[CPU_SETSIZE]; int all = 1; for (int i = 0; i < CPU_SETSIZE; i++) if (CPU_ISSET(i, may)) all &= (hz[i] = hc_read(HE_CORES_HZ, i)) > 0; /* no capacities, or the same for all: some kernels do not know them */
+        for (int i = 0; all && i < CPU_SETSIZE; i++) if (CPU_ISSET(i, may)) v[i] = hz[i]; }
+    for (;;) { int top = 0, k = 0; for (int i = 0; i < CPU_SETSIZE; i++) if (v[i] > top) top = v[i];
+        if (!top) return 0;
+        const int64_t least = (int64_t)top * 9; for (int i = 0; i < CPU_SETSIZE; i++) k += (int64_t)v[i] * 10 >= least;
+        if (k >= (most < 2 ? 1 : 2)) { for (int i = 0; i < CPU_SETSIZE; i++) if ((int64_t)v[i] * 10 < least) v[i] = 0; break; }
+        for (int i = 0; i < CPU_SETSIZE; i++) if ((int64_t)v[i] * 10 >= least) v[i] = 0; } /* one core of this kind only: the next one */
+    while (n < most) { int group = -1, size = 0; for (int i = 0; i < CPU_SETSIZE; i++) if (v[i]) { int k = 0; for (int j = 0; j < CPU_SETSIZE; j++) k += v[j] && g[j] == g[i]; if (k > size) { size = k; group = g[i]; } }
+        if (!size) break;
+        for (int i = 0; i < CPU_SETSIZE && n < most; i++) if (v[i] && g[i] == group) { CPU_SET(i, out); v[i] = 0; n++; } }
+    return n; }
 /* Packing the weights, below v81: not on the fastest cores. On an AYN Odin 3 Portal the hottest sensor rose to 103 C with every start, and to 45 C at most with the processor held back (2026-12-26 and 27).
  * QUASAR_PACK_CORES: slow or all; not given: slow where `cool` says so. on = 1 before, 0 after; the threads that pack get the cores of the one that starts them. How many cores, 0: nothing changed */
 static int cores_pack(int on, int cool) {
@@ -35,6 +58,49 @@ static int cores_pack(int on, int cool) {
     cpu_set_t fast, rest; if (!cool || sched_getaffinity(0, sizeof was, &was) || !cores_fast(&was, &fast)) return 0;
     CPU_XOR(&rest, &was, &fast); if (CPU_COUNT(&rest) < 2 || sched_setaffinity(0, sizeof rest, &rest)) return 0; /* one slow core alone would take minutes */
     set = 1; return CPU_COUNT(&rest); }
-static void cores_note(double us) { if (hc_.every > 1u && !hc_.last) { hc_.sum[hc_.on] += us; hc_.n[hc_.on]++; } }
-static void cores_report(FILE *f) { if (hc_.n[0] && hc_.n[1]) fprintf(f, "CORES outside the DSP, single tokens: any core %.0f us (%u), fast cores %.0f us (%u)\n", hc_.sum[0] / hc_.n[0], hc_.n[0], hc_.sum[1] / hc_.n[1], hc_.n[1]); }
+/* A core sleeps the deeper the longer nothing is due on it, and from deep sleep it needs up to 0.5 ms to wake up. A thread on each of our cores that asks for a wake-up every 0.8 ms keeps it in light sleep (1 us); that takes
+ * 0.3 % of the core and no rights. Only while a request is at work */
+#define HC_NAP 800000l
+static struct { int most, turns, awake, n, threads, said; uint32_t asked; cpu_set_t base, may, set, all; int core[HC_KEEP]; _Atomic uint32_t go; pid_t kid[16]; int kids; } hc_;
+static void *hc_keep(void *a) { const int k = (int)(intptr_t)a; int at = -1; prctl(PR_SET_TIMERSLACK, 1000ul);
+    for (;;) { const uint32_t g = atomic_load(&hc_.go); if (!(g & 1u) || k >= hc_.n) { syscall(SYS_futex, &hc_.go, FUTEX_WAIT_PRIVATE, g, NULL, NULL, 0); continue; }
+        if (at != hc_.core[k]) { cpu_set_t s; CPU_ZERO(&s); CPU_SET(hc_.core[k], &s); at = hc_.core[k]; (void)sched_setaffinity(0, sizeof s, &s); }
+        const struct timespec t = { 0, HC_NAP }; nanosleep(&t, NULL); }
+    return NULL; }
+static void hc_awake(int on) { const uint32_t g = atomic_load(&hc_.go); if ((int)(g & 1u) == on) return;
+    if (on) { sigset_t all, was; sigfillset(&all); pthread_sigmask(SIG_BLOCK, &all, &was); for (; hc_.threads < hc_.n; hc_.threads++) { pthread_t t; if (pthread_create(&t, NULL, hc_keep, (void *)(intptr_t)hc_.threads)) break; pthread_detach(t); } pthread_sigmask(SIG_SETMASK, &was, NULL); }
+    atomic_store(&hc_.go, g + 1u); if (on) syscall(SYS_futex, &hc_.go, FUTEX_WAKE_PRIVATE, INT32_MAX, NULL, NULL, 0); }
+static int hc_list(const char *file, cpu_set_t *s) { char b[4096]; FILE *f = fopen(file, "r"); if (!f) return 0; const char *p = fgets(b, sizeof b, f); fclose(f); CPU_ZERO(s); int n = 0; /* "0-7,9" */
+    while (p && *p >= '0' && *p <= '9') { char *z; long a = strtol(p, &z, 10), e = a; if (*z == '-') e = strtol(z + 1, &z, 10); for (; a <= e && a < CPU_SETSIZE; a++) { CPU_SET((int)a, s); n++; } p = *z == ',' ? z + 1 : z; } return n; }
+#ifndef HE_CORES_CGROUP
+#define HE_CORES_CGROUP "/sys/fs/cgroup"
+#endif
+/* the cores that the power profile leaves to this program (cpuset of its control group or of the nearest one above that has one) */
+static int hc_profile(cpu_set_t *s) { char l[1024], p[1200], *w = NULL; FILE *f = fopen("/proc/self/cgroup", "r"); while (f && fgets(l, sizeof l, f)) if (!strncmp(l, "0::/", 4)) { w = l + 3; w[strcspn(w, "\n")] = 0; break; } if (f) fclose(f);
+    for (; w; ) { snprintf(p, sizeof p, HE_CORES_CGROUP "%s/cpuset.cpus.effective", w); if (hc_list(p, s)) return 1; char *c = strrchr(w, '/'); if (!c) break; *c = 0; } return 0; }
+/* before the first request, by the process that answers them. 0, or -1: HEXED_CORES says something else */
+static int cores_open(void) { const char *e = getenv("HEXED_CORES"), *a = getenv("HEXED_CORES_AWAKE"); hc_.most = HC_MOST; hc_.awake = !(a && !strcmp(a, "0"));
+    if (e && *e && strcmp(e, "auto")) { char *z; const long v = strtol(e, &z, 10); if (!strcmp(e, "off")) hc_.most = 0; else if (!strcmp(e, "turns")) hc_.turns = 1; else if (*z || v < 1 || v > HC_KEEP) return -1; else hc_.most = (int)v; }
+    cpu_set_t p; if (sched_getaffinity(0, sizeof hc_.base, &hc_.base)) { hc_.most = 0; return 0; }
+    if (hc_profile(&p) && CPU_EQUAL(&p, &hc_.base)) for (int i = 0; i < CPU_SETSIZE; i++) CPU_SET(i, &hc_.base); /* only the profile sets a limit, which may be another one later; else the user does, and that stays */
+    return 0; }
+static void cores_child(pid_t p) { if (hc_.kids < 16) hc_.kid[hc_.kids++] = p; }
+/* the cores of process k of `of`, out of the n chosen ones: a share of its own; with fewer cores than processes, neighbours differ */
+static void hc_share(int k, int of, cpu_set_t *s) { const int n = hc_.n, z = n >= of ? n / of : 1; CPU_ZERO(s); for (int i = 0; i < z; i++) CPU_SET(hc_.core[(k * z + i) % n], s); }
+/* all threads of this process and of its children; what they start later begins with the cores of the thread that starts it. The first thread of a process is the one that talks to the NPU */
+static void hc_move(const cpu_set_t *set) { hc_.all = *set; for (int k = 0; k <= hc_.kids; k++) { const pid_t p = k ? hc_.kid[k - 1] : getpid(); cpu_set_t own = *set; if (hc_.n) hc_share(k, hc_.kids + 1, &own); if (!k) hc_.set = own;
+        for (int again = 0; again < 2; again++) { char f[64]; snprintf(f, sizeof f, "/proc/%d/task", (int)p); DIR *d = opendir(f); if (!d) break;
+            for (struct dirent *t; (t = readdir(d)); ) if (t->d_name[0] != '.') { const pid_t i = (pid_t)atoi(t->d_name); (void)sched_setaffinity(i, sizeof own, i == p ? &own : set); }
+            closedir(d); } } }
+/* first in a thread that helps the first process during a request (rows from the SSD, tokens to the reader): any of our cores. Else it would begin on those of the thread that starts it, which may be a single one, and watching */
+static void cores_helper(void) { if (hc_.n) (void)sched_setaffinity(0, sizeof hc_.all, &hc_.all); }
+/* around every request */
+static void cores_begin(void) { if (!hc_.most) return;
+    const uint32_t turn = hc_.turns ? hc_.asked++ % 3u : 2u; const int free_ = turn == 0u, up = hc_.awake && turn == 2u; cpu_set_t may, set; if (sched_setaffinity(0, sizeof hc_.base, &hc_.base) || sched_getaffinity(0, sizeof may, &may)) return;
+    int n = 0; if (free_) CPU_ZERO(&hc_.may); else if (CPU_EQUAL(&may, &hc_.may)) { (void)sched_setaffinity(0, sizeof hc_.set, &hc_.set); if (hc_.n && up) hc_awake(1); return; } else { hc_.may = may; n = cores_pick(&may, hc_.most, &set); }
+    if (!n) set = hc_.base;
+    hc_.n = 0; for (int i = 0; n && i < CPU_SETSIZE; i++) if (CPU_ISSET(i, &set)) hc_.core[hc_.n++] = i;
+    hc_move(&set); if (n && up) hc_awake(1);
+    if (!hc_.turns || hc_.said < 2) { hc_.said++; printf("CORES"); for (int i = 0; i < n; i++) printf(" %d", hc_.core[i]); printf(n ? " of %d allowed%s\n" : " all %d allowed%s\n", CPU_COUNT(&may), n && hc_.awake ? ", kept awake while answering" : ""); } }
+static void cores_end(void) { hc_awake(0); }
 #endif

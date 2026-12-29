@@ -29,6 +29,7 @@ static unsigned g_raw_act; /* room for staged inputs, by the engine's rule (sc3_
 #include "../model_steps.h"
 #include "he_vocab.h"
 #include "../quasar/he_wait.h"
+#include "../quasar/he_cores.h"
 #include "../dsp_chip.h"
 #include <errno.h>
 #include <stdatomic.h>

@@ -288,7 +288,8 @@ std::string default_config_text(const Seed & seed) {
     // "top-k": 20,
   },
 
-  // Environment variables of the engine: HOST_ENGINE_POWER_MODE, HOST_ENGINE_SHARED_MEMORY, HOST_ENGINE_VERBOSE and HEXED_API_KEY are allowed.
+  // Environment variables of the engine: HOST_ENGINE_POWER_MODE, HOST_ENGINE_SHARED_MEMORY, HOST_ENGINE_VERBOSE, HEXED_CORES and HEXED_API_KEY are allowed.
+  // HEXED_CORES: the processor cores for the engine: "auto" (up to four fast ones, kept awake while answering), "off", or how many at most.
   "env": {
     "HOST_ENGINE_POWER_MODE": "burst"
   },
@@ -436,7 +437,7 @@ void take_args(const File & f, const json & args, std::vector<std::string> at, u
 }
 
 const std::vector<std::string> & allowed_variables() {
-    static const std::vector<std::string> all = { "HOST_ENGINE_POWER_MODE", "HOST_ENGINE_SHARED_MEMORY", "HOST_ENGINE_VERBOSE", "HEXED_API_KEY" };
+    static const std::vector<std::string> all = { "HOST_ENGINE_POWER_MODE", "HOST_ENGINE_SHARED_MEMORY", "HOST_ENGINE_VERBOSE", "HEXED_CORES", "HEXED_API_KEY" };
     return all;
 }
 
