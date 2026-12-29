@@ -3,8 +3,9 @@
 static struct { struct ih_case k; uint8_t *v; int on; uint64_t t; } ih;
 #define IH_L(A, W) for (uint32_t t = 0; t < k->kt; t += 32u) { const uint32_t n = k->kt - t < 32u ? k->kt - t : 32u, ar = 2048u * n - 1u, wb = n * k->wgt_step, wr = ((wb - 128u) & ~127u) | 0x7Fu; \
     asm volatile("{ activation.ub = mxmem(%0, %1)" A "\n weight." W " }" :: "r"(a + t * 2048u), "r"(ar), "r"(w + t * k->wgt_step), "r"(wr) : "memory"); } break
-#define IH_CS(C, S) asm volatile(C :: "r"(c0) : "memory"); asm volatile(S :: "r"(o), "r"(rt) : "memory"); asm volatile(C :: "r"(c1) : "memory"); asm volatile(S :: "r"(o + 2048u), "r"(rt) : "memory"); \
-    if (c2) { asm volatile(C :: "r"(c2) : "memory"); asm volatile(S :: "r"(o + 4096u), "r"(rt) : "memory"); } if (c3) { asm volatile(C :: "r"(c3) : "memory"); asm volatile(S :: "r"(o + 6144u), "r"(rt) : "memory"); } break
+#define IH_BK(c) do { if (k->banks == 4u) asm volatile("bias = mxmem2(%0)" :: "r"((uint32_t)(uintptr_t)(v + IH_BIAS + ((c) >> 12 & 3u) * 256u)) : "memory"); } while (0) /* the bank a cvt names, loaded right before it */
+#define IH_CS(C, S) IH_BK(c0); asm volatile(C :: "r"(c0) : "memory"); asm volatile(S :: "r"(o), "r"(rt) : "memory"); IH_BK(c1); asm volatile(C :: "r"(c1) : "memory"); asm volatile(S :: "r"(o + 2048u), "r"(rt) : "memory"); \
+    if (c2) { IH_BK(c2); asm volatile(C :: "r"(c2) : "memory"); asm volatile(S :: "r"(o + 4096u), "r"(rt) : "memory"); } if (c3) { IH_BK(c3); asm volatile(C :: "r"(c3) : "memory"); asm volatile(S :: "r"(o + 6144u), "r"(rt) : "memory"); } break
 static __attribute__((noinline)) void ih_mul(const struct ih_case *k, uint8_t *v) {
     const uint8_t *a = v, *w = v + IH_WGT; uint8_t *o = v + 0x200000u; const uint32_t c0 = k->ctrl[0], c1 = k->ctrl[1], c2 = k->ctrl[2], c3 = k->ctrl[3], rt = k->out_rt;
     if (k->load == 20u) asm volatile("mxclracc.hf" ::: "memory"); else asm volatile("mxclracc" ::: "memory");
@@ -35,7 +36,10 @@ static __attribute__((noinline)) void ih_mul(const struct ih_case *k, uint8_t *v
 static int sc3_ih_share(struct sc3_ctx *c, uint32_t tid) {
     if (tid < SC3_PPL_HVX) return 0;
     if (HAP_compute_res_hmx_lock(c->vtcm_rctx) != 0) return -42;
-    for (uint32_t b = 0; b < 4u; b++) asm volatile("bias = mxmem2(%0)" :: "r"((uint32_t)(uintptr_t)(ih.v + IH_BIAS + b * 256u) | b) : "memory");
+    for (uint32_t b = 0; b < 4u; b++) { const uint32_t ad = (uint32_t)(uintptr_t)(ih.v + IH_BIAS + b * 256u), w = ih.k.banks; /* 0: four by the address's low bits; 1: bias = mxmem, the first only; 2: mxmem, four; 3 and 4: the first, without bits */
+        if (w == 0u) asm volatile("bias = mxmem2(%0)" :: "r"(ad | b) : "memory");
+        else if (w == 2u) asm volatile("bias = mxmem(%0)" :: "r"(ad | b) : "memory");
+        else if (!b) { if (w == 1u) asm volatile("bias = mxmem(%0)" :: "r"(ad) : "memory"); else asm volatile("bias = mxmem2(%0)" :: "r"(ad) : "memory"); } }
     ih_mul(&ih.k, ih.v); asm volatile("syncht" ::: "memory"); const uint64_t t0 = HAP_perf_get_qtimer_count(); for (uint32_t i = 0; i < ih.k.reps; i++) ih_mul(&ih.k, ih.v); asm volatile("syncht" ::: "memory"); ih.t = HAP_perf_get_qtimer_count() - t0;
     HAP_compute_res_hmx_unlock(c->vtcm_rctx); return 0;
 }
