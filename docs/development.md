@@ -532,7 +532,7 @@ QUASAR IQ3_S on the X2 (2026-12-28, one load each, the same bytes in all four; 2
 
 So the gain is in reading (2.4 %, in each of the six batches), and most of it comes from the work area. Single tokens gain nothing against memory as it came that day, but are 0.3 ms faster than with everything shifted.
 
-Each session's log says how many areas are in place: `ALIGN 1: 16 of 16 areas of weights begin on 2 MB, ...`. Test on this computer's real memory, without the NPU: `cli/quasar/test/align_test.c` (its head says how). NPU: `rehearsal/round.sh`, parts `o b s w` (off, the defaults, all shifted, work area alone shifted).
+Each session's log says how many areas are in place: `ALIGN 1: 16 of 16 areas of weights begin on 2 MB, ...`. Test on this computer's real memory, without the NPU: `cli/quasar/test/align_test.c` (its head says how). NPU test (script not published), parts `o b s w` (off, the defaults, all shifted, work area alone shifted).
 
 ## Early requests to the second session (`QUASAR_EARLY`, on)
 
