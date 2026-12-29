@@ -20,6 +20,8 @@ trap restore EXIT
 trap 'exit 130' INT TERM HUP
 
 [ -f "$LIST" ] && mapfile -t services < <(grep -v '^ *#' "$LIST") || services=(vela-npu.service)
+# First-generation Snapdragon X: its NPU makes 8 processes at most and cdsprpcd holds one; without it the engine gets an 8th session (twice the context with prompt batches of 4,096)
+tr '\0' '\n' < /sys/firmware/devicetree/base/compatible 2>/dev/null | grep -qE '^qcom,x1[ep]' && services+=(cdsprpcd.service)
 for s in "${services[@]}"; do
     [ -n "$s" ] && systemctl is-active --quiet "$s" || continue
     echo "hexed-room: stopping $s until hexed closes"

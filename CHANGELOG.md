@@ -9,6 +9,7 @@ Earlier history is not published.
 - `hexed here` uses a copy of tmux from hexed's own folder if there is one, and says so when there is none.
 - A build from source can start other model families through the general loader (not in the release packages).
 - A model's start token is put before a prompt once.
+- Quasar on the first-generation Snapdragon X (Hexagon v73), experimental: about 14 tokens per second with IQ3_S on a Lenovo Yoga Slim 7x. Only with an engine built from the source (`SC3_DSP=v73 SC3_QWEN4_QUASAR=1`). Its NPU gives the engine 7 sessions, 8 under `hexed-room`, which stops `cdsprpcd` until hexed closes: contexts up to 131,072 tokens with prompt batches of 4,096.
 
 ## v0.1.0-pre.4
 

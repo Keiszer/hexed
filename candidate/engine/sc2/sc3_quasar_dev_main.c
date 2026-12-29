@@ -359,7 +359,7 @@ static int qsetup(const char *so, const char *pack, int cap_test) {
         STEP("more areas for the session, from", at_, 0); rc = engine_iface_session_add_arenas(S.h, (uint32_t)at_, (uint32_t)k, F_[0], Z_[0], F_[1], Z_[1], F_[2], Z_[2], F_[3], Z_[3], F_[4], Z_[4], F_[5], Z_[5], F_[6], Z_[6], F_[7], Z_[7], &stage, &arc, &v0);
     }
     uint64_t st_b = 0, near_b = S.sz[3]; for (int i = 0; i < n_st; i++) st_b += asz[st_ar + i]; for (int i = 0; i < n_ar; i++) if (!far_ok || !AR_EXPERTS(i)) near_b += asz[i];
-    printf("SESSION rc=%d stage=%d arena_rc=%u vtcm=%u layers=%d (blk %d-%d) matrices=%u weights=%.2f GB areas=%d\n", rc, stage, arc, vsz, NL, first_blk, first_blk + n_blk - 1, nd, (double)(tot - st_b) / 1e9, n_ar);
+    printf("SESSION rc=%d stage=%d arena_rc=%u power_rc=%u vtcm=%u layers=%d (blk %d-%d) matrices=%u weights=%.2f GB areas=%d\n", rc, stage, arc, pwr, vsz, NL, first_blk, first_blk + n_blk - 1, nd, (double)(tot - st_b) / 1e9, n_ar);
     printf("CONTEXT %u tokens, state %.3f GB in %d area%s, ordinary memory %.3f GB\n", (unsigned)KV_CAP, (double)st_b / 1e9, n_st, n_st > 1 ? "s" : "", (double)near_b / 1e9);
     return rc != 0 || stage != SC3_STAGE_OK;
 }

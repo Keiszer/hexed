@@ -3,6 +3,9 @@
 #include <string.h>
 #include "sc3_pp_hc.h"
 #define TILE 2048u
+#ifndef SC3_V73_PAD /* v81, and the order tests: sc3_chip_old.h is not there */
+#define SC3_V73_PAD(n)
+#endif
 #ifdef SC3_PPH_CTL
 static inline uint32_t le(uint32_t a, uint32_t b) { return a < b ? a : b; }
 #include "ctl_hc.h" /* sim-test/pphc: the order of the steps, without the data */
@@ -209,7 +212,7 @@ static int add_far(struct sc3_pph *o, dma_ring *r, uint32_t tid) {
     h->pushed += (uint32_t)rc; h->out[s] = h->pushed; h->cur = (s + 1u) % SC3_PPH_SLOTS; h->held--; return 1;
 }
 static inline int in_use(uint32_t p, uint32_t done) { return p >= 2u && done < p - 1u; } /* the buffer of pass p still holds one that is not multiplied */
-static int pair_step(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t base, uint32_t n, uint32_t np, int down) {
+static int pair_step(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t base, uint32_t n, uint32_t np, int down) { SC3_V73_PAD(64)
     uint32_t *held = &o->th[tid].held, *cur = &o->th[tid].cur, *in = o->th[tid].in, *out = o->th[tid].out, *pushed = &o->th[tid].pushed; int rc;
     while (*held < 2u && !o->th[tid].end) {
         const uint32_t q = take(o), s = (*cur + *held) % SC3_PPH_SLOTS; if (q >= 16u * np) { o->th[tid].end = 1u; break; }
