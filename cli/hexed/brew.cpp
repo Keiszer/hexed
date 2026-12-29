@@ -2,6 +2,7 @@
 // memory, and the result equals that of its own llama-quantize byte for byte. A program of its own; the server holds nothing of it.
 #include "engine_ask.h"
 #include "brew_drafter.h"
+#include "brew_head.h"
 #include "imatrix-loader.h"
 #include "gguf.h"
 #include "llama.h"
@@ -75,6 +76,12 @@ static std::string stem_of(std::string s) { // without folder, ending, part and 
     s = s.substr(s.rfind('/') + 1); s = std::regex_replace(s, std::regex("(-00001-of-[0-9]{5})?\\.gguf$", std::regex::icase), ""); return std::regex_replace(s, std::regex("[-_.](BF16|FP16|F16|F32|FP32|(IQ|TQ|Q)[0-9]+(_[A-Z0-9]+)*)$", std::regex::icase), "");
 }
 
+// the parts of a split model that are there: an engram table in a part of its own may be missing
+static std::vector<std::string> there_of(const std::string & m) {
+    std::smatch s; std::vector<std::string> v; if (!std::regex_match(m, s, std::regex("^(.*)-00001-of-([0-9]{5})\\.gguf$", std::regex::icase))) return { m };
+    for (int i = 1; i <= std::stoi(s[2]); i++) { char b[40]; snprintf(b, sizeof b, "-%05d-of-%s.gguf", i, s[2].str().c_str()); if (access((s[1].str() + b).c_str(), R_OK) == 0) v.push_back(s[1].str() + b); } return v;
+}
+
 // A drafter: another program altogether, only the options are read here.
 static std::string file_text(const std::string & path) { FILE * f = fopen(path.c_str(), "rb"); if (!f) throw Refusal("cannot open --samples " + printable(path) + ": " + strerror(errno)); std::string s; char b[65536]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0 && s.size() < (16u << 20)) s.append(b, n); fclose(f); return s; }
 static int run_drafter(const std::string & in, const std::string & model, std::string table, const std::string & config, const std::vector<std::string> & samples, std::string out, int threads, const std::string & rank, const std::string & quant, bool dry) {
@@ -115,9 +122,9 @@ static int run_repack(const std::string & in, std::string out) {
 }
 
 static int run(int argc, char ** argv) {
-    std::string main_model, engram, config, rank; std::vector<std::string> samples; std::string quant, size, matrix, out, threads, buffer = "8192", devices = "cpu", hub, target, token; std::vector<std::string> single; bool requant = false, dry = false, resume = false, repack = false; if (const char * t = getenv("HEXED_HF_TOKEN")) { token = t; unsetenv("HEXED_HF_TOKEN"); }
+    std::string main_model, engram, config, rank; std::vector<std::string> samples; std::string quant, size, matrix, out, threads, buffer = "8192", devices = "cpu", hub, target, token; std::vector<std::string> single; bool requant = false, dry = false, resume = false, repack = false, two_stage = false; if (const char * t = getenv("HEXED_HF_TOKEN")) { token = t; unsetenv("HEXED_HF_TOKEN"); }
     const auto words = read_options(argc, argv, { { "--quant", &quant, nullptr }, { "--size", &size, nullptr }, { "--imatrix", &matrix, nullptr }, { "--out", &out, nullptr }, { "--tensor-type", nullptr, nullptr, &single }, { "--threads", &threads, nullptr }, { "--max-buffer-size", &buffer, nullptr }, { "--allow-requantize", nullptr, &requant },
-        { "--convert-devices", &devices, nullptr }, { "--resume", nullptr, &resume }, { "--dry-run", nullptr, &dry }, { "--repack", nullptr, &repack }, { "--hf", &hub, nullptr }, { "--target", &target, nullptr }, { "--hf-token", &token, nullptr },
+        { "--convert-devices", &devices, nullptr }, { "--resume", nullptr, &resume }, { "--dry-run", nullptr, &dry }, { "--repack", nullptr, &repack }, { "--two-stage", nullptr, &two_stage }, { "--hf", &hub, nullptr }, { "--target", &target, nullptr }, { "--hf-token", &token, nullptr },
         { "--for", &main_model, nullptr }, { "--table", &engram, nullptr }, { "--config", &config, nullptr }, { "--rank", &rank, nullptr }, { "--samples", nullptr, nullptr, &samples } });
     if (!hub.empty() && !words.empty()) throw Refusal("a file and --hf are two different sources; give one of them");
     if (hub.empty() && (!target.empty() || !token.empty())) throw Refusal("--target and --hf-token need --hf");
@@ -127,6 +134,12 @@ static int run(int argc, char ** argv) {
     if (words.size() != 1) throw Refusal(words.empty() ? "which model? hexed brew MODEL.gguf --quant TYPE" : "one model at a time");
     const auto whole = [](const std::string & s, const char * name, long low, long high) { char * e; const long v = strtol(s.c_str(), &e, 10); if (*e || v < low || v > high) throw Refusal(std::string(name) + " takes a whole number from " + std::to_string(low) + " to " + std::to_string(high)); return v; };
     cpu_set_t set; const int all = sched_getaffinity(0, sizeof set, &set) ? 4 : CPU_COUNT(&set), nthread = threads.empty() ? all : (int) whole(threads, "--threads", 1, 512);
+    if (two_stage) {
+        if (repack || !quant.empty() || !size.empty() || !matrix.empty() || !single.empty() || requant || !main_model.empty() || !engram.empty() || !config.empty() || !rank.empty() || !samples.empty()) throw Refusal("--two-stage makes a file beside the model; only --out, --threads and --dry-run go with it");
+        HeadJob j; j.model = expand_home(words[0]); struct stat s; if (stat(j.model.c_str(), &s)) throw Refusal("cannot open " + printable(j.model) + ": " + strerror(errno)); static model_info mi; char err[4400]; if (mi_read(j.model.c_str(), &mi, err, sizeof err)) throw Refusal(printable(err));
+        for (const auto & p : there_of(j.model)) j.parts.push_back(p);
+        j.out = out.empty() ? std::regex_replace(j.model, std::regex("(-00001-of-[0-9]{5})?\\.gguf$", std::regex::icase), "") + ".ts" : expand_home(out); j.threads = nthread; j.dry = dry; if (!dry) only_one(); return brew_head(j);
+    }
     if (repack) {
         if (!quant.empty() || !size.empty() || !matrix.empty() || !single.empty() || requant || dry || !main_model.empty() || !engram.empty() || !config.empty() || !rank.empty() || !samples.empty() || !threads.empty()) throw Refusal("--repack keeps the model as it is; only --out goes with it");
         return run_repack(expand_home(words[0]), out);

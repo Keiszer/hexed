@@ -120,7 +120,15 @@ v = values('-m', m, '-md', '/x/d.df2'); check('drafter', v['model-draft'] == ('/
 for w, a in (('a drafter is only what the config names', {}), ('an empty drafter is none', {'model-draft': ''})): v = values('-m', m, '--config', conf({'args': a})); check(w, v.get('model-draft', ('',))[0] in ('', None), v)
 v = values('-m', m, '--config', conf({'args': {'model-draft': '/x/a.df2'}, 'models': {os.path.basename(m): {'args': {'model-draft': ''}}}})); check('none for one model', v['model-draft'][0] in ('', None), v)
 r = run('config', 'show', '-m', q3, '-md', '/x/d.df2'); check('no drafter for Qwen3', r[0] == 0 and 'model-draft is ignored' in r[2], r)
-v = values('-m', m, '--two-stage', '/x/a.ts'); check('the small output matrix', v['two-stage'] == ('/x/a.ts', 'flag'), v.get('two-stage')); v = values('-m', m, '--two-stage', ''); check('none, by flag', v['two-stage'] == ('', 'flag'), v.get('two-stage')); r = run('config', 'show', '-m', q3, '--two-stage', '/x/a.ts'); check('none for Qwen3', r[0] == 0 and 'two-stage is ignored' in r[2], r)
+v = values('-m', m, '--two-stage', '/x/a.ts'); check('the small output matrix', v['two-stage'] == ('/x/a.ts', 'flag'), v.get('two-stage')); v = values('-m', m, '--two-stage', ''); check('none, by flag', v['two-stage'] == ('', 'flag'), v.get('two-stage')); r = run('config', 'show', '-m', q3, '--two-stage', '/x/a.ts'); check('for other models, too', r[0] == 0 and '/x/a.ts' in r[1] and 'ignored' not in r[2], r)
+def tag(m): # ts_model_tag
+    d = open(m, 'rb').read(); h = 0xcbf29ce484222325
+    for x in struct.pack('<Q', len(d))+d[:65536]+d[-65536:]: h = (h ^ x)*0x100000001b3 & 2**64-1
+    return h
+big = D+'/m/big.gguf'; open(big, 'wb').write(open(q3, 'rb').read()+bytes(70000)); ts = D+'/big.ts'; open(ts, 'wb').write(bytes(80)+struct.pack('<Q', tag(big))+bytes(40)); f4 = conf({'args': {'two-stage': ts}}, D+'/ts.json')
+r = run('config', 'show', '--config', f4, '-m', big); check('named for all models: used by its own', r[0] == 0 and ts in r[1] and 'two-stage' not in r[2], r)
+r = run('config', 'show', '--config', f4, '-m', q3); check('and left out by others', r[0] == 0 and ts not in r[1] and 'made for another model' in r[2], r)
+r = run('config', 'show', '-m', q3, '--two-stage', ts); check('but not when asked for by a flag', r[0] == 0 and ts in r[1] and 'ignored' not in r[2], r)
 v = values('-m', m); check('no guessing from the text by itself', v['draft-text'] == (False, 'built-in'), v.get('draft-text')); v = values('-m', m, '--draft-text'); check('guessing from the text', v['draft-text'] == (True, 'flag'), v.get('draft-text'))
 r = run('config', 'show', '-m', q3, '--draft-text'); check('no guessing for Qwen3', r[0] == 0 and 'draft-text is ignored' in r[2], r)
 refused('level for loading', 'load-power-mode', 'config', 'show', '--load-power-mode', 'zz')

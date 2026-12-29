@@ -28,15 +28,20 @@ static int landed(dma_ring *r) {
 #endif
 #define FLT(v) Q6_Vsf_equals_Vw(v)
 int sc3_ts_file_ok(const struct sc3_ts_file *f, uint64_t bytes) {
-    if (f->magic != SC3_TS_MAGIC || f->version != 1u || f->bytes != bytes || f->K != 2048u || !f->vocab || f->vocab % 32u || f->vocab / 32u > 65535u) return 0;
+    if (f->magic != SC3_TS_MAGIC || f->version != 1u || f->bytes != bytes || !f->K || f->K % 256u || f->K > SC3_TS_WIDE || !f->vocab || f->vocab % 32u || f->vocab / 32u > 65535u) return 0;
     if (!f->n8 || f->n8 % 32u || f->n4 % 32u || f->n2 % 32u || (uint64_t)f->n8 + f->n4 + f->n2 != f->cols || f->cols > SC3_TS_COLS) return 0;
     if (f->p_strip != SC3_TS_P_STRIP(f->K) || f->a_strip != SC3_TS_A_STRIP(f->n8, f->n4, f->n2)) return 0;
     return f->p_off == 4096u && f->a_off % 128u == 0u && f->a_off >= f->p_off + (uint64_t)(f->cols / 32u) * f->p_strip && f->a_off <= bytes && bytes - f->a_off >= (uint64_t)(f->vocab / 32u) * f->a_strip;
 }
+static uint32_t steps_of(uint32_t n, uint32_t least) { n = (n + 16383u) & ~16383u; return n > least ? n : least; }
 int sc3_ts_reset(struct sc3_ts *o) {
-    const struct sc3_ts_file *f = o->f; o->bytes = 64u * sc3_qk_tile_bytes(o->head_mode);
-    if (!o->M || o->M > SC3_TS_ROWS || !o->nt || o->nt > SC3_TS_NT || o->K < 32u || o->K > SC3_TS_K || o->K % 32u || o->K > f->vocab || o->vtcm_size < SC3_TS_VTCM || !o->bytes || o->bytes > SC3_TS_BUF || sc3_qk_act_bytes(o->head_mode, 2048u) > SC3_TS_ACT || !o->at) return -77;
-    o->per = SC3_TS_BUF / f->a_strip; if (!o->per) return -77;
+    const struct sc3_ts_file *f = o->f; o->bytes = f->K / 32u * sc3_qk_tile_bytes(o->head_mode);
+    if (!o->M || o->M > SC3_TS_ROWS || !o->nt || o->nt > SC3_TS_NT || o->K < 32u || o->K > SC3_TS_K || o->K % 32u || o->K > f->vocab || o->top >= o->K || o->top > SC3_TS_TOP || !o->bytes || !o->at) return -77;
+    /* places in VTCM: for a model as wide as QUASAR those of the constants; wider ones have larger buffers, and fewer of them if need be */
+    o->act = steps_of(sc3_qk_act_bytes(o->head_mode, f->K), SC3_TS_ACT); o->step = steps_of(o->bytes > f->p_strip ? o->bytes : f->p_strip, SC3_TS_STEP);
+    if (o->vtcm_size <= SC3_TS_ROWS * o->act) return -77;
+    o->nbuf = (o->vtcm_size - SC3_TS_ROWS * o->act) / (SC3_TS_NT * o->step); if (o->nbuf > SC3_TS_NBUF) o->nbuf = SC3_TS_NBUF; if (o->nbuf < 2u) return -77;
+    o->per = SC3_TS_BUF / f->a_strip; if (!o->per || o->bytes % 64u) return -77;
     o->np = f->cols / 32u; o->na = (f->vocab / 32u + o->per - 1u) / o->per; o->nitem = 0u;
     atomic_store(&o->next, 0u); atomic_store(&o->met, 0u); atomic_store(&o->turn, 0u); atomic_store(&o->err, 0);
     for (uint32_t t = 0; t < o->nt; t++) for (uint32_t m = 0; m < o->M; m++) { struct sc3_ts_list *l = &o->list[t][m]; l->n = 0u; l->thr = l->out = -INFINITY; }
@@ -115,7 +120,9 @@ INL void look(struct sc3_ts_list *l, uint32_t k, HVX_Vector y, uint32_t first) {
     float v[32] __attribute__((aligned(128))); V(v) = y; for (uint32_t i = 0; i < 32u; i++) if (v[i] > l->thr) { if (l->n == SC3_TS_CAP) { thin(l, k); if (!(v[i] > l->thr)) continue; } l->v[l->n] = v[i]; l->id[l->n++] = first + i; }
 }
 /* ---- pieces by DMA, every thread takes the next one: kind 0 P, 1 A, 2 the big matrix ---- */
-INL uint8_t *act_of(struct sc3_ts *o, uint32_t m) { return o->vtcm + m * SC3_TS_ACT; }
+INL uint8_t *act_of(struct sc3_ts *o, uint32_t m) { return o->vtcm + m * o->act; }
+/* bytes a row of a transfer: narrow ones are slow, so the narrowest from 3,456 on that divides it (QUASAR's P: 3,456). A strip of the big matrix need not be whole vectors: Gemma 4 26B's 73,920 bytes are 577.5 */
+static uint32_t row_of(uint32_t len) { for (uint32_t s = 128u; s >= 64u; s /= 2u) for (uint32_t w = 3456u; w < len && w < 65536u; w += s) if (len % w == 0u) return w; return len < 65536u ? len : len % 128u ? 64u : 128u; }
 static void work(struct sc3_ts *o, uint32_t tid, uint32_t kind, uint32_t i, const uint8_t *p) {
     const struct sc3_ts_file *f = o->f; HVX_Vector y, z[SC3_TS_ROWS]; const struct sc3_ts_row *rows_[SC3_TS_ROWS];
     if (kind == 0u) { for (uint32_t m = 0; m < o->M; m++) { strip_p(p, &o->row[m], f->K, &y); V(o->row[m].y + 32u * i) = y; } return; }
@@ -124,20 +131,20 @@ static void work(struct sc3_ts *o, uint32_t tid, uint32_t kind, uint32_t i, cons
         for (uint32_t s = 0; s < n; s++, p += f->a_strip) { strip_a(p, rows_, o->M, f, z); for (uint32_t m = 0; m < o->M; m++) look(&o->list[tid][m], o->K, z[m], (i * o->per + s) * 32u); } return; }
     uint32_t rows = o->item[i].rows, t[2], n; const uint8_t *a[2]; HVX_Vector *out[2] = { z, z + 1 };
     while (rows) { for (n = 0; n < 2u && rows; n++) { t[n] = (uint32_t)Q6_R_ct0_R((int)rows); rows &= rows - 1u; a[n] = act_of(o, t[n]); }
-        if (n == 2u && sc3_qk_two_ok(o->head_mode)) sc3_qk_strips2(o->head_mode, p, a, 2048u, 1u, out); else for (uint32_t q = 0; q < n; q++) sc3_qk_strips(o->head_mode, p, a[q], 2048u, 1u, out[q]);
+        if (n == 2u && sc3_qk_two_ok(o->head_mode)) sc3_qk_strips2(o->head_mode, p, a, f->K, 1u, out); else for (uint32_t q = 0; q < n; q++) sc3_qk_strips(o->head_mode, p, a[q], f->K, 1u, out[q]);
         for (uint32_t q = 0; q < n; q++) V(o->out[t[q]].v[o->item[i].slot[t[q]]]) = z[q]; }
 }
 static int pieces(struct sc3_ts *o, dma_ring *r, uint32_t tid, uint32_t kind) {
-    const uint32_t n = kind == 0u ? o->np : kind == 1u ? o->na : o->nitem; uint8_t *buf = o->vtcm + SC3_TS_ROWS * SC3_TS_ACT + tid * SC3_TS_NBUF * SC3_TS_STEP; uint32_t got[SC3_TS_NBUF], in = 0, out = 0; int more = 1;
+    const uint32_t n = kind == 0u ? o->np : kind == 1u ? o->na : o->nitem; const uint32_t nb = o->nbuf, step = o->step; uint8_t *buf = o->vtcm + SC3_TS_ROWS * o->act + tid * nb * step; uint32_t got[SC3_TS_NBUF], in = 0, out = 0; int more = 1;
+    const uint32_t row = kind == 0u ? row_of(o->f->p_strip) : kind == 1u ? o->f->a_strip : row_of(o->bytes);
     for (;;) {
-        while (more && in - out < SC3_TS_NBUF) { const uint32_t i = atomic_fetch_add_explicit(&o->next, 1u, memory_order_relaxed), b = in % SC3_TS_NBUF; if (i >= n) { more = 0; break; }
+        while (more && in - out < nb) { const uint32_t i = atomic_fetch_add_explicit(&o->next, 1u, memory_order_relaxed), b = in % nb; if (i >= n) { more = 0; break; }
             const uint32_t len = kind == 0u ? o->f->p_strip : kind == 1u ? le(o->per, o->f->vocab / 32u - i * o->per) * o->f->a_strip : o->bytes; const uint64_t from = kind == 0u ? o->w + o->f->p_off + (uint64_t)i * len : kind == 1u ? o->w + o->f->a_off + (uint64_t)i * o->per * o->f->a_strip : o->head + (uint64_t)o->item[i].strip * len;
-            const uint32_t wide = kind == 1u ? o->f->a_strip : kind == 2u && len % 8192u == 0u ? len / 64u : len % 2432u == 0u ? len / 19u : 128u; /* bytes a row: transfers of narrow ones are slow */
-            if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(buf + b * SC3_TS_STEP), (dma_addr_t)from, wide, wide, wide, len / wide)) return -41;
+            if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(buf + b * step), (dma_addr_t)from, row, row, row, len / row)) return -41;
             got[b] = i; in++; }
         if (in == out) return 0;
         if (SC3_TS_POP(r) <= 0) return -41;
-        const uint32_t b = out++ % SC3_TS_NBUF; work(o, tid, kind, got[b], buf + b * SC3_TS_STEP);
+        const uint32_t b = out++ % nb; work(o, tid, kind, got[b], buf + b * step);
         if (atomic_load_explicit(&o->err, memory_order_relaxed)) more = 0; /* what is on its way has to land */
     }
 }
@@ -145,7 +152,7 @@ static int inputs(struct sc3_ts *o, uint32_t m) { /* row m: P x as whole numbers
     struct sc3_ts_row *r = &o->row[m]; const struct sc3_ts_file *f = o->f; const float *y = r->y;
     const float t8 = top_of(y, f->n8), t4 = f->n4 ? top_of(y + f->n8, f->n4) : 0.f, t2 = f->n2 ? top_of(y + f->n8 + f->n4, f->n2) : 0.f; if (!(t8 < INFINITY && t4 < INFINITY && t2 < INFINITY)) return -55;
     r->o8 = 128.f * (float)whole(y, f->n8, t8, 32000.f, r->h8, r->l8, &r->u8); r->o4 = 8.f * (float)whole(y + f->n8, f->n4, t4, 127.f, r->w4, NULL, &r->u4); r->o2 = 1.5f * (float)whole(y + f->n8 + f->n4, f->n2, t2, 127.f, r->w2, NULL, &r->u2);
-    return sc3_qk_act(o->head_mode, o->x[m], act_of(o, m), 0u, 8u);
+    return sc3_qk_act(o->head_mode, o->x[m], act_of(o, m), 0u, f->K / 256u);
 }
 static void choose(struct sc3_ts *o, uint32_t m) { /* the K best of all threads' lists */
     float *v = o->av[m]; uint32_t *id = o->ai[m], n = 0; float left = -INFINITY; struct sc3_ts_out *u = &o->out[m];
@@ -159,11 +166,14 @@ static void strips(struct sc3_ts *o) { uint32_t n = 0;
         const uint32_t i = o->at[s]; if (o->item[i].rows & 1u << m) continue; o->item[i].rows |= (uint16_t)(1u << m); o->item[i].slot[m] = (uint16_t)u->n; u->strip[u->n++] = (uint16_t)s; } }
     o->nitem = n;
 }
-static void judge(struct sc3_ts *o, uint32_t m) { /* is the 20th best certain? */
+static void judge(struct sc3_ts *o, uint32_t m) { /* is the best at place `top` certain? */
     struct sc3_ts_out *u = &o->out[m]; if (!u->certain) return; float b[20], e = 0; uint32_t n = 0, top = 0;
     for (uint32_t k = 0; k < o->K; k++) { const uint32_t s = o->cid[m][k] / 32u; const float x = u->v[o->item[o->at[s]].slot[m]][o->cid[m][k] % 32u], d = x - o->cand[m][k]; e += d * d; }
     for (uint32_t k = 0; k < u->n; k++) for (uint32_t i = 0; i < 32u; i++) { const float x = u->v[k][i]; if (!(x - x == 0.f)) { u->certain = 0u; return; } const uint32_t id = u->strip[k] * 32u + i; if (!n || x > b[0] || (x == b[0] && id < top)) top = id; if (n == 20u && x <= b[19]) continue; uint32_t j = n < 20u ? n++ : 19u; for (; j && b[j - 1u] < x; j--) b[j] = b[j - 1u]; b[j] = x; }
     u->err = sqrtf(e / (float)o->K); u->th = b[19]; u->best = b[0]; u->top = top; if (!(e < INFINITY) || (o->far > 0.f && !(u->th - u->left > o->far * u->err))) u->certain = 0u;
+    /* further down than the 20th: as many exact scores as that have to be so far above what was left out; no need to sort them */
+    if (o->far > 0.f && o->top > 20u && u->certain) { const HVX_Vector lim = fl(u->left + o->far * u->err), one = Q6_V_vsplat_R(1); HVX_Vector c = Q6_V_vzero(); for (uint32_t k = 0; k < u->n; k++) c = Q6_Vw_condacc_QVwVw(Q6_Q_vcmp_gt_VsfVsf(V(u->v[k]), lim), c, one);
+        for (int r = 64; r >= 4; r >>= 1) c = Q6_Vw_vadd_VwVw(c, Q6_V_vror_VR(c, r)); if ((uint32_t)Q6_R_vextract_VR(c, 0) < o->top) u->certain = 0u; }
 }
 int sc3_ts_run(struct sc3_ts *o, dma_ring *r, uint32_t tid) {
     int rc; uint32_t t = SC3_TS_TICKS(), n = 0; const uint32_t K = o->f->K;

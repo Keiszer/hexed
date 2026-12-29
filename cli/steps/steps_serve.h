@@ -1,6 +1,6 @@
 /* steps_serve.h: the universal loader as a process of hexed (cli/hexed/engine_protocol.h). Part of steps_gen.c, built with HEXED_ENGINE: one of the two drivers in hexed-engine (../engine/engine_main.c).
  *
- * hexed-engine --model FILE --ctx-size N --ubatch-size N [--sessions N] [--ram-headroom GB] [--expert-ram GB|auto|free]     serves on the socket HEXED_ENGINE_FD
+ * hexed-engine --model FILE --ctx-size N --ubatch-size N [--sessions N] [--ram-headroom GB] [--expert-ram GB|auto|free] [--two-stage FILE.ts]     serves on the socket HEXED_ENGINE_FD
  *              ... --check       plans only and prints "runs", or "NO: " and the reason. Nothing touches the NPU; hexed asks this of every model that is not Quasar's
  *              --model FILE --repack OUT.gguf       writes a repacked copy (steps_repack.h); for hexed brew
  *
@@ -30,17 +30,17 @@ static void on_signal(int s) { (void)s; g_stop = 1; }
 
 /* ---- hexed's options, turned into the loader's own: helper processes get those ---- */
 static void hx_options(int *ac, char ***av) {
-    char **a = *av; const int n = *ac; static char *w[24], ctx[24], most[24], lib[PATH_MAX]; const char *model = NULL, *parts = NULL, *kv[2] = { NULL, NULL }, *turn = NULL, *pack = NULL, *cap = NULL; long long c = 32768, m = 0; int check = 0; const char *e = getenv("HEXED_ENGINE_FD"); hx.on = 1;
+    char **a = *av; const int n = *ac; static char *w[24], ctx[24], most[24], lib[PATH_MAX]; const char *model = NULL, *parts = NULL, *kv[2] = { NULL, NULL }, *turn = NULL, *pack = NULL, *cap = NULL, *two = NULL; long long c = 32768, m = 0; int check = 0; const char *e = getenv("HEXED_ENGINE_FD"); hx.on = 1;
     for (int i = 1; i < n; i++) if (!strcmp(a[i], "--check")) check = 1; else if (!strcmp(a[i], "--repack")) check = 2;
     if (sc3_power_pick(getenv("HOST_ENGINE_POWER_MODE"))) DIE("HOST_ENGINE_POWER_MODE takes one of: default, burst, sustained_high_performance, high_performance, balanced, low_balanced, high_power_saver, power_saver, low_power_saver");
     if (check == 2) hx.on = 2; else if (check) { hx.out = fcntl(1, F_DUPFD_CLOEXEC, 3); const int z = open("/dev/null", O_WRONLY); if (hx.out < 0 || z < 0) exit(2); dup2(z, 1); close(z); }
     else { dsp_engine_other(n, a); if (!e || (hx.fd = atoi(e)) < 3 || fcntl(hx.fd, F_SETFD, FD_CLOEXEC)) { hx.fd = -1; DIE("this program is a part of hexed: hexed here -m FILE"); } }
     for (int i = 1; i < n; i++) { const char *o = a[i], *x = i + 1 < n ? a[i + 1] : NULL; if (!strcmp(o, "--check") || !strcmp(o, "--ubatch-exact")) continue; if (!x) DIE("%s: a value is missing", o); i++;
-        if (!strcmp(o, "--model")) model = x; else if (!strcmp(o, "--repack")) pack = x; else if (!strcmp(o, "--ctx-size")) c = atoll(x); else if (!strcmp(o, "--ubatch-size")) m = atoll(x); else if (!strcmp(o, "--sessions")) parts = x; else if (!strcmp(o, "--cache-type-k")) kv[0] = x; else if (!strcmp(o, "--cache-type-v")) kv[1] = x; else if (!strcmp(o, "--cache-rotation")) turn = x; else if (!strcmp(o, "--ram-headroom")) g_room = atof(x) * 1e9; else if (!strcmp(o, "--expert-ram")) cap = x; else if (strcmp(o, "--conversations") /* one, READY says so */) DIE("%s: the universal loader does not have this option", o); }
+        if (!strcmp(o, "--model")) model = x; else if (!strcmp(o, "--repack")) pack = x; else if (!strcmp(o, "--ctx-size")) c = atoll(x); else if (!strcmp(o, "--ubatch-size")) m = atoll(x); else if (!strcmp(o, "--sessions")) parts = x; else if (!strcmp(o, "--cache-type-k")) kv[0] = x; else if (!strcmp(o, "--cache-type-v")) kv[1] = x; else if (!strcmp(o, "--cache-rotation")) turn = x; else if (!strcmp(o, "--ram-headroom")) g_room = atof(x) * 1e9; else if (!strcmp(o, "--expert-ram")) cap = x; else if (!strcmp(o, "--two-stage")) two = x; else if (strcmp(o, "--conversations") /* one, READY says so */) DIE("%s: the universal loader does not have this option", o); }
     if (!model) DIE("no --model"); c &= ~31ll; if (c < 32 || c > 1048576) DIE("a context of %lld tokens: it has to be from 32 to 1048576", c); if (m < 0 || m > 8192) DIE("--batch: 1 to 8192"); if (!m) m = 4096; if (m > c) m = c;
     if (check) { static const int known[] = { 81, 79, 73 }; const ssize_t k = readlink("/proc/self/exe", lib, sizeof lib - 40); if (k <= 0) DIE("cannot find the folder of this program"); lib[k] = 0; char *b = strrchr(lib, '/') + 1; size_t i = 0; for (; i < 3u; i++) { snprintf(b, 40, "libsc3session-v%d.so", known[i]); if (!access(lib, R_OK)) break; } if (i == 3u) DIE("there is no NPU library beside this program"); }
     else { char why[400]; int v; if (dsp_library(NULL, 1, lib, &v, why, sizeof why)) DIE("%s", why); }
-    snprintf(ctx, sizeof ctx, "%lld", c); snprintf(most, sizeof most, "%lld", m); int k = 0; w[k++] = a[0]; w[k++] = lib; w[k++] = (char *)model; w[k++] = (char *)"--context"; w[k++] = ctx; w[k++] = (char *)"--batch"; w[k++] = most; if (parts) { w[k++] = (char *)"--parts"; w[k++] = (char *)parts; } for (int i = 0; i < 2; i++) if (kv[i]) { w[k++] = (char *)(i ? "--cache-type-v" : "--cache-type-k"); w[k++] = (char *)kv[i]; } if (turn) { w[k++] = (char *)"--cache-rotation"; w[k++] = (char *)turn; } if (cap) { w[k++] = (char *)"--expert-ram"; w[k++] = (char *)cap; } if (check) w[k++] = (char *)"--plan"; if (pack) { w[k++] = (char *)"--repack"; w[k++] = (char *)pack; } w[k] = NULL; *av = w; *ac = k; more_room = hx_more; told = hx_note;
+    snprintf(ctx, sizeof ctx, "%lld", c); snprintf(most, sizeof most, "%lld", m); int k = 0; w[k++] = a[0]; w[k++] = lib; w[k++] = (char *)model; w[k++] = (char *)"--context"; w[k++] = ctx; w[k++] = (char *)"--batch"; w[k++] = most; if (parts) { w[k++] = (char *)"--parts"; w[k++] = (char *)parts; } for (int i = 0; i < 2; i++) if (kv[i]) { w[k++] = (char *)(i ? "--cache-type-v" : "--cache-type-k"); w[k++] = (char *)kv[i]; } if (turn) { w[k++] = (char *)"--cache-rotation"; w[k++] = (char *)turn; } if (cap) { w[k++] = (char *)"--expert-ram"; w[k++] = (char *)cap; } if (two) { w[k++] = (char *)"--two-stage"; w[k++] = (char *)two; } if (check) w[k++] = (char *)"--plan"; if (pack) { w[k++] = (char *)"--repack"; w[k++] = (char *)pack; } w[k] = NULL; *av = w; *ac = k; more_room = hx_more; told = hx_note;
 }
 
 /* ---- loading ---- */
@@ -99,6 +99,7 @@ static int hx_generate(uint64_t id, const struct hx_generate *g, const uint32_t 
     if (!n || n >= g_ctx) { hx_done(id, d, "the prompt is empty or longer than the context"); return 0; }
     for (uint32_t i = 0; i < n; i++) if (p[i] >= ml.vocab) { hx_done(id, d, "the prompt holds a token this engine cannot use"); return 0; }
     if (hx_turn_to(p, n)) { hx_done(id, d, "the conversation could not be brought back"); return 1; }
+    (void)ts_set(ts_turn(ts_place(g->temp, g->top_k, g->repeat_last_n, g->repeat_penalty, g->presence_penalty)));
     memcpy(co.ids, p, (size_t)n * 4u); d.reused = co.n; const uint32_t first = hx_states ? hx_first(p, n) : 0u, tail = hx_states && n > HX_TAIL ? n - HX_TAIL : 0u;
     while (co.n < n && !(stop = hx_stopped(id))) {
         uint32_t to = n; if (first > co.n && first < to) to = first;
@@ -110,7 +111,7 @@ static int hx_generate(uint64_t id, const struct hx_generate *g, const uint32_t 
     void *z = g->temp > 0 || (g->repeat_last_n > 0 && (g->repeat_penalty != 1 || g->presence_penalty != 0)) ? hx_sampler_new(g, p) : NULL;
     while (!stop) {
         uint32_t top = 0; const float *s = scores(0, &top, z != NULL); if (!s) { bad = 1; break; } hx_dsp += head_dsp;
-        const int64_t t = z ? hx_sampler_pick(z, (float *)(uintptr_t)s, ml.vocab, NULL) : (int64_t)top; if (t < 0 || t >= (int64_t)ml.vocab || !isfinite(s[t])) { printf("unusable scores at position %u\n", co.n); bad = 1; break; }
+        const int64_t t = z ? hx_sampler_pick(z, (float *)(uintptr_t)s, ml.vocab, row_high) : (int64_t)top; if (t < 0 || t >= (int64_t)ml.vocab || !isfinite(s[t])) { printf("unusable scores at position %u\n", co.n); bad = 1; break; }
         const uint32_t one = (uint32_t)t; if (he_vocab_is_eog(v, one)) { d.why = HX_END; break; }
         if (hx_out(HX_TOKENS, id, &one, 4, NULL, 0)) { hx.end = 1; break; }
         d.made++; if (z) hx_sampler_accept(z, one);

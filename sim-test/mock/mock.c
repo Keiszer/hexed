@@ -281,7 +281,7 @@ int dspqueue_read(dspqueue_t q, uint32_t *f, uint32_t mb, uint32_t *n, struct ds
 static uint32_t ts_k; static int ts_seen;
 static int two_stage_req(const struct sc3_req *r) { const struct sc3_ts_file *f = (const void *)(B[SARENA] + SC3_HEAD_LOGITS_OFF(H)); memset(&R, 0, sizeof R); ts_k = 0;
     if (!getenv("MOCK_TWO") || !*getenv("MOCK_TWO") || !(H->ma_flags & SC3_MA_FLAG_HEAD)) R.status = SC3_ST_BAD_OP;
-    else if (r->token && (r->token > SC3_TS_K || r->token % 32u || f->magic != SC3_TS_MAGIC || f->vocab != H->vocab || memcmp(B[r->flags], f, sizeof *f))) R.status = SC3_ST_BAD_ARG; else ts_k = r->token; return 0; }
+    else if (r->token && ((r->token & 0xffffu) > SC3_TS_K || (r->token & 0xffffu) % 32u || r->token >> 16 > SC3_TS_TOP || r->token >> 16 >= (r->token & 0xffffu) || f->magic != SC3_TS_MAGIC || f->vocab != H->vocab || memcmp(B[r->flags], f, sizeof *f))) R.status = SC3_ST_BAD_ARG; else ts_k = r->token & 0xffffu; return 0; }
 static void two_stage_out(void) { float *l = (float *)(B[SARENA] + SC3_HEAD_LOGITS_OFF(H)); const uint32_t n = H->vocab; if (bug == 80 && ++ts_seen % 3 == 0) return;
     static struct sc3_ts_out o; memset(&o, 0, sizeof o); static uint8_t in[65536]; memset(in, 0, sizeof in); static float best[SC3_TS_K]; static uint32_t id[SC3_TS_K]; uint32_t k = 0;
     for (uint32_t i = 0; i < n; i++) { if (k == ts_k && l[i] <= best[k - 1]) continue; uint32_t j = k < ts_k ? k++ : k - 1; for (; j && best[j - 1] < l[i]; j--) { best[j] = best[j - 1]; id[j] = id[j - 1]; } best[j] = l[i]; id[j] = i; }

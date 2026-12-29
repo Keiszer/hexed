@@ -178,8 +178,8 @@ def life(p):
     os.unlink(p.d+'/home/.config/hexed/config.json'); r = p.cli('everywhere', '--fresh'); p.check('no model', r[0] == 2 and 'no model to load' in r[2], r); r = p.cli('everywhere', '-m', M, HEXED_ENGINE='/nowhere'); p.check('no engine', r[0] == 3 and 'no engine program' in r[2], r)
 
 def remembers(p): # a deployed folder keeps its settings itself; a start without options is the last one again
-    import shutil
-    d = p.d+'/dist'; os.makedirs(d+'/configs', 0o700); shutil.copy(B+'/hexed', d+'/hexed'); X = d+'/configs/config.json'; L = d+'/configs/last-start.json'; os.unlink(p.d+'/home/.local/bin/hexed'); os.symlink(d+'/hexed', p.d+'/home/.local/bin/hexed')
+    d = p.d+'/dist'; os.makedirs(d+'/configs', 0o700); subprocess.run(['cp', B+'/hexed', d+'/hexed'], check=True); # not in this process: another thread's child would inherit the open file, and Linux does not start a file that is open for writing
+    X = d+'/configs/config.json'; L = d+'/configs/last-start.json'; os.unlink(p.d+'/home/.local/bin/hexed'); os.symlink(d+'/hexed', p.d+'/home/.local/bin/hexed')
     m2 = p.d+'/other.gguf'; os.symlink(M, m2); tb = p.d+'/tab.gguf'; open(tb, 'w').write('x'); os.makedirs(p.d+'/w', exist_ok=True); os.symlink(M, p.d+'/w/rel.gguf')
     read = lambda f: json.loads(re.sub(r',(\s*[}\]])', r'\1', re.sub(r'^\s*//.*$|(?<=[,{}\]])\s*//.*$', '', open(f).read(), flags=re.M)))
     def go(*a, **k): # starts, waits until it is ready, ends it

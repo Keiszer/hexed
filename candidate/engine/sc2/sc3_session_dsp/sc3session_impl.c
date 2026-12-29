@@ -899,7 +899,7 @@ struct sc3_ctx {
     struct sc3_df2 *df2; /* job kind 55 */
 #endif
 #ifdef SC3_TWO_STAGE
-    struct sc3_ts *ts; struct sc3_ts_file ts_head; uint32_t ts_k, ts_id, ts_rows, ts_whole; float ts_far; /* job kind 57; ts_rows: rows of the running request that have been answered so */
+    struct sc3_ts *ts; struct sc3_ts_file ts_head; uint32_t ts_k, ts_id, ts_rows, ts_whole, ts_top; float ts_far; /* job kind 57; ts_rows: rows of the running request that have been answered so */
 #endif
     struct sc3_ppm ppm; struct sc3_ppl ppl; struct sc3_pph pph; struct sc3_ppa ppa; struct sc3_ppx ppx; struct sc3_ppe ppe; SC3_STEPS_CTX
 #if defined SC3_PP_SMALL && defined SC3_PP_INT
@@ -10330,6 +10330,9 @@ static void sc3_process(struct sc3_ctx *c) {
                         sc3_lean_out(SC3_S_PTR(c, SC3_HC_INJ_OFF(hdr)), 128u + SC3_HC_WS_BYTES);
                         sc3_head_lean_out(c);
                         rsp.logits_off = (uint32_t)SC3_HEAD_LOGITS_OFF(hdr);
+#ifdef SC3_TWO_STAGE
+                        rsp.reserved0 = c->ts_rows;
+#endif
                     } else { atomic_fetch_add(&c->gemv_bad, 1); atomic_fetch_add(&c->bad_packets, 1); }
                     rsp.status = hrc ? SC3_ST_GEMV_BAD : SC3_ST_OK; rsp.aux = (uint32_t)(-hrc); rsp.argmax = best;
                 }

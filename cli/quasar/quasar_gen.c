@@ -326,7 +326,7 @@ static uint32_t g_skip;
 static uint32_t pb_first, pb_count; /* packet_batch_sums: these layers only; 0: all */
 static int packet_batch_(uint32_t pos, uint32_t m, struct sc3_rsp *rsp) {
 #ifdef SC3_PP_DRAFT
-    if (g_bs && g_bs->want && g_me == NS - 1) (void)ts_set(sh->some != 0u); /* before this request gets its number */
+    if (g_bs && g_bs->want && g_me == NS - 1) (void)ts_set(sh->some); /* before this request gets its number */
 #endif
     struct sc3_req q = { .seq = S.seq++, .op = SC3_OP_QWEN4_CHAIN_BATCH, .flags = pb_count ? pb_count : (uint32_t)NL, .magic = SC3_MAGIC_PKT, .token = pb_first, .pos = pos, .mode = m, .R = g_batch, .K = g_skip | (g_pf() & PF_HELP ? SC3_PP_HELP : 0u) | (g_pf() & PF_DIRECT ? SC3_PP_DIRECT : 0u) | (g_pf() & PF_QUICK ? SC3_PP_QUICK : 0u) | (g_pf() & PF_LEVELS ? SC3_PP_LEVELS : 0u) | (g_pf() & PF_DEEP ? SC3_PP_DEEP : 0u) | (g_pf() & PF_PICK_INT ? SC3_PP_PICK_INT : 0u) | (g_pf() & PF_ADD ? SC3_PP_ADD_DMA : 0u) | (g_pf() & PF_ENG ? SC3_PP_ENG_FAST : 0u) | (sh->no_table && m <= 8u ? 0u : (g_pf() & PF_TABLE ? SC3_PP_KV_TABLE : 0u) | (g_pf() & PF_TWO ? SC3_PP_SOFT_TWO : 0u)) | (g_pf() & PF_LAST && g_me == NS - 1 && !pb_count ? SC3_PP_NO_RESULT : 0u), .resid_scale_bits = late_n ? late_tag : 0u }; { const char *e = getenv("QUASAR_INT_OFF"); if (e) q.R |= (uint32_t)strtoul(e, NULL, 10) << 16;
         static const char *few; static uint32_t turn; if (!turn++) few = getenv("QUASAR_FEW"); if (few && NL) { static const char *at; if (!at || !*at) at = few; char *z; const uint32_t off = (uint32_t)strtoul(at, &z, 10) & FEW_ALL; at = *z == ',' ? z + 1 : ""; q.R |= off << 24; q.mode |= FEW_MORE(off); q.K |= off & SC3_PP_K_FEW; printf("FEW at %u: off %u\n", pos, off); } } /* QUASAR_FEW=0,255,254: engines with SC3_PP_SMALL, parts switched off; the bits from 65536 on switch parts ON (sc3_pp_small.h), those from 16777216 on for prompt batches, too, another set with every batch, in turn. The first: tests, engines with SC3_PP_INT and SC3_PP_PROF: parts without integers (sc3_pp_int.h) */
@@ -564,7 +564,7 @@ static void session_main(const char *so, const char *pack, const char *head) { /
     for (uint32_t n = 1;; n++) {
         int soon = 0, soon_st = 0; const int w_ = early_may() && early_knows ? await_early(&sh->go[k], n, &wait) : await_soon(&sh->go[k], n, &wait);
         if (w_ == 2) { /* the session in front is at work on this step: ask now */
-            if (ts_ar < 0 || ts_on == (sh->some != 0u)) { /* the switch of the two stages is a request of its own */
+            if (ts_ar < 0 || ts_on == sh->some) { /* the switch of the two stages is a request of its own */
                 early_k = SC3_EARLY_WAITS | SC3_EARLY_PASS | early_tag(sh->n > 1u, n); g_skip = sh->skip;
                 soon_st = sh->n > 1u ? packet_batch(sh->pos, sh->n, &r) : packet_fast(SC3_OP_QWEN4_CHAIN, 0, sh->pos, (uint32_t)NL | (last && sh->head ? SC3_CHAIN_HEAD : 0u), 1u, &r);
                 if (soon_st == SC3_ST_NOT_READY) n_late++; else { soon = 1; n_early++; } }
@@ -583,7 +583,7 @@ static void session_main(const char *so, const char *pack, const char *head) { /
             continue; }
 #endif
         const uint32_t two = sh->n == 2u; if (!sh->keep) memcpy(res, sh->res[0], sizeof sh->res[0]); if (sh->keep && !soon) early_k = SC3_EARLY_PASS | early_tag(0, n); if (two) memcpy(res2, sh->res[1], sizeof sh->res[1]);
-        if (last && sh->head) (void)ts_set(sh->some != 0u);
+        if (last && sh->head) (void)ts_set(sh->some);
         const int st = soon ? soon_st : packet_fast(SC3_OP_QWEN4_CHAIN, 0, sh->pos, (uint32_t)NL | (last && sh->head ? SC3_CHAIN_HEAD : 0u), sh->n, &r); sh->dsp[k] = last_dsp; sh->host[k] = last_host; prof_row(k, sh->pos);
         if (st) { sh->status = st; sh->aux = r.aux; sh->layer = r.argmax; sh->failed = (uint32_t)k; say(&sh->go[0], n); continue; } /* the sessions after this one are not asked */
         if (picks_token(sh->pos)) { sh->status = -1; sh->failed = (uint32_t)k; say(&sh->go[0], n); continue; }
@@ -1236,7 +1236,7 @@ int main(int argc, char **argv) {
     struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = on_stop; sigaction(SIGINT, &sa, NULL); sigaction(SIGTERM, &sa, NULL); signal(SIGPIPE, SIG_IGN);
     sh = mmap(NULL, sizeof *sh, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); if (sh == MAP_FAILED) return refuse("out of memory");
     { const char *w = cores_open(); if (w) return refuse("%s", w); }
-    { const char *h = getenv("QUASAR_GEN_HOP"); g_fast = !h || strcmp(h, "old"); } if (g_fast) prctl(PR_SET_TIMERSLACK, 1000ul); sh->want = !g_fast || scores || he.temp > 0 || getenv("QUASAR_DFLASH") || getenv("QUASAR_DRAFT_TEXT"); sh->some = !scores && !(he.temp > 0);
+    { const char *h = getenv("QUASAR_GEN_HOP"); g_fast = !h || strcmp(h, "old"); } if (g_fast) prctl(PR_SET_TIMERSLACK, 1000ul); sh->want = !g_fast || scores || he.temp > 0 || getenv("QUASAR_DFLASH") || getenv("QUASAR_DRAFT_TEXT"); sh->some = !scores && !(he.temp > 0) ? 20u : 0u;
     g_parent = getpid(); sh->n_prompt = g_nids; pf_next(); { const char *f = getenv("QUASAR_TIMES"); if (f && !(g_times = fopen(f, "wbx"))) return refuse("QUASAR_TIMES: cannot create %s", f); }
     if (!far_ok) room_for = room_guard;
     for (int k = 1; k < NS; k++) { const pid_t c = fork(); /* before anything touches the DSP */

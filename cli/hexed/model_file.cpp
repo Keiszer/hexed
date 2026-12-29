@@ -3,6 +3,7 @@
 extern "C" {
 #include "../model_info.h"
 }
+#include "../quasar/ts_tag.h"
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
@@ -133,7 +134,7 @@ void fit_to_model(Config & c, const ModelFile & m, int family) {
         adapt("threads", 0, "the universal loader packs the weights in its own way");
         const auto drop = [&](const char * k, const std::string & why) { if (!c.has(k)) return; const json v = c[k]; if (v != "" && v != false) c.notes.push_back(std::string(k) + " is ignored: " + why); c.values.erase(k); };
         for (const char * k : { "model-draft", "draft-text" }) drop(k, "drafting works with Quasar only");
-        drop("two-stage", "it works with Quasar only"); drop("compact", "the universal loader has no smaller kernels");
+        drop("compact", "the universal loader has no smaller kernels");
         drop("load-power-mode", "the universal loader has no level of its own for loading"); drop("table", "this model has no engram layers");
         if (c.has("ssd-awake")) adapt("ssd-awake", "off", "the universal loader does not keep the SSD awake");
     }
@@ -141,6 +142,8 @@ void fit_to_model(Config & c, const ModelFile & m, int family) {
         for (const char * k : { "cache-type-k", "cache-type-v" }) if (c.has(k) && c.text(k) == "f16") adapt(k, "q8_0", "Quasar caches keys and values in 8 bits at most");
         if (c.has("cache-rotation")) { if (c.text("cache-rotation") == "off") c.notes.push_back("cache-rotation is ignored: Quasar's cached keys are never rotated"); c.values.erase("cache-rotation"); }
     }
+    // the general settings can name one file, but each belongs to one model file
+    if (c.has("two-stage") && c.has("model") && !personal("two-stage") && !access(c.text("two-stage").c_str(), R_OK) && !access(c.text("model").c_str(), R_OK) && !ts_fits(c.text("two-stage").c_str(), c.text("model").c_str())) { c.notes.push_back("two-stage is ignored: the file was made for another model. hexed brew --two-stage makes one for this model, and \"models\" in the config file names it for this model alone"); c.values.erase("two-stage"); }
     if (c.has("expert-ram") && (!general || !m.has_experts)) {
         if (c.values.at("expert-ram").origin != "built-in" && c["expert-ram"] != "auto") c.notes.push_back(std::string("expert-ram is ignored: ") + (general ? "this model has no experts" : "Quasar's experts always lie in memory, for now"));
         c.values.erase("expert-ram");

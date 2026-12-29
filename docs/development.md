@@ -663,7 +663,18 @@ The rule by itself there, with the fast cores for the first two processes (`HEXE
 
 It takes about 1 W more than free (battery, 13.0 to 13.9 W before).
 
-The column "awake" is not the whole of it: with `turns`, only the first awake request had the waking threads on one core each. The later ones left them on all chosen cores, because `hc_move()` binds every thread and they did not bind themselves again; so a chosen core may have slept deeply. Without `turns` this happened only after the allowed cores had changed while the engine ran (another power profile). Repaired on 2026-12-29, not measured again.
+The column "awake" is not the whole of it: with `turns`, only the first awake request had the waking threads on one core each. The later ones left them on all chosen cores, because `hc_move()` binds every thread and they did not bind themselves again; so a chosen core may have slept deeply. Without `turns` this happened only after the allowed cores had changed while the engine ran (another power profile). Repaired on 2026-12-29 and measured again with v0.1.0-pre.5.1 (one load, on battery, four answers each, equal texts; after each of the 29 awake answers every chosen core had a waiting thread of its own). Tokens/s:
+
+| Where | Drafter | Free | Chosen | Chosen and awake |
+|---|---|---|---|---|
+| Full speed | off | 48.4 | 48.7 | 48.9 |
+| Power Saver | off | 48.4 | 48.8 | 49.0 |
+| Power Saver, three busy programs | off | 47.0 | 48.3 | 48.8 |
+| Full speed | on | 106.0 | 107.2 | 107.6 |
+| Power Saver | on | 105.9 | 106.9 | 107.2 |
+| Power Saver, three busy programs | on | 104.2 | 105.9 | 106.2 |
+
+So most of the gain comes from choosing; keeping awake adds 0.3 to 1.0 %, in all six rows. Reading 9,343 tokens (two passes each): no difference at full speed; in Power Saver 2,302 free, 2,237 chosen, 2,249 awake.
 
 Gemma 4 26B (general loader, two processes, q8_0, one load, performance profile, two answers each): 42.2 and 42.7 tokens/s free, 43.1 and 43.0 chosen, 43.2 and 42.4 awake, equal texts; 11,217 tokens read at 695, 712 and 708 tokens/s.
 

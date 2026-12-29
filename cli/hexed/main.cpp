@@ -191,7 +191,7 @@ const std::vector<CommandInfo> & commands() {
           "  --dry-run             only shows files and sizes\n\n"
           "Every file is checked against the repository's checksum. After an interruption the same command goes on.\n"
           "Nothing that is there is overwritten, and nothing that was fetched is run.", 0, run_summon },
-        { "quantize", "brew", "brew MODEL.gguf (--quant TYPE | --size SIZE) [options]\n  hexed brew MODEL.gguf --repack [--out FILE]\n  hexed brew DRAFTER.safetensors --for MODEL.gguf [options]\n  hexed brew DRAFTER.df2 --quant Q4", "makes a smaller GGUF from a model, or a drafter's files from its original weights",
+        { "quantize", "brew", "brew MODEL.gguf (--quant TYPE | --size SIZE) [options]\n  hexed brew MODEL.gguf --repack [--out FILE]\n  hexed brew MODEL.gguf --two-stage [--out FILE]\n  hexed brew DRAFTER.safetensors --for MODEL.gguf [options]\n  hexed brew DRAFTER.df2 --quant Q4", "makes a smaller GGUF from a model, or a drafter's files from its original weights",
           "  --quant TYPE               the format, such as Q4_K_M or IQ3_S\n"
           "  --size SIZE                the size to reach, such as 15G; chooses a format for every tensor and takes much longer\n"
           "  --imatrix FILE             importance matrix; one beside the model (imatrix.gguf) is used by itself\n"
@@ -205,6 +205,8 @@ const std::vector<CommandInfo> & commands() {
           "  --repack                   for models with experts: a copy that holds them as the NPU reads them. Nothing is rounded again.\n"
           "                             Experts that stay on the SSD load faster from it. Only hexed can read it, and only on this kind of\n"
           "                             NPU; keep the original, since a later version of hexed may need the copy to be made again\n\n"
+          "  --two-stage                NAME.ts beside the model: with it (hexed here --two-stage NAME.ts) hexed scores only the tokens that can matter.\n"
+          "                             The model runs over a few sample texts on the processor first\n\n"
           "A DFlash2 drafter becomes NAME.df2 and NAME.books. Its config.json defines it and has to lie beside it;\n"
           "of a drafter in several files, name the folder:\n\n"
           "  --for MODEL.gguf           the main model it drafts for; llama.cpp runs it over a few sample texts on the processor\n"

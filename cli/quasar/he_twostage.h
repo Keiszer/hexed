@@ -1,10 +1,15 @@
 /* he_twostage.h: the output layer in two stages (sc3_twostage.h), the program's part. Off unless QUASAR_TWO_STAGE names the file. The session with the output layer is told when an answer needs all scores
- * (sh->whole) and when not. A token that was not scored gets TS_NONE: finite, for he_row.h's test, and so low that no sampler that asks for the 20 best can see it. */
+ * (sh->some) and when not. A token that was not scored gets TS_NONE: finite, for he_row.h's test, and so low that no sampler that asks for the best at the places that are certain can see it. */
 #ifndef HE_TWOSTAGE_H
 #define HE_TWOSTAGE_H
 #define TS_NONE (-1e30f)
 /* the scores of a row as if all had been made: v[n], high[HE_BLOCKS(n)]. 0, or -1: not such a row */
-_Static_assert(SC3_TS_K <= 256u, "struct ts_was");
+_Static_assert(SC3_TS_K <= 512u, "struct ts_was");
+/* How many of the best scores must be right so that this sampler chooses as from all of them; 0: only with all. Penalties that only lower can take away at most one place for every token they look back at */
+static uint32_t ts_place(double temp, int32_t top_k, int32_t back, double repeat, double presence) {
+    const int pen = back > 0 && (repeat != 1 || presence != 0); if (pen && (!(repeat >= 1) || !(presence >= 0))) return 0u;
+    if (temp > 0 && top_k <= 0) return 0u; const int64_t n = (temp > 0 ? top_k : 1) + (pen ? (int64_t)back : 0); return n <= 20 ? 20u : n <= 128 ? (uint32_t)n : 0u; /* further down a single outlier can slip past the guard (one of 1,100 choices at place 192) */
+}
 /* was: what the last call left there. Then only that is cleared; filling the whole row, 1 MB, took as long for every token of a check */
 static int ts_row(float *v, const struct sc3_ts_out *o, uint32_t n, float *high, struct ts_was *was) {
     if (!o->n || o->n > SC3_TS_K || o->certain != 1u) return -1;
@@ -15,24 +20,24 @@ static int ts_row(float *v, const struct sc3_ts_out *o, uint32_t n, float *high,
     for (uint32_t k = 0; k < o->n; k++) { const uint32_t s = o->strip[k]; if ((s + 1u) * 32u > n) return -1; memcpy(v + s * 32u, o->v[k], 128); float m = v[s * 32u]; for (uint32_t j = 1; j < 32u; j++) m = v[s * 32u + j] > m ? v[s * 32u + j] : m; float *h = high + s / 2u; if (m > *h) *h = m; }
     memcpy(was->strip, o->strip, o->n * sizeof o->strip[0]); was->vocab = n; was->n = o->n; return 0;
 }
+/* candidates for a place, and how many error sizes above what was left out it has to be: far down the scores lie closer together, so single outliers matter more */
+static uint32_t ts_cands(uint32_t place) { return place <= 20u ? 256u : place <= 64u ? 384u : 512u; }
+static float ts_far(uint32_t place) { return place <= 64u ? 2.f : 3.f; }
 #ifndef TS_ROW_ONLY /* the test, test/twostage_test.c, takes only the function above */
-/* which model file a small matrix belongs to, at byte 80 of its header (sim-test/head2/mark.py): FNV-1a over the model file's size, its first and its last 64 KB. A small matrix of another model would leave good tokens out */
-static uint64_t ts_model_tag(const char *model) { /* 0: unreadable */
-    static uint8_t b[8 + 2 * 65536]; struct stat st; const int f = open(model, O_RDONLY); uint64_t h = 0xcbf29ce484222325ull; if (f < 0) return 0;
-    if (fstat(f, &st) || st.st_size < 65536) { close(f); return 0; }
-    const uint64_t n = (uint64_t)st.st_size; memcpy(b, &n, 8); const int bad = pread(f, b + 8, 65536, 0) != 65536 || pread(f, b + 8 + 65536, 65536, (off_t)(n - 65536u)) != 65536; close(f); if (bad) return 0;
-    for (size_t i = 0; i < sizeof b; i++) h = (h ^ b[i]) * 0x100000001b3ull;
-    return h ? h : 1u; }
-static int ts_fits(const char *file, const char *model) { uint64_t t = 0; const int f = open(file, O_RDONLY); if (f < 0) return 0; const int ok = pread(f, &t, 8, 80) == 8; close(f); return ok && t && t == ts_model_tag(model); }
+#include "ts_tag.h"
 static uint32_t ts_on, ts_n, ts_all; static double ts_us[6]; /* what the session does now; rows answered in two stages, and rows that were asked for so but needed the whole matrix; time by phase */
 /* before a request that makes scores: 0, or the status of a refusal, after which all goes on with the whole matrix */
-static int ts_set(int on) {
-    if (ts_ar < 0 || (uint32_t)on == ts_on) return 0;
-    static uint32_t K; static float far; if (!K) { const char *e = getenv("QUASAR_TWO_STAGE_K"); K = e ? (uint32_t)atoi(e) : 256u; /* as fast as 128 on the NPU, eight times closer (2026-12-27) */ e = getenv("QUASAR_TWO_STAGE_FAR"); far = e ? (float)atof(e) : 2.f; }
-    uint32_t bits; memcpy(&bits, &far, 4); struct sc3_rsp r; memcpy(S.b[3] + SC3_HEAD_LOGITS_OFF(H), &ts_head, sizeof ts_head);
-    const int st = packet(SC3_OP_QWEN4_TWO_STAGE, on ? K : 0u, bits, (uint32_t)ts_ar, &r); if (st) { printf("two stages refused: status %d; the whole output matrix is used\n", st); ts_ar = -1; ts_on = 0; return st; }
-    ts_on = (uint32_t)on; return 0;
+static int ts_set(uint32_t place) { /* ts_place */
+    if (ts_ar < 0 || place == ts_on) return 0;
+    static uint32_t K; static float set_far; if (!K) { const char *e = getenv("QUASAR_TWO_STAGE_K"); K = e ? (uint32_t)atoi(e) : 1u; /* 1: by the place */ e = getenv("QUASAR_TWO_STAGE_FAR"); set_far = e ? (float)atof(e) : -1.f; }
+    const float far = set_far >= 0 ? set_far : ts_far(place); uint32_t bits; memcpy(&bits, &far, 4); struct sc3_rsp r; memcpy(S.b[3] + SC3_HEAD_LOGITS_OFF(H), &ts_head, sizeof ts_head);
+    const int st = packet(SC3_OP_QWEN4_TWO_STAGE, place ? (K > place ? K : ts_cands(place)) | (place > 20u ? place << 16 : 0u) : 0u, bits, (uint32_t)ts_ar, &r); if (st) { printf("two stages refused: status %d; the whole output matrix is used\n", st); ts_ar = -1; ts_on = 0; return st; }
+    ts_on = place; return 0;
 }
+/* tests, QUASAR_TWO_STAGE_TURNS=1: every second answer with the whole output matrix, the first one, too */
+static uint32_t ts_turn(uint32_t place) {
+    static int turns = -1; static uint32_t turn; if (turns < 0) turns = getenv("QUASAR_TWO_STAGE_TURNS") != NULL; if (!turns) return place; if (turn++ % 2u == 0u) place = 0u;
+    const char *f = getenv("QUASAR_TWO_STAGE_LOG"); FILE *o = f ? fopen(f, "a") : NULL; if (o) { fprintf(o, "answer %u: %s\n", turn, place ? "two stages" : "whole matrix"); fclose(o); } return place; }
 static void ts_note(const struct sc3_ts_out *o, uint32_t rows) { ts_n += rows; for (int i = 0; i < 6; i++) ts_us[i] += o->us[i] / 19.2; }
 static void ts_report(void) { /* QUASAR_TWO_STAGE_LOG=F: into that file as well */
     if (!ts_n && !ts_all) return;

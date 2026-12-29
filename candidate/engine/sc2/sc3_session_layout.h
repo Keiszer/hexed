@@ -723,8 +723,8 @@ _Static_assert(sizeof(struct sc3_header) <= 131072u, "header must fit W reserve"
 #define SC3_PP_K_FEW_ON 0xBF0000u /* those that the programs ask for by themselves */
 #define SC3_OP_QWEN4_DRAFT         21u /* SC3_DFLASH2: token = M + 256 n: the n tokens before pos become the drafter's context (their inner values are at SC3_DF2_TAP_OFF), then it proposes M - 1 tokens
     * behind the known one at pos; M = 0: only context; n + M <= 16. flags = the weight area that holds the file of cli/quasar/df2_pack.c from its beginning. On GEMV_BAD: aux = code */
-#define SC3_OP_QWEN4_TWO_STAGE     22u /* SC3_TWO_STAGE: the output layer in two stages from now on. token = candidates, 32 to 256 in steps of 32, 0: off; flags = the weight area that holds the file of sim-test/head2/make.py from
-    * its beginning, whose first 128 bytes are at SC3_HEAD_LOGITS_OFF, too; pos = bits of a float: how many error sizes the 20th best score has to be above what was left out (sc3_twostage.h). A CHAIN with
+#define SC3_OP_QWEN4_TWO_STAGE     22u /* SC3_TWO_STAGE: the output layer in two stages from now on. token = candidates, 32 to 512 in steps of 32, 0: off, and above them (<< 16) the place up to which the best scores have to be certain, 0: 20, at most 256; flags = the weight area that holds the file of hexed brew --two-stage from
+    * its beginning, whose first 128 bytes are at SC3_HEAD_LOGITS_OFF, too; pos = bits of a float: how many error sizes the score at that place has to be above what was left out (sc3_twostage.h). A CHAIN with
     * output layer or a CHAIN_BATCH with SC3_PP_SCORES then answers with rsp.reserved0 = rows, and at rsp.logits_off a struct sc3_ts_out each; reserved0 = 0: scores of all tokens, as ever */
 #define SC3_OP_POWER               20u /* token = a level of sc3_power.h: the session asks the DSP for that one from now on, e.g. once the model is loaded. aux: a bit per request the DSP refused */
 #define SC3_OP_QWEN4_STATE_SYNC    12u /* lean-cache builds: full D-cache flush before the host touches state arenas. aux SC3_SYNC_SETTLED: postponed updates of the GDN states are written out, too */
