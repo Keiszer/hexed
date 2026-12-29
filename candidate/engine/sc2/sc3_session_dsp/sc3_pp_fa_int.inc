@@ -27,7 +27,7 @@
 #define AI_GATE  (AI_VB + 5120u)
 #define AI_LDS   ((AI_GATE + 384u + 127u) & ~127u) /* [7][SC3_PPL_LD][2] rows of 8 pools: keys, values */
 #define AI_LDS_B 18432u
-_Static_assert(AI_LDS + SC3_PPA_HVX * SC3_PPL_LD * AI_LDS_B <= SC3_PPA_VTCM, "integer attention map");
+_Static_assert(AI_LDS + SC3_PP_VEC_MOST * SC3_PPL_LD * AI_LDS_B <= SC3_PPA_VTCM, "integer attention map");
 #define AI_Q     14                              /* a query of 1 is 2^14 */
 #define AI_UNIT  (369.3299304675746f / 16384.0f) /* 256 log2(e) 2^-AI_Q */
 #define AI_L0    (-3072)                         /* the smallest L: a value scale of 2^-12 */

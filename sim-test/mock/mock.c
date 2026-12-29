@@ -4,6 +4,11 @@
  * 7 chain skips the indexer, 8 chain output off after more than one layer,
  * 17 second session wrong after the other one ran (lost on-chip memory), 18 the rope table, 19 a GDN matrix in extended memory,
  * 6 hyper-connection scatter weights off, 43 to 45 faults of the two-token output layer (a score, the second top, a refusal not made), 46 to 48 of two-token attention (an output, the saved state, a refusal not made), 40 to 42 faults of the two-token mix (second token's block input, its scatter weights, a refusal not made), 1 stale input, 2 lost output, 3 state not restored, 4 input overwritten. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1 /* memfd_create */
+#endif
+#include <sys/mman.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,13 +25,16 @@
 static int early_mode(void);
 static uint8_t *B[64]; static size_t Z[64]; static int mext[64], mdom[64], fdn[64]; static int nb; /* fdn: the file number of each buffer; the caller's own by remote_register_buf */ static struct sc3_rsp R; static struct sc3_header *H; static int bug; static uint32_t npk;
 void rpcmem_init(void) { bug = getenv("MOCK_BUG") ? atoi(getenv("MOCK_BUG")) : 0; }
-void *rpcmem_alloc(int h, uint32_t f, int n) { fdn[nb] = 100 + nb; Z[nb] = (size_t)n; return B[nb++] = aligned_alloc(4096, ((size_t)n + 4095) & ~4095ul); }
-void *rpcmem_alloc2(int h, uint32_t f, size_t n) { fdn[nb] = 100 + nb; Z[nb] = n; return B[nb++] = aligned_alloc(4096, (n + 4095) & ~4095ul); } /* sc3_quasar_dev_main.c, only without extended memory */
-void rpcmem_free(void *p) { free(p); }
+/* a freed buffer leaves its slot to a later one: the loader takes many small ones and gives them back until its areas begin on 2 MB */
+static int slot(void) { for (int i = 0; i < nb; i++) if (!B[i]) return i; if (nb == 64) { fprintf(stderr, "mock: more than 64 buffers\n"); exit(9); } return nb++; }
+void *rpcmem_alloc2(int h, uint32_t f, size_t n) { const int i = slot(), fd = memfd_create("area", MFD_CLOEXEC); const size_t len = (n + 4095) & ~4095ul; void *p; if (fd < 0 || ftruncate(fd, (off_t)len) || (p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) == MAP_FAILED) return NULL; fdn[i] = fd; Z[i] = n; mext[i] = mdom[i] = 0; return B[i] = p; } /* a real file number: the loader's other processes map the work area by it */
+static int live(void) { int n = 0; for (int i = 0; i < nb; i++) n += B[i] != NULL; return n; }
+void *rpcmem_alloc(int h, uint32_t f, int n) { return rpcmem_alloc2(h, f, (size_t)n); }
+void rpcmem_free(void *p) { for (int i = 0; i < nb; i++) if (p && B[i] == p) { munmap(p, (Z[i] + 4095) & ~4095ul); close(fdn[i]); B[i] = NULL; fdn[i] = -1; } }
 int rpcmem_to_fd(void *p) { for (int i = 0; i < nb; i++) if (B[i] == p) return fdn[i]; return -1; }
 int remote_session_control(uint32_t r, void *d, uint32_t n) { if (r == FASTRPC_GET_EFFECTIVE_DOMAIN_ID) { struct remote_rpc_effective_domain_id *q = d; q->effective_domain_id = q->domain_name_len == 7 && !memcmp(q->domain_name, "nsp1000", 7) ? 100000 : 3; } return 0; }
 int remote_handle64_control(remote_handle64 h, uint32_t r, void *d, uint32_t n) { return 0; }
-void remote_register_buf(void *p, int n, int fd) { if (fd < 0) return; fdn[nb] = fd; Z[nb] = (size_t)n; B[nb++] = p; }
+void remote_register_buf(void *p, int n, int fd) { if (fd < 0) return; const int i = slot(); fdn[i] = fd; Z[i] = (size_t)n; B[i] = p; }
 static int fd_at(uint32_t i) { return fdn[i]; }
 /* the host may ask for its areas in any order: what the session table calls area i is the buffer with the file number given for i, as on the DSP. 0: no such buffer, or it is another area already */
 static int place(uint32_t i, int fd) { uint32_t j = i; while (j < (uint32_t)nb && fdn[j] != fd) j++; if (j >= (uint32_t)nb) return 0; if (j == i) return 1;
@@ -34,7 +42,7 @@ static int place(uint32_t i, int fd) { uint32_t j = i; while (j < (uint32_t)nb &
     SWAP(uint8_t *, B) SWAP(size_t, Z) SWAP(int, mext) SWAP(int, mdom) SWAP(int, fdn) return 1;
 #undef SWAP
 }
-int fastrpc_mmap(int d, int fd, void *a, int o, size_t n, enum fastrpc_map_flags f) { int i = 0; while (i < nb && fd_at((uint32_t)i) != fd) i++; if (i == nb) return 1; mdom[i] = d; mext[i] = f == FASTRPC_MAP_FD_DELAYED_EXTENDED; return 0; }
+int fastrpc_mmap(int d, int fd, void *a, int o, size_t n, enum fastrpc_map_flags f) { int i = 0; while (i < nb && fd_at((uint32_t)i) != fd) i++; if (i == nb) { if (!a || fd < 0) return 1; i = slot(); fdn[i] = fd; Z[i] = n; B[i] = a; } /* joined memory (sc3_heap_join.h) is not announced before: file number and address come with this call, as for the real driver */ mdom[i] = d; mext[i] = f == FASTRPC_MAP_FD_DELAYED_EXTENDED; return 0; }
 int fastrpc_munmap(int d, int fd, void *a, size_t n) { return 0; }
 typedef unsigned long qurt_addr_t; typedef size_t qurt_size_t;
 #define QURT_MEM_CACHE_FLUSH_INVALIDATE 0
@@ -55,6 +63,9 @@ static void sc3_expect_shape(uint32_t i, uint32_t *R, uint32_t *K) { abort(); } 
 #ifndef MOCK_QUASAR
 #define sc3_tile_bytes gemv_kernels_tiled_tile_bytes
 #define SC3_QK_MODE(m) 0
+#endif
+#ifdef SC3_STEPS
+static uint32_t sc3_qk_more; /* sc3_quasar_kern.h: the opening checks set it */
 #endif
 #include "real_checks.h"
 #define C(x) do { if (!(x)) { printf("MOCK_CHECK_FAIL %s\n", #x); bad++; } } while (0)

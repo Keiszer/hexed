@@ -102,12 +102,12 @@ struct sc3_ppm {
     uint32_t np;
     struct { dma_ring *r; uint32_t k; } load[SC3_PPM_NRAW]; /* the transfer of the chunk that ask names: any thread may look whether it is done */
     atomic_int err;
-    struct sc3_ppm_ctr prog[SC3_PPM_HVX], hmx, raw[SC3_PPM_NRAW], ask[SC3_PPM_NRAW], rw, land[2], sort[3]; /* sort: threads that have counted their tokens, the plan is there, threads that have placed theirs; land: threads whose inputs are there, over all passes of a buffer */
+    struct sc3_ppm_ctr prog[SC3_PP_VEC_MOST], hmx, raw[SC3_PPM_NRAW], ask[SC3_PPM_NRAW], rw, land[2], sort[3]; /* sort: threads that have counted their tokens, the plan is there, threads that have placed theirs; land: threads whose inputs are there, over all passes of a buffer */
     struct { _Alignas(128) uint32_t seq, sub, pushed, popped, in[2], wq, slot, out[SC3_PPM_DEEP];
 #ifdef SC3_PP_PROF
         uint32_t why; uint64_t dma; /* why a decoding step waits: SC3_PPM_WHY_*; ticks spent waiting for transfers inside steps */
 #endif
-    } th[SC3_PPM_HVX + 1u]; /* transfers are counted; in, wq, out: up to which one an input, a chunk, a slot is done */
+    } th[SC3_PP_VEC_MOST + 1u]; /* transfers are counted; in, wq, out: up to which one an input, a chunk, a slot is done */
 };
 #ifdef SC3_PP_INT
 #define SC3_PPM_MAX_PASS(M) (SC3_PPM_MAX_E + 1u + (M) * SC3_PPM_ENT / SC3_PPM_ROWSI + 1u)

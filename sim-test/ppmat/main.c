@@ -33,7 +33,14 @@ void hmx_mul(uint8_t *out, const uint8_t *act, const uint8_t *w, const uint8_t *
 #include "sc3_pp_hvx.h"
 #include "sc3_pp_int.h"
 #endif
-int main(void) { const uint32_t *h = (const uint32_t *)kase, K = h[1], RR = h[2], M = h[3]; const uint8_t *w = kase + 128; const float *fx = (const float *)(((uintptr_t)w + h[4] + 127) & ~127ul), *fy = fx + M * K; int fails = 0; SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; for (int i = 0; i < 8; i++) R[i] = gg_ring_init(rm[i], 256);
+#if !defined SC3_STEPS || !defined SC3_PP_INT
+#define MORE
+#elif defined QUASAR
+#define MORE sc3_qk_more = 0 /* a library with steps, but a session of Quasar: the same BITS as without STEPS */
+#else
+#define MORE sc3_qk_more = 1
+#endif
+int main(void) { const uint32_t *h = (const uint32_t *)kase, K = h[1], RR = h[2], M = h[3]; const uint8_t *w = kase + 128; const float *fx = (const float *)(((uintptr_t)w + h[4] + 127) & ~127ul), *fy = fx + M * K; int fails = 0; MORE; SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; for (int i = 0; i < 8; i++) R[i] = gg_ring_init(rm[i], 256);
     const uint32_t ys = (RR + 63u) & ~63u; for (uint32_t i = 0; i < M * K; i++) x[i] = (__fp16)fx[i]; memset(vt, 0xA5, sizeof vt); memset(y, 0x7E, sizeof y);
     o.vtcm = vt; o.M = M; o.K = o.xs = K; o.R = RR; o.ys = ys; o.mode = h[0]; o.w = (uintptr_t)w; o.x = x; o.y = y; o.check = 1; if (!sc3_ppx_reset(&o, SC3_PPX_VTCM - 1u) || sc3_ppx_reset(&o, 8u << 20)) { printf("FAIL reset\n"); return 1; }
 #ifdef LONG

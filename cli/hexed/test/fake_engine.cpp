@@ -19,7 +19,7 @@ struct Message { hx_head h; std::vector<uint32_t> w; };
 static bool get(Message & m, int wait) { pollfd p = { fd, POLLIN, 0 }; if (poll(&p, 1, wait) <= 0) return false; if (hx_read(fd, &m.h, sizeof m.h)) _exit(0); m.w.assign((m.h.bytes + 3) / 4, 0); if (m.h.bytes && hx_read(fd, m.w.data(), m.h.bytes)) _exit(0); if (m.h.type == HX_QUIT) _exit(0); return true; }
 int main(int c, char ** v) {
     std::string model; uint32_t ctx = 4096, n = 2; for (int i = 1; i + 1 < c; i++) { const std::string a = v[i]; if (a == "--model") model = v[i + 1]; if (a == "--ctx-size") ctx = (uint32_t) atoi(v[i + 1]); if (a == "--conversations") n = (uint32_t) atoi(v[i + 1]); }
-    for (int i = 1; i < c; i++) if (!strcmp(v[i], "--check")) { // as steps/hexed-engine: anything with layers runs here
+    for (int i = 1; i < c; i++) if (!strcmp(v[i], "--check")) { // as the universal loader in hexed-engine: anything with layers runs here
         static model_info m; char e[4400]; const json q = json::parse(getenv("HEXED_FAKE") ? getenv("HEXED_FAKE") : "{}"); if (q.contains("check")) puts(q["check"].get<std::string>().c_str()); else if (mi_read(model.c_str(), &m, e, sizeof e)) printf("NO: %s\n", e); else puts(m.layers ? "runs" : "NO: it has no decoder layers"); return 0; }
     if (const char * f = getenv("HEXED_ENGINE_FD")) fd = atoi(f);
     const json o = json::parse(getenv("HEXED_FAKE") ? getenv("HEXED_FAKE") : "{}"); printf("fake engine, key in the environment: %s\n", getenv("HEXED_API_KEY") ? "YES" : "no"); fflush(stdout);

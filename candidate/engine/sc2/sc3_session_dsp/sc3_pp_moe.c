@@ -175,7 +175,7 @@ static int route_share(struct sc3_ppm *o, dma_ring *r, uint32_t p, uint32_t tid)
 }
 /* Tokens by expert, tokens of one expert in order; then the passes. Every vector thread counts its own run of tokens (sort_count), one of them adds up where each thread's tokens of
  * each expert begin and lists the passes (sort_plan), then every thread puts its own tokens there (sort_place): all by one thread took 4% of the step, while the others waited */
-static uint32_t sort_at[SC3_PPM_HVX][SC3_PPM_MAX_E + 32u] __attribute__((aligned(128)));
+static uint32_t sort_at[SC3_PP_VEC_MOST][SC3_PPM_MAX_E + 32u] __attribute__((aligned(128)));
 INL uint32_t run_of(const struct sc3_ppm *o, uint32_t tid) { return o->M * tid / SC3_PPM_HVX; }
 static int sort_count(const struct sc3_ppm *o, uint32_t tid) {
     uint32_t *at = sort_at[tid]; memset(at, 0, sizeof sort_at[0]); const uint32_t *id = o->ids + run_of(o, tid) * 8u, *e = o->ids + run_of(o, tid + 1u) * 8u; uint32_t top = 0;
@@ -291,9 +291,9 @@ static int out_share(struct sc3_ppm *o, dma_ring *r, uint32_t p, uint32_t j, uin
 /* The m tokens from t0 on, a thread's: the places of their experts' results in rising order, group by group, as place << 6 | token of the group * 8 + rank.
  * A place rises with the expert, then with the token. Works in the thread's parts of list, for good, and of where, which holds the result. */
 #define ORD 15u /* bits for a thread's token * 8 + rank; the others hold the place of an expert's result, below 8 M (the shared expert's are not sorted) */
-_Static_assert((SC3_PPM_MAX_M / SC3_PPM_HVX + 1u) * 8u <= 1u << ORD && SC3_PPM_MAX_M * SC3_PPM_TOPK <= 1u << (32u - ORD), "batched MoE order");
+_Static_assert((SC3_PPM_MAX_M / SC3_PP_VEC_LEAST + 1u) * 8u <= 1u << ORD && SC3_PPM_MAX_M * SC3_PPM_TOPK <= 1u << (32u - ORD), "batched MoE order");
 static uint32_t *order_rows(struct sc3_ppm *o, uint32_t t0, uint32_t m) {
-    const uint32_t *ids = o->ids + (size_t)t0 * 8u; uint32_t *tmp = o->list + (size_t)t0 * SC3_PPM_ENT, *w = o->where + (size_t)t0 * SC3_PPM_ENT, at[SC3_PPM_MAX_E + 1u]; uint8_t fill[SC3_PPM_MAX_M / SC3_PPM_HVX / SC3_PPM_SUMS + 2u];
+    const uint32_t *ids = o->ids + (size_t)t0 * 8u; uint32_t *tmp = o->list + (size_t)t0 * SC3_PPM_ENT, *w = o->where + (size_t)t0 * SC3_PPM_ENT, at[SC3_PPM_MAX_E + 1u]; uint8_t fill[SC3_PPM_MAX_M / SC3_PP_VEC_LEAST / SC3_PPM_SUMS + 2u];
     memset(at, 0, sizeof at); memset(fill, 0, sizeof fill);
     for (uint32_t i = 0; i < m * 8u; i++) at[ids[i] + 1u]++;
     for (uint32_t e = 0; e < SC3_PPM_MAX_E; e++) at[e + 1u] += at[e];

@@ -476,7 +476,7 @@ static int session_close(void) {
     struct sc3_rsp r; int bad = packet(SC3_OP_QUIT, 0, 0, 0, &r) != SC3_ST_OK; int32_t sr = 0; uint32_t cr = 0, jr = 0; uint64 pk = 0;
     bad |= engine_iface_session_stop(S.h, &sr, &cr, &jr, &pk) != 0; bad |= sr != 0; dspqueue_close(S.q);
     for (int i = 0; i < n_ar; i++) bad |= fastrpc_munmap((int)dom, afd[i], ar[i], asz[i]) != 0;
-    bad |= fastrpc_munmap((int)dom, S.fd[3], S.b[3], S.sz[3]) != 0; bad |= engine_iface_close(S.h) != 0; for (int i = 0; i < n_ar; i++) rpcmem_free(ar[i]);
+    bad |= fastrpc_munmap((int)dom, S.fd[3], S.b[3], S.sz[3]) != 0; bad |= engine_iface_close(S.h) != 0; for (int i = 0; i < n_ar; i++) area_free(i);
     if (s_fd < 0) rpcmem_free(S.b[3]); else { remote_register_buf(S.b[3], (int)S.sz[3], -1); munmap(S.b[3], S.sz[3]); }
     printf("CLOSE stop=%d checks=%u join=%u bad=%d\n", sr, cr, jr, bad); return bad;
 }
@@ -505,7 +505,8 @@ static int session_open(const char *so, const char *pack) {
 #define HEAP "/dev/dma_heap/system"
 static int share_area(uint32_t voc) {
     const int h = open(HEAP, O_RDONLY | O_CLOEXEC); struct dma_heap_allocation_data a = { .len = s_bytes(voc), .fd_flags = O_RDWR | O_CLOEXEC }; if (h < 0) return 1;
-    const char *const e = getenv("QUASAR_ALIGN_WORK"); const int two = e ? atoi(e) : 1, may = (two == 1 || two == 2) && h2_lock(), ok = may && h2_align(a.len) && (two == 1 || h2_take(1));
+    const char *const e = getenv("QUASAR_ALIGN_WORK"); const int two = e ? atoi(e) : 1; if (two == 1 && join_ms() > 0) { const uint64_t b = aj_blocks(a.len, join_ms()); fprintf(stderr, "JOIN: %.2f GB in blocks of 2 MB for the work area of %.2f GB\n", (double)b / 1e9, (double)a.len / 1e9); }
+    const int may = (two == 1 || two == 2) && h2_lock(), ok = may && h2_align(a.len) && (two == 1 || h2_take(1));
     const int bad = ioctl(h, DMA_HEAP_IOCTL_ALLOC, &a); close(h); if (may) h2_unlock(); if (bad) return 1;
     if (e && two) fprintf(stderr, "ALIGN WORK %d: the work area of %.2f GB %s\n", two, (double)a.len / 1e9, !ok ? "is where it came" : two == 1 ? "begins on 2 MB" : "is shifted by 1 MB on purpose");
     s_fd = (int)a.fd; s_voc = voc; return 0;

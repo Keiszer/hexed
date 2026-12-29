@@ -201,7 +201,7 @@ static int sc3_pp_gdn_run(struct sc3_ctx *c, uint32_t layer, uint32_t M, uint32_
     if (!c->pp_awake)
     sc3_moe_pool_wake(c);
 #ifdef SC3_PP_SMALL
-    _Static_assert(SC3_PPL_NEXT_AT == SC3_PPH_CARRY_AT && SC3_PPL_NEXT_B * SC3_PPH_CARRY_U == SC3_PPH_CARRY_B && SC3_PPL_NEXT_U <= SC3_PPH_CARRY_U && SC3_PPL_HVX == SC3_PPH_HVX, "what a GDN layer loads for the next mix");
+    _Static_assert(SC3_PPL_NEXT_AT == SC3_PPH_CARRY_AT && SC3_PPL_NEXT_B * SC3_PPH_CARRY_U == SC3_PPH_CARRY_B && SC3_PPL_NEXT_U <= SC3_PPH_CARRY_U, "what a GDN layer loads for the next mix");
     c->ahead_due = o->carry && o->carry_on; rc = sc3_tok_phase(c, 49u); if (o->in_top) sc3_tops_done(c, layer, o->in_w, o->in_top_have, rc == 0 && o->few_in); c->ahead_have = rc == 0 && c->ahead_due ? c->ahead_want : NULL;
 #else
     rc = sc3_tok_phase(c, 49u);

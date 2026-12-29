@@ -13,16 +13,16 @@
 extern char ** environ;
 namespace hexed {
 
-std::string engine_program(int family) {
+std::string engine_program() {
     const char * own = getenv("HEXED_ENGINE"); if (own && *own) return own;
     char self[PATH_MAX]; const ssize_t n = readlink("/proc/self/exe", self, sizeof self); const std::string p(self, n > 0 ? (size_t) n : 0);
-    return p.substr(0, p.rfind('/') + 1) + (family == MI_STEPS ? "steps/hexed-engine" : "hexed-engine");
+    return p.substr(0, p.rfind('/') + 1) + "hexed-engine";
 }
 
 void ask_engine(model_info & m, const std::string & path, long long context, long long batch) {
     if (m.run == MI_QWEN4) return;
     const auto no = [&](const std::string & why) { m.run = MI_NONE; snprintf(m.why, sizeof m.why, "%s", why.c_str()); };
-    const std::string program = engine_program(MI_STEPS); if (access(program.c_str(), X_OK)) { no("this build has no engine for models other than Quasar (steps/hexed-engine is missing)"); return; }
+    const std::string program = engine_program(); if (access(program.c_str(), X_OK)) { no("this build has no engine program (hexed-engine is missing)"); return; }
     const std::string file = path[0] == '-' ? "./" + path : path; std::string a[] = { program, "--model", file, "--ctx-size", std::to_string(context), "--ubatch-size", std::to_string(batch), "--check" };
     char * argv[9] = {}; for (int i = 0; i < 8; i++) argv[i] = &a[i][0];
     int p[2]; if (pipe2(p, O_CLOEXEC)) { no("the engine could not be asked"); return; }

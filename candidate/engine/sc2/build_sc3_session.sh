@@ -32,7 +32,7 @@ if [ "${KEEP_MNT:-}" != "1" ]; then
 fi
 # --- default switches (since 2026-12-23): the fully optimized engine unless told otherwise.
 #   SC3_QWEN4_QUASAR=1            Quasar with everything on; add SC3_x=0 to leave one out.
-#   SC3_UNIVERSAL=1               one library for Quasar and Qwen3-1.7B; the session header picks the model.
+#   SC3_UNIVERSAL=1               one library for Quasar, every model that is a list of steps (SC3_STEPS) and Qwen3-1.7B; the session header picks the model.
 #   no switch, or only SC3_x=0    Qwen3-1.7B with everything on.
 #   any other switch              exactly the switches given, as before.
 #   SC3_DEFAULTS=0                exactly the switches given, for Quasar too (comparisons).
@@ -65,9 +65,11 @@ if [ -n "$sc3_model" ]; then
   for sc3_x in $sc3_on; do eval ": \"\${SC3_$sc3_x:=1}\"; export SC3_$sc3_x"; done
   # The fastest tested options, in the order in which they need each other: one that is switched off leaves out what needs it.
   sc3_fast=0; if [ "$sc3_model" = quasar ]; then sc3_fast=${SC3_QUASAR_FAST:-1}; fi
-  # Drafting with fast checks, the lean and shared work area and the newer kernels, as they passed 30,000 generated tokens on an X2 (2026-12-26); both ways of the kernels stay in the library (QK_SWITCH), as tested. Below v81
-  # there is no drafting and the work area is shared anyway.
+  # Drafting with fast checks, the lean and shared work area and the newer kernels, as they passed 30,000 generated tokens on an X2 (2026-12-26); both ways of the kernels stay in the library (QK_SWITCH), as tested.
   if [ "$sc3_fast" = "1" ] && [ "$SC3_DSP" = v81 ]; then for sc3_x in PP_SMALL DFLASH2 S_LEAN DF2_OWN QK_SCALAR QK_ACT_FAST IQ3_SCALAR PP_BYTES_FAST CALM_WAITS QK_SWITCH; do eval ": \"\${SC3_$sc3_x:=1}\"; export SC3_$sc3_x"; done; fi
+  # The same for v79 as they passed on an 8 Elite (2026-12-29), without IQ3_SCALAR, which was not measured there; TWO_STAGE only acts for a model file that asks for it. PP_FIVE: six vector units, prompt batches in five shares, one a
+  # thread (sc3_pp_vec.h; 11 % faster). SC3_PP_FIVE=0: seven, as on v81
+  if [ "$sc3_fast" = "1" ] && [ "$SC3_DSP" = v79 ]; then for sc3_x in PP_FIVE PP_SMALL DFLASH2 S_LEAN DF2_OWN QK_SCALAR QK_ACT_FAST PP_BYTES_FAST CALM_WAITS QK_SWITCH TWO_STAGE; do eval ": \"\${SC3_$sc3_x:=1}\"; export SC3_$sc3_x"; done; fi
   echo "build_sc3_session: default switches for $sc3_model$([ "$sc3_fast" != "1" ] || echo ", with the fastest tested options")"
 fi
 # --- end of default switches
@@ -809,7 +811,10 @@ if [ "${SC3_PP_BATCH:-0}" = "1" ]; then
   [ "${SC3_TWO_TOK:-0}" = "1" ] && [ "${SC3_QWEN4_LEAN_CACHE:-0}" = "1" ] || { echo "build_sc3_session: REFUSING SC3_PP_BATCH=1 without SC3_TWO_TOK=1 and SC3_QWEN4_LEAN_CACHE=1"; exit 2; }
   EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_PP_BATCH=1"; EXTRA_CC_FLAGS="$EXTRA_CC_FLAGS -DSC3_PP_BATCH=1"
   [ "${SC3_PP_INT:-0}" = "1" ] && EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_PP_INT=1" # integer products in the batch steps
-  [ "${SC3_STEPS:-0}" = "1" ] && EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_STEPS=1" # models as a list of steps (sc3_steps.h)
+  # models as a list of steps (sc3_steps.h): by default in the shared library, which so runs every model. SC3_STEPS=0: without
+  if [ "${SC3_UNIVERSAL:-0}" = "1" ] && [ "${sc3_fast:-0}" = "1" ] && [ "${SC3_QWEN4_AHEAD:-0}" = "1" ]; then : "${SC3_STEPS:=1}"; fi
+  # The test programs built here must know it, too: it moves fields of the header
+  if [ "${SC3_STEPS:-0}" = "1" ]; then EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_STEPS=1"; EXTRA_CC_FLAGS="$EXTRA_CC_FLAGS -DSC3_STEPS=1 -Wno-misleading-indentation"; fi
   [ "${SC3_PP_INT_GDN:-1}" = "0" ] && EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_PP_INT_GDN=0" # GDN's input matrix in half precision
   [ "${SC3_PP_PROF:-0}" = "1" ] && EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_PP_PROF=1" # times of the expert step's parts
 fi

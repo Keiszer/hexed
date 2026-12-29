@@ -4,12 +4,18 @@
  * A piece: lines from a function that other files can see; the code of a file lies together. sim-test/checkgap/code.py checks a finished library: every function named behind a piece lies in a piece of its step.
  * Between the two pieces of sc3_ppe_score_reset lies hk_levels (9 KB), the row choice of long prompts, which no check needs.
  * SC3_BY(from v81 on, before): the same functions are longer or shorter in the library of an older chip, so its places differ (v79, 2026-12-28). code_spans.py reads the ones of the library it checks.
+ * SC3_ALL(with the steps of any model, without): SC3_STEPS puts functions between the ones of a check (v81 and v79, 2026-12-29).
  * Only hints: a wrong place costs time, never a result. One request a thread, since a second one may replace the first. */
 struct sc3_code { const void *at; uint32_t from, n; };
 #if __HEXAGON_ARCH__ >= 81
 #define SC3_BY(v81, v79) v81
 #else
 #define SC3_BY(v81, v79) v79
+#endif
+#ifdef SC3_STEPS
+#define SC3_ALL(with, without) with
+#else
+#define SC3_ALL(with, without) without
 #endif
 enum { SC3_CODE_NONE, SC3_CODE_MIX, SC3_CODE_ATT, SC3_CODE_EXP, SC3_CODE_GDN }; /* GDN has a bit of its own, SC3_FEW_GDN_CODE */
 #ifdef SC3_PP_SMALL_SWITCH
@@ -20,17 +26,17 @@ static void sc3_code_ahead(uint32_t step, uint32_t part) {
         mix[] = { { AT(sc3_pph_kind), 0, 90 } }, /* sc3_pph_kind few_down few_strips sc3_pph_poll */
         att[] = { { AT(sc3_ppe_score_reset), 100, SC3_BY(91, 93) }, /* sc3_ppe_mat_poll sc3_ppe_share hk_pair */
                   { AT(sc3_ppe_score_reset), 0, 24 }, /* sc3_ppe_score_poll hk_queries */
-                  { AT(sc3_ppa_reset), 0, 96 }, { AT(sc3_ppa_reset), 96, 96 }, { AT(sc3_ppa_reset), 192, SC3_BY(195, 202) }, /* sc3_ppa_poll_lists step matrix plan_blocks ai_soft ai_gate ai_group list_load list_tile plan_sets */
-                  { AT(sc3_ppx_reset), 0, 126 } }, /* sc3_pxf_poll sc3_pxf_reset hmx_int push_chunk feed act_share */
+                  { AT(sc3_ppa_reset), 0, 96 }, { AT(sc3_ppa_reset), 96, 96 }, { AT(sc3_ppa_reset), 192, SC3_BY(195, 203) }, /* sc3_ppa_poll_lists step matrix plan_blocks ai_soft ai_gate ai_group list_load list_tile plan_sets */
+                  { AT(sc3_ppx_reset), 0, SC3_ALL(135, 126) } }, /* sc3_pxf_poll sc3_pxf_reset hmx_int push_chunk feed act_share */
         ex[] = { { AT(sc3_moef_poll), 0, 64 }, { AT(sc3_moef_poll), 64, 66 }, /* sc3_moef_poll sc3_moef_step stage_few router_few swiglu_few sc3_moef_run */
                  { AT(sc3_moeu_gu_strip), 0, 26 }, /* sc3_moeu_gu_strip sc3_moeu_gu_mul sc3_moeu_x sc3_moeu_h sc3_moeu_gu sc3_moeu_dn */
                  { AT(sc3_moeo_pick), 0, 10 } }, /* sc3_moeo_pick */
-        gdn[] = { { AT(sc3_ppl_reset), 0, 32 }, /* sc3_ppl_reset sc3_ppl_poll prepare early_load early_set next_load */
-                  { AT(sc3_pxf_reset), 0, SC3_BY(96, 97) }, /* sc3_pxf_poll act_share few_to few_ask few_unit */
+        gdn[] = { { AT(sc3_ppl_reset), 0, SC3_BY(32, 33) }, /* sc3_ppl_reset sc3_ppl_poll prepare early_load early_set next_load */
+                  { AT(sc3_pxf_reset), 0, SC3_BY(SC3_ALL(98, 96), 99) }, /* sc3_pxf_poll act_share few_to few_ask few_unit */
                   { AT(sc3_ib_752), 0, 161 }, /* sc3_ib_752 sc3_ib_756 sc3_ib_753 */
-                  { AT(sc3_qk_bytes), SC3_BY(158, 151), SC3_BY(75, 65) }, /* ib_strips_756 sc3_qk_bytes_few sc3_qk_bytes_kept ib_few_752 ib_kept_752 ib_few_753 */
-                  { AT(sc3_ppl_ba_side), 0, 34 }, /* sc3_ppl_ba_side sc3_ppl_tiles */
-                  { AT(sc3_ppl_conv_few), 0, SC3_BY(42, 52) }, /* sc3_ppl_conv_few norms_few sc3_ppl_conv_ahead sc3_ppl_coef */
+                  { AT(sc3_qk_bytes), SC3_BY(SC3_ALL(176, 158), SC3_ALL(170, 151)), SC3_BY(75, 65) }, /* ib_strips_756 sc3_qk_bytes_few sc3_qk_bytes_kept ib_few_752 ib_kept_752 ib_few_753 */
+                  { AT(sc3_ppl_ba_side), 0, SC3_BY(34, 35) }, /* sc3_ppl_ba_side sc3_ppl_tiles */
+                  { AT(sc3_ppl_conv_few), 0, SC3_BY(SC3_ALL(71, 42), SC3_ALL(74, 52)) }, /* sc3_ppl_conv_few norms_few sc3_ppl_conv_ahead sc3_ppl_coef */
                   { AT(sc3_ppg_poll), 0, 38 }, /* sc3_ppg_poll */
                   { AT(sc3_ppg_poll), 88, SC3_BY(45, 48) } }; /* few_in few_mid */
 #undef AT
@@ -44,7 +50,7 @@ static uint32_t sc3_one_piece(uint32_t step, uint32_t k, const void **at) {
 #define AT(f) (const void *)(uintptr_t)(f)
     static const struct sc3_code
         one_start[] = { { AT(sc3_hc_opt_down_finish), 0, 100 }, /* sc3_hc_opt_down_finish sc3_hc_early_down sc3_hc_early_up sc3_hc_early_sum */
-                        { AT(sc3_chain_run), 0, 40 }, /* sc3_chain_run */
+                        { AT(sc3_chain_run), 0, SC3_ALL(51, 40) }, /* sc3_chain_run */
                         { AT(sc3_gdn_early_plan), 0, 5 } }, /* sc3_gdn_early_plan */
         one_gdn[] = { { AT(sc3_gdn_opt2_prefetch), 0, 45 }, /* sc3_gdn_opt2_prefetch sc3_gdn_opt2_prefetch_ring sc3_gdn_opt_ba_gate_worker bf16_rows4 q80_rows4 sc3_gdn_opt_conv_norm_worker */
                       { AT(sc3_gdn_lazy_take), 0, SC3_BY(35, 36) }, /* sc3_gdn_lazy_take sc3_gdn_lazy_ahead sc3_gdn_lazy_fold sc3_gdn_lazy_step sc3_gdn_lazy_head */

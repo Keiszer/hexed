@@ -16,7 +16,7 @@
 #define SC3_PPN_HVX   SC3_PP_VEC
 #define SC3_PPN_MAX_W 8192u
 #define SC3_PPN_ROW_B 32768u                          /* a thread's row in VTCM, f32[width] */
-#define SC3_PPN_VTCM  (SC3_PPN_HVX * SC3_PPN_ROW_B)
+#define SC3_PPN_VTCM  (SC3_PP_VEC_MOST * SC3_PPN_ROW_B)
 enum { SC3_PPN_KEEP = 1, SC3_PPN_MORE = 2, SC3_PPN_ADD = 4, SC3_PPN_HELD = 8 };
 struct sc3_ppn {
     /* set by the caller; pointers 128-aligned */

@@ -9586,6 +9586,7 @@ static void sc3_process(struct sc3_ctx *c) {
                 else {
                     touched_arena = 1;
                     sc3_lean_in(SC3_S_PTR(c, SC3_PP_X_OFF(hdr)), (size_t)req.pos * 4096u);
+                    SC3_PP_VEC_SET(req.pos <= 8u);
                     const int rc = sc3_pp_moe_run(c, req.token, req.pos, req.R);
                     sc3_lean_out(SC3_S_PTR(c, SC3_PP_Y_OFF(hdr, req.R, req.pos)), (size_t)req.pos * 4096u);
                     sc3_lean_out(SC3_S_PTR(c, SC3_PP_IDS_OFF(hdr, req.R)), (size_t)(SC3_PP_WORK_OFF(hdr, req.R) - SC3_PP_IDS_OFF(hdr, req.R)));
@@ -9621,6 +9622,7 @@ static void sc3_process(struct sc3_ctx *c) {
 #ifdef SC3_QWEN4_GDN_LAZY
                     if (c->gdn_lazy) { sc3_moe_pool_wake(c); (void)sc3_gdn_lazy_settle_all(c); atomic_store_explicit(&c->pool_active, 0u, memory_order_release); }
 #endif
+                    SC3_PP_VEC_SET(req.pos <= 8u);
                     const int rc = sc3_pp_gdn_run(c, req.token, req.pos, req.R);
                     sc3_lean_out(SC3_S_PTR(c, SC3_PP_Y_OFF(hdr, req.R, req.pos)), (size_t)req.pos * 4096u);
                     sc3_lean_out(SC3_S_PTR(c, SC3_PP_TICKS_OFF(hdr, req.R)), 4096u);
@@ -11701,6 +11703,9 @@ static void sc3_unit_end(struct sc3_ctx *c) { c->unit_keep = 0u; if (c->unit_hel
 #include "sc3_pp_tops.inc"
 #endif
 #include "sc3_pp_code.inc"
+#if defined SC3_PP_FIVE && defined SC3_PP_SMALL
+unsigned sc3_pp_vec_now = SC3_PP_VEC_MOST; /* sc3_pp_vec.h */
+#endif
 #include "sc3_pp_session.inc"
 #include "sc3_pp_ie.inc"
 #ifdef SC3_PP_SMALL

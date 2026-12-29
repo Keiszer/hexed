@@ -21,9 +21,9 @@ int engine_iface_session_init_ma(remote_handle64 h, uint64 qid, uint32_t nth, ui
     while (nw < 8 && slots[nw]) nw++; for (uint32_t i = 0; i < nw; i++) if (!place(i, (int)fds[i])) { printf("MOCK_CHECK_FAIL arena %u\n", i); *stage = 46; return 0; }
     H = (struct sc3_header *)B[0];
     for (uint32_t i = 0; i < nw; i++) if ((int)fds[i] != fd_at(i) || slots[i] != Z[i]) { printf("MOCK_CHECK_FAIL arena %u\n", i); *stage = 46; return 0; }
-    const uint32_t nslot = nw; nw = H->ma_n_weight_arenas; const int whole = nw <= 8; if (nslot != (whole ? nw : 8) || (int)nw + 1 != nb) { printf("MOCK_CHECK_FAIL slots\n"); *stage = 46; return 0; }
+    const uint32_t nslot = nw; nw = H->ma_n_weight_arenas; const int whole = nw <= 8; if (nslot != (whole ? nw : 8) || (int)nw + 1 != live()) { printf("MOCK_CHECK_FAIL slots\n"); *stage = 46; return 0; }
     for (uint32_t i = 0; i < nslot; i++) if ((*arc = map_rc(i))) { *stage = SC3_STAGE_MAP; return 0; }
-    SARENA = nw; mtot = nw + 1;
+    SARENA = nw; mtot = nw + 1; if (whole && !place(nw, (int)sf)) { printf("MOCK_CHECK_FAIL S arena\n"); *stage = 46; return 0; }
     if (whole ? (int)sf != fd_at(nw) || sz != Z[nw] : sf || sz) { printf("MOCK_CHECK_FAIL S arena\n"); *stage = 46; return 0; }
     c.w_base = B[0]; c.s_base = c.s_bases[0] = whole ? B[nw] : NULL; c.n_w_arenas = nw; c.n_s_arenas = 1; c.n_mapped = whole ? nw + 1 : 8; c.s_sizes[0] = c.s_size = sz; for (uint32_t i = 0; i < c.n_mapped; i++) c.arena_base[i] = B[i];
     if (bug == 18) { struct sc3_header *h_ = (struct sc3_header *)B[0]; ((struct sc3_fa_layer *)(B[0] + h_->fa_tab_off))->rope_arena = 3; } if (bug == 19) { struct sc3_header *h_ = (struct sc3_header *)B[0]; h_->desc[((struct sc3_gdn_layer *)(B[0] + h_->gdn_tab_off))->qkvz_desc].arena_id = 3; }

@@ -51,7 +51,7 @@ struct sc3_ppg {
     /* state */
     atomic_int err; atomic_uint ready; /* the scale and the gate's table are written */
     struct { _Alignas(128) atomic_uint want; _Alignas(128) atomic_uint done; _Alignas(128) atomic_uint busy; _Alignas(128) uint32_t chunk, stage; dma_ring *r[5]; uint32_t k[5]; float p[32]; } h[32]; /* busy: 1 while a thread has the head, which alone may use the rest; 2 when it is finished. It can go on when want = done. */
-    struct { _Alignas(128) uint32_t next; } th[SC3_PPG_HVX + 1u];
+    struct { _Alignas(128) uint32_t next; } th[SC3_PP_VEC_MOST + 1u];
 };
 /* Runs a part of the step; with SC3_PP_PROF its time (19.2 MHz ticks) is added to column k of the thread. */
 enum { SC3_PPG_D_CONV = 6, SC3_PPG_D_COEF, SC3_PPG_D_IN, SC3_PPG_D_PREP, SC3_PPG_D_SOLVE, SC3_PPG_D_OUT, SC3_PPG_D_UPD, SC3_PPG_D_BACK };

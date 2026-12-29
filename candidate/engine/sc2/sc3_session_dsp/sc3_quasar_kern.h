@@ -92,6 +92,7 @@ void sc3_qk_bytes(uint32_t mode, const uint8_t *strips, uint32_t K, uint32_t ord
 int sc3_qk_bytes_ok(uint32_t mode, uint32_t K, uint32_t ord);
 #ifdef SC3_STEPS /* the most inputs */
 #define SC3_QK_BYTES_K 8192u
+extern uint32_t sc3_qk_more; /* 1: Q4_0, Q4_K and more than 4,096 inputs in bytes, too. Set when a session opens, for models that are a list of steps; at first 0: then sc3_qk_bytes_ok answers as in a library without SC3_STEPS, so that other models keep their results to the last bit */
 #else
 #define SC3_QK_BYTES_K 4096u
 #endif

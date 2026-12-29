@@ -20,6 +20,7 @@ m start-pause $D "if (before_open && before_open()) return 1;" "if (0) return 1;
 m start-late $D 'STEP("create the queue", -1, 0); if (dspqueue_create((int)dom, 0, 16384, 16384, NULL, NULL, NULL, &S.q)) return 1;' 'if (dspqueue_create((int)dom, 0, 16384, 16384, NULL, NULL, NULL, &S.q)) return 1; STEP("start the session: early", 0, 0); STEP("create the queue", -1, 0);'
 m start-rest $G 'if (hg_wait("rest after the start of this part, seconds:", hg.rest)) {' 'if (0) {'
 m start-touch cli/quasar/he_start.h "if (hg.due < t) hg.due = t; hg.due += (double)n / rate;" "if (hg.due < t) hg.due = t; hg.due += (double)n / rate / 2;"
+m join-twice candidate/engine/sc2/sc3_area_join.h "ar[i] = p; jfd[i] = f + 1; made++;" "ar[i] = k == n_mat + 1 && asz[i] <= asz[ord[n_mat]] ? ar[ord[n_mat]] : p; jfd[i] = f + 1; made++;" # two areas of experts in one place
 m lean-flag $D "H->ma_flags |= SC3_MA_FLAG_S_LEAN;" ";"
 m lean-x $D "H->x_off -= s_cut();" ""
 m lean-values $D "H->kv_v_off = SC3_S_LEAN_V;" "H->kv_v_off = SC3_S_LEAN_V + 4096u;"

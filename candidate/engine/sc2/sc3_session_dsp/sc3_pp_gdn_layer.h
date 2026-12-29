@@ -20,7 +20,7 @@
 #define SC3_PPL_NEXT_AT 0x280000u /* as SC3_PPH_CARRY_AT; a unit as there (sc3_pp_session.inc compares them) */
 #define SC3_PPL_NEXT_U  42u
 #define SC3_PPL_NEXT_B  41472u
-#define SC3_PPL_CONV_N (2u * ((64u + SC3_PPL_HVX - 1u) / SC3_PPL_HVX)) /* vectors of a thread's heads in CONV, at most */
+#define SC3_PPL_CONV_N (2u * ((64u + SC3_PP_VEC_LEAST - 1u) / SC3_PP_VEC_LEAST)) /* vectors of a thread's heads in CONV, at most */
 #define SC3_PPL_CONV_B ((7u * SC3_PPL_CONV_N + 59u) * 128u) /* bytes of VTCM a thread in CONV: 7 rows of them, the gate's table, 40 vectors of results and 16 of squares */
 /* the convolution in IN, behind the matrix's VTCM: history [2][3][8192] halves, of even and of odd passes; the gate's table; 32 tokens of results and squares a thread */
 #define SC3_PPL_CV ((SC3_PPX_VTCM + 2047u) & ~2047u)
@@ -62,7 +62,7 @@ struct sc3_ppl {
     __fp16 *qkvz, *bav, *gated; float *beta, *d; uint8_t *near; /* see sc3_pp_gdn.h */ uint32_t inl, last, dry; /* dry: the state step is only checked, in sc3_ppl_reset; inl: the convolution is done in IN; last: its history of the end, 0 or 1 */
     uint32_t lean, gs;                    /* lean: set by the caller; gs: from one token of gated to the next */
     atomic_int err; _Alignas(128) atomic_uint phase; _Alignas(128) atomic_uint here;
-    struct { _Alignas(128) uint32_t phase, there; } th[SC3_PPL_HVX + 1u];
+    struct { _Alignas(128) uint32_t phase, there; } th[SC3_PP_VEC_MOST + 1u];
     union { struct sc3_ppx mat; struct sc3_ppg st; } u;
 #ifdef SC3_PXF
     /* A draft, bit SC3_FEW_OUT_EARLY: the output matrix's first strips come during the state step, into the buffers where OUT unpacks them. In the state step transfers have room, in OUT the threads

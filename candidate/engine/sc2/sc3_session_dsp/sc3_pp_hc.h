@@ -55,12 +55,12 @@ struct sc3_pph {
     uint32_t carried, late; _Alignas(128) atomic_uint nturn; _Alignas(128) atomic_uint turned; /* carried: set by the caller, see SC3_PPH_CARRY_U, 0 to it; those units taken, and turned. late: set by the caller, 1: they are still on their way, unit k the k / 7 + 1st transfer in the ring of thread k % 7, before all others */
     const uint8_t *keep; uint32_t few; /* keep: set by the caller, sc3_pph_keep's block or NULL; few: this mix goes that way */
     _Alignas(128) atomic_uint jobs; _Alignas(128) atomic_uint there; _Alignas(128) atomic_uint cols; _Alignas(128) atomic_uint filled; _Alignas(128) atomic_uint fmid; _Alignas(128) atomic_uint strips[64]; /* what the threads begin with; parts of keep in VTCM, a bit each; units of the first matrix turned, pairs filled in, SiLU done; units of the second matrix */
-    struct { _Alignas(128) uint32_t begun, job, held, cur, unit[2], in[2], fill, kept, landed; } ft[SC3_PPH_HVX]; struct { _Alignas(128) atomic_uint v; } land[SC3_PPH_HVX]; /* land, landed: how many of the thread's late units are there */ /* a thread's units on their way; in, fill, kept: how many of its transfers have to end first, 0: nothing (left) to do */
+    struct { _Alignas(128) uint32_t begun, job, held, cur, unit[2], in[2], fill, kept, landed; } ft[SC3_PP_VEC_MOST]; struct { _Alignas(128) atomic_uint v; } land[SC3_PP_VEC_MOST]; /* land, landed: how many of the thread's late units are there */ /* a thread's units on their way; in, fill, kept: how many of its transfers have to end first, 0: nothing (left) to do */
 #endif
 #endif
     atomic_int err; _Alignas(128) atomic_uint phase; _Alignas(128) atomic_uint here; _Alignas(128) atomic_uint next; _Alignas(128) atomic_uint hmx;
     struct { _Alignas(128) atomic_uint v; } full[SC3_PPH_ROUND / 32u];
-    struct { _Alignas(128) uint32_t phase, there, q[SC3_PPH_SLOTS], in[SC3_PPH_SLOTS], out[SC3_PPH_SLOTS], placed[SC3_PPH_SLOTS], cur, held, end, pushed, popped; } th[SC3_PPH_HVX + 1u]; /* pairs in the slots, which transfer of the thread filled or stored each, and whether y came by DMA */
+    struct { _Alignas(128) uint32_t phase, there, q[SC3_PPH_SLOTS], in[SC3_PPH_SLOTS], out[SC3_PPH_SLOTS], placed[SC3_PPH_SLOTS], cur, held, end, pushed, popped; } th[SC3_PP_VEC_MOST + 1u]; /* pairs in the slots, which transfer of the thread filled or stored each, and whether y came by DMA */
 };
 #ifdef SC3_PP_SMALL
 #define SC3_PP_SMALL_M 8u /* tokens of a small batch */

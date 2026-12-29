@@ -71,7 +71,7 @@ struct sc3_ppa {
 #ifdef SC3_PP_PROF
         uint32_t step; uint64_t dma; /* what this thread did last, SC3_PPA_P_*; its time waiting for rows */
 #endif
-    } th[SC3_PPA_HVX + 1u];
+    } th[SC3_PP_VEC_MOST + 1u];
 #ifndef SC3_PPA_CTL
     struct sc3_ppx mat;
 #ifdef SC3_PXF
@@ -129,7 +129,7 @@ struct sc3_ppa {
 #define SC3_PPL_TAB_B 0x82000u  /* PLAN: a segment's table, when the segment has too few tokens for it at o->gated */
 #define SC3_PPL_SEGS  14u
 #define SC3_PPA_OPEN  320u      /* pools a segment's tokens may have open, PLAN */
-_Static_assert(SC3_PPL_LDS + SC3_PPA_HVX * SC3_PPL_LD * SC3_PPL_LDS_B <= SC3_PPL_BIAS && SC3_PPL_FAC + 1024u <= SC3_PPL_GATE_T && SC3_PPL_GATE_T + 384u <= SC3_PPA_VTCM && SC3_PPA_VTCM <= 0x800000u && SC3_PPL_SEGS * SC3_PPL_TAB_B <= SC3_PPL_BIAS, "attention over lists");
+_Static_assert(SC3_PPL_LDS + SC3_PP_VEC_MOST * SC3_PPL_LD * SC3_PPL_LDS_B <= SC3_PPL_BIAS && SC3_PPL_FAC + 1024u <= SC3_PPL_GATE_T && SC3_PPL_GATE_T + 384u <= SC3_PPA_VTCM && SC3_PPA_VTCM <= 0x800000u && SC3_PPL_SEGS * SC3_PPL_TAB_B <= SC3_PPL_BIAS, "attention over lists");
 _Static_assert(SC3_PPL_RING > SC3_PPL_LAG && SC3_PPA_SLOTS <= SC3_PPL_ST * 8u && SC3_PPA_SLOTS % 8u == 0u && SC3_PPA_ALL < SC3_PPA_SLOTS && SC3_PPA_SLOTS_I >= SC3_PPA_SLOTS && SC3_PPA_SLOTS_I <= SC3_PPL_ST_I * 8u && SC3_PPA_SLOTS_I <= 2048u && SC3_PPA_SLOTS_I % 8u == 0u && SC3_PPA_SLOTS_I * 4u + SC3_PPA_POOLS * 2u <= SC3_PPL_TAB_B, "attention over lists");
 enum { SC3_PPL_PLAN = 16, SC3_PPL_ROWS, SC3_PPL_HEADS };
 #ifndef SC3_PPA_CTL

@@ -16,6 +16,11 @@ enum { SC3_KV_Q8, SC3_KV_Q5, SC3_KV_Q4, SC3_KV_N };
 #define SC3_KV_FULL 1152u
 static inline uint32_t sc3_kv_group(uint32_t type) { return type == SC3_KV_Q4 ? 576u : type == SC3_KV_Q5 ? 704u : SC3_KV_FULL; } /* bytes of four rows */
 static inline uint64_t sc3_kv_plane(uint32_t type, uint32_t rows) { return (uint64_t)(rows / 4u) * sc3_kv_group(type); }       /* of one head; rows: a multiple of 4 */
+/* The same three for the general steps, whose heads have 64 to 512 numbers: tiles of 32 positions and 32 numbers of a head (sc3_session_dsp/sc3_kv_tiles.h), keys and values each in a kind of its own,
+ * SC3_KV_TYPES(k, v). SC3_KV_HALF: the matrix unit's own tile, in half precision */
+enum { SC3_KV_HALF, SC3_KV_TILE8, SC3_KV_TILE5, SC3_KV_TILE4, SC3_KV_TILES };
+#define SC3_KV_TILE(t) ((t) == SC3_KV_TILE8 ? 1088u : (t) == SC3_KV_TILE5 ? 704u : (t) == SC3_KV_TILE4 ? 576u : 2048u) /* bytes */
+#define SC3_KV_TILE_NAMES "f16", SC3_KV_NAMES
 #ifdef __hexagon__
 void sc3_kv_store(uint32_t type, const float *x, uint8_t *plane, uint32_t row);      /* Q5 and Q4: 256 numbers -> row `row` of a head; other rows of its group stay as they are */
 void sc3_kv_full(uint32_t type, const uint8_t *group, uint8_t *full, uint32_t n);    /* n groups, one after the other -> 1,152 bytes each. n = 1: full may be group itself */

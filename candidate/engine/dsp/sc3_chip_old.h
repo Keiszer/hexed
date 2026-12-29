@@ -45,6 +45,7 @@ C7 HVX_Vector c7_narrow(HVX_Vector even, HVX_Vector odd) { /* sf to hf, rounded 
     const HVX_Vector z = Q6_V_vzero(); return Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(Q6_Vqf32_vadd_VsfVsf(odd, z), Q6_Vqf32_vadd_VsfVsf(even, z)));
 }
 C7 HVX_Vector c7_hmpy(HVX_Vector a, HVX_Vector b) { const HVX_VectorPair p = c7_wmpy(a, b); return c7_narrow(Q6_V_lo_W(p), Q6_V_hi_W(p)); }
+C7 HVX_Vector c7_hsub(HVX_Vector a, HVX_Vector b) { const HVX_VectorPair p = c7_widen(a), q = c7_widen(b); return c7_narrow(c7_sub(Q6_V_lo_W(p), Q6_V_lo_W(q)), c7_sub(Q6_V_hi_W(p), Q6_V_hi_W(q))); } /* over sf: a difference in qf16 keeps the larger exponent and loses bits */
 C7 HVX_Vector c7_i1(HVX_Vector f) { /* sf from hf, to a whole number, halves to the even one: 14 bits of fraction are more than a half number has from 0.5 on */
     const HVX_Vector w = Q6_Vw_equals_Vsf(Q6_Vw_vadd_VwVw(f, Q6_V_vsplat_R(14 << 23))), odd = Q6_V_vand_VV(Q6_Vw_vasr_VwR(w, 14), Q6_V_vsplat_R(1));
     return Q6_Vw_vasr_VwR(Q6_Vw_vadd_VwVw_sat(Q6_Vw_vadd_VwVw(w, odd), Q6_V_vsplat_R(8191)), 14);
@@ -56,6 +57,8 @@ C7 HVX_Vector c7_toint(HVX_Vector h) { const HVX_VectorPair p = c7_widen(h); ret
 #define Q6_Vsf_vsub_VsfVsf(a, b) c7_sub(a, b)
 #undef Q6_Vsf_vmpy_VsfVsf
 #define Q6_Vsf_vmpy_VsfVsf(a, b) c7_mpy(a, b)
+#undef Q6_Vhf_vsub_VhfVhf
+#define Q6_Vhf_vsub_VhfVhf(a, b) c7_hsub(a, b)
 #undef Q6_Vhf_vmpy_VhfVhf
 #define Q6_Vhf_vmpy_VhfVhf(a, b) c7_hmpy(a, b)
 #undef Q6_Wsf_vmpy_VhfVhf

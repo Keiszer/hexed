@@ -10,6 +10,7 @@
  * Needs sc3_session_layout.h before it. Everything here is plain C for both sides. */
 #include <stdint.h>
 #include <string.h>
+#include "sc3_kv_rows.h"
 #ifdef __hexagon__
 #include "sc3_pp_norm.h"
 #include "sc3_pp_elem.h"
@@ -52,11 +53,11 @@ static inline int sc3_steps_own_ok(uint32_t own, uint32_t F) { return !own || (o
 struct sc3_conv_layer { uint32_t in_desc, out_desc, len, taps_arena, taps_off, state_arena, state_off, reserved; };
 /* attention over all earlier positions or a window of them (sc3_pp_att.h): q = heads x hd values, k and v = kv_heads x hd; norms f32[hd]; gate f32[heads][width] for a gate a head; rope f32[seq_max][rot], rot / 2 cosines and as many
  * sines a position; keys and values: SC3_ATT_PLANE bytes a key/value head, each. Every offset 128-aligned */
-struct sc3_att_layer { uint32_t q_desc, k_desc, v_desc, o_desc, heads, kv_heads, hd, rot, window, gate, seq_max, eps_bits, scale_bits, w_arena, q_norm_off, k_norm_off, gate_off, rope_arena, rope_off, kv_arena, k_off, v_off, v_norm /* 1: values are normalized by their own size */, z_own /* 1, with SC3_ATT_GATE_VALUE: q has only the queries, the gates come from a matrix of their own */, z_desc, q_bias_off, k_bias_off, v_bias_off /* f32, one an output of that matrix, in w_arena; 0: none */, ring /* the caches have room for so many positions and start again from their beginning, 0: for seq_max; only with a window */, reads /* 1: no keys and values of its own (k_desc, v_desc and k_norm_off SC3_STEP_NO_NORM): it reads the caches at k_off and v_off, which an earlier step with the same sizes fills */, reserved[2]; };
+struct sc3_att_layer { uint32_t q_desc, k_desc, v_desc, o_desc, heads, kv_heads, hd, rot, window, gate, seq_max, eps_bits, scale_bits, w_arena, q_norm_off, k_norm_off, gate_off, rope_arena, rope_off, kv_arena, k_off, v_off, v_norm /* 1: values are normalized by their own size */, z_own /* 1, with SC3_ATT_GATE_VALUE: q has only the queries, the gates come from a matrix of their own */, z_desc, q_bias_off, k_bias_off, v_bias_off /* f32, one an output of that matrix, in w_arena; 0: none */, ring /* the caches have room for so many positions and start again from their beginning, 0: for seq_max; only with a window */, reads /* 1: no keys and values of its own (k_desc, v_desc and k_norm_off SC3_STEP_NO_NORM): it reads the caches at k_off and v_off, which an earlier step with the same sizes fills */, kv_type /* of both caches: SC3_KV_TYPES(keys, values) of SC3_KV_HALF (0) or SC3_KV_TILE* */, plain_keys /* 1: packed keys are cached as they are, not spread first (spread() in sc3_pp_att.c) */; };
 #define SC3_ATT_GATE_NONE 0u
 #define SC3_ATT_GATE_VALUE 1u /* q has 2 heads hd rows: the queries of all heads, then a gate for every value of the result */
 #define SC3_ATT_GATE_HEAD 2u
-#define SC3_ATT_PLANE(rows, hd) ((uint64_t)((rows) + 31u) / 32u * ((hd) / 32u) * 2048u)
+#define SC3_ATT_PLANE(rows, hd, kind) ((uint64_t)((rows) + 31u) / 32u * ((hd) / 32u) * SC3_KV_TILE(kind))
 _Static_assert(sizeof(struct sc3_att_layer) == 128, "table of attention");
 _Static_assert(sizeof(struct sc3_dense_layer) == 32 && sizeof(struct sc3_conv_layer) == 32, "tables of the steps");
 /* GDN (sc3_pp_gdn_any.h): 16 key heads and `heads` value heads of 128. qkv: (32 + heads) 128 x width, gate: heads 128 x width, ba: 2 heads, rounded up to 32, x width (beta's rows, then alpha's), out: width x heads 128.
@@ -182,7 +183,7 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
             if (g->taps_arena >= n_w || kind[g->taps_arena] != SC3_ARENA_KIND_W_NORMAL || (g->taps_off & 127u) || (g->taps_arena == 0u && g->taps_off < 131072u) || g->taps_off + g->len * W * 4ull > size[g->taps_arena]) return e + 11;
             if (g->state_arena >= n_w || kind[g->state_arena] != SC3_ARENA_KIND_STATE_NORMAL || (g->state_off & 127u) || g->state_off + (g->len - 1ull) * W * 4u > size[g->state_arena]) return e + 12; }
         if (p->kind == SC3_STEP_ATT) { const struct sc3_att_layer *g = (const struct sc3_att_layer *)SC3_STEPS_TAB(w0, q->att) + p->index; in = g->q_desc; out = g->o_desc; float ep, sc; memcpy(&ep, &g->eps_bits, 4); memcpy(&sc, &g->scale_bits, 4);
-            if (g->v_norm > 1u || g->z_own > 1u || (g->z_own ? g->gate != SC3_ATT_GATE_VALUE || g->z_desc >= h->n_desc || h->desc[g->z_desc].R != g->heads * g->hd || h->desc[g->z_desc].K != W : g->z_desc != 0u)) return e + 8; if (g->reads > 1u) return e + 8; for (int k = 0; k < 2; k++) if (g->reserved[k]) return e + 8;
+            if (g->v_norm > 1u || g->z_own > 1u || (g->z_own ? g->gate != SC3_ATT_GATE_VALUE || g->z_desc >= h->n_desc || h->desc[g->z_desc].R != g->heads * g->hd || h->desc[g->z_desc].K != W : g->z_desc != 0u)) return e + 8; if (g->reads > 1u) return e + 8; if (SC3_KV_K(g->kv_type) >= SC3_KV_TILES || SC3_KV_V(g->kv_type) >= SC3_KV_TILES || g->plain_keys > 1u) return e + 8;
             if (g->reads ? g->k_desc != SC3_STEP_NO_NORM || g->v_desc != SC3_STEP_NO_NORM || g->k_norm_off != SC3_STEP_NO_NORM || g->k_bias_off || g->v_bias_off : g->k_desc >= h->n_desc || g->v_desc >= h->n_desc) return e + 8;
             if (in >= h->n_desc || out >= h->n_desc || !g->heads || g->heads > 64u || !g->kv_heads || g->heads % g->kv_heads || (g->hd != 64u && g->hd != 128u && g->hd != 256u && g->hd != 512u) || !g->rot || g->rot % 64u || g->rot > g->hd) return e + 8;
             const uint32_t Q = g->heads * g->hd, K = g->kv_heads * g->hd; if (h->desc[in].R != (g->gate == SC3_ATT_GATE_VALUE && !g->z_own ? 2u * Q : Q) || (h->desc[out].K != Q && (h->desc[out].K != ((Q + 255u) & ~255u) || g->gate == SC3_ATT_GATE_VALUE)) || /* rounded up: zeros behind the last head */ (!g->reads && (h->desc[g->k_desc].R != K || h->desc[g->v_desc].R != K || h->desc[g->k_desc].K != W || h->desc[g->v_desc].K != W))) return e + 8;
@@ -193,10 +194,10 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
               for (int k = 0; k < 3; k++) if (bo[k]) { if (br[k] % 128u || br[k] > 8192u) return e + 8; if ((bo[k] & 127u) || (g->w_arena == 0u && bo[k] < 131072u) || bo[k] + br[k] * 4ull > size[g->w_arena]) return e + 14; } }
             const uint64_t len[4] = { nb, g->reads ? 0u : nb, g->gate == SC3_ATT_GATE_HEAD ? g->heads * 4ull * W : 0u, (uint64_t)g->seq_max * g->rot * 4u }; const uint32_t off[4] = { g->q_norm_off, g->k_norm_off, g->gate_off, g->rope_off };
             for (int k = 0; k < 4; k++) { const uint32_t a = k == 3 ? g->rope_arena : g->w_arena; if (len[k] && ((off[k] & 127u) || (a == 0u && off[k] < 131072u) || off[k] + len[k] > size[a])) return e + 14; }
-            const uint64_t all = g->kv_heads * SC3_ATT_PLANE(g->ring ? g->ring : g->seq_max, g->hd); const uint32_t lo = g->k_off < g->v_off ? g->k_off : g->v_off, hi = g->k_off < g->v_off ? g->v_off : g->k_off;
-            if (g->kv_arena >= n_w || kind[g->kv_arena] != SC3_ARENA_KIND_STATE_NORMAL || ((g->k_off | g->v_off) & 127u) || lo + all > hi || hi + all > size[g->kv_arena]) return e + 15;
+            const uint64_t held = g->ring ? g->ring : g->seq_max, ks = g->kv_heads * SC3_ATT_PLANE(held, g->hd, SC3_KV_K(g->kv_type)), vs = g->kv_heads * SC3_ATT_PLANE(held, g->hd, SC3_KV_V(g->kv_type));
+            if (g->kv_arena >= n_w || kind[g->kv_arena] != SC3_ARENA_KIND_STATE_NORMAL || ((g->k_off | g->v_off) & 127u) || (g->k_off < g->v_off ? g->k_off + ks > g->v_off : g->v_off + vs > g->k_off) || g->k_off + ks > size[g->kv_arena] || g->v_off + vs > size[g->kv_arena]) return e + 15;
             if (g->reads) { int from = 0; /* a row of an earlier step that stores there, with the same sizes */
-                for (int k = 1; k < i && !from; k++) if (s[k].kind == SC3_STEP_ATT && s[k].index < q->att.n) { const struct sc3_att_layer *o = (const struct sc3_att_layer *)SC3_STEPS_TAB(w0, q->att) + s[k].index; from = !o->reads && o->kv_arena == g->kv_arena && o->k_off == g->k_off && o->v_off == g->v_off && o->kv_heads == g->kv_heads && o->hd == g->hd && o->window == g->window && o->ring == g->ring && o->seq_max == g->seq_max; }
+                for (int k = 1; k < i && !from; k++) if (s[k].kind == SC3_STEP_ATT && s[k].index < q->att.n) { const struct sc3_att_layer *o = (const struct sc3_att_layer *)SC3_STEPS_TAB(w0, q->att) + s[k].index; from = !o->reads && o->kv_arena == g->kv_arena && o->k_off == g->k_off && o->v_off == g->v_off && o->kv_heads == g->kv_heads && o->hd == g->hd && o->window == g->window && o->ring == g->ring && o->seq_max == g->seq_max && o->kv_type == g->kv_type && o->plain_keys == g->plain_keys; }
                 if (!from) return e + 15; } }
         if (p->kind != SC3_STEP_SUM && (in >= h->n_desc || out >= h->n_desc || h->desc[in].K != W || h->desc[out].R != W)) return e + 8;
         if (p->kind == SC3_STEP_SUM && (!waits || p->norm_in != SC3_STEP_NO_NORM || !(p->flags & SC3_STEP_ADD))) return e + 9;
@@ -225,7 +226,7 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
 #define SC3_STEPS_HEAD_T1    if (j->top) c->head_t[tid] = (uint32_t)(HAP_perf_get_qtimer_count() - head_t0);
 #define SC3_STEPS_ON(h)      ((h)->ma_flags & SC3_MA_FLAG_STEPS)
 #ifdef SC3_PP_FIVE /* before v81: the threads' shares of the batch steps (sc3_pp_vec.h), in these too */
-#define SC3_STEPS_FIVE       if (kind == 58u || kind == 59u || kind == 64u) { tid = sc3_pp_tid(tid); if (tid == SC3_PP_NONE) return 0; }
+#define SC3_STEPS_FIVE       if (kind == 58u || kind == 59u || kind == 62u || kind == 64u) { tid = sc3_pp_tid(tid); if (tid == SC3_PP_NONE) return 0; }
 #else
 #define SC3_STEPS_FIVE
 #endif
@@ -238,5 +239,10 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
 #define SC3_STEPS_LEAN       || (req.op == SC3_OP_QWEN4_CHAIN_BATCH && SC3_STEPS_ON(c->hdr) && !(req.K >> 19 & 1u))
 #define SC3_STEPS_BEGAN      if (c->hdr && SC3_STEPS_ON(c->hdr)) rsp.reserved[7] = t0; /* when the request began, on the counter the processor reads as cntvct_el0; with dsp_ticks, when it ended */
 #define SC3_STEPS_PER(h)     (SC3_STEPS_ON(h) ? 1u : 2u)
-#define SC3_STEPS_INIT       if (SC3_STEPS_ON(hdr)) { const int sw_ = sc3_steps_check(hdr, c->w_base, c->arena_size, c->arena_kind, n_w); if (sw_) { *arena_rc = 9000u + (uint32_t)sw_; SC3_INIT_FAIL(SC3_STAGE_DESC); } } else
+#ifdef SC3_PP_INT
+#define SC3_STEPS_MORE       sc3_qk_more = SC3_STEPS_ON(hdr) != 0u; /* sc3_quasar_kern.h */
+#else
+#define SC3_STEPS_MORE
+#endif
+#define SC3_STEPS_INIT       SC3_STEPS_MORE if (SC3_STEPS_ON(hdr)) { const int sw_ = sc3_steps_check(hdr, c->w_base, c->arena_size, c->arena_kind, n_w); if (sw_) { *arena_rc = 9000u + (uint32_t)sw_; SC3_INIT_FAIL(SC3_STAGE_DESC); } } else
 #endif

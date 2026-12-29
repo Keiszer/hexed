@@ -223,6 +223,7 @@ static void sc3_pp_chain_request(struct sc3_ctx *c, const struct sc3_req *req, s
 #ifdef SC3_ROWS_WAIT
     sc3_rows_tag = draft ? req->resid_scale_bits : 0u; rsp->reserved[5] = SC3_ROWS_DID;
 #endif
+    SC3_PP_VEC_SET(M <= 8u); /* the ways for a few tokens have seven shares */
     int rc = sc3_pp_chain_run(c, req->token, req->flags, req->pos, M, cap, &at);
 #ifdef SC3_ROWS_WAIT
     sc3_rows_tag = 0u;

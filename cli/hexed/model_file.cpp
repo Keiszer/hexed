@@ -129,13 +129,16 @@ void fit_to_model(Config & c, const ModelFile & m, int family) {
     if (c.integer("predict") >= ctx) adapt("predict", ctx / 2, "the context holds " + std::to_string(ctx) + " tokens in all");
     if (general) { // what only Quasar's engine program has
         if (c.integer("ubatch-size") > 8192) adapt("ubatch-size", 8192, "the universal loader reads at most 8192 tokens at a time");
-        for (const char * k : { "cache-type-k", "cache-type-v" }) adapt(k, "q8_0", "the universal loader has one format of its own for keys and values, and no other");
         adapt("threads", 0, "the universal loader packs the weights in its own way");
         const auto drop = [&](const char * k, const std::string & why) { if (!c.has(k)) return; const json v = c[k]; if (v != "" && v != false) c.notes.push_back(std::string(k) + " is ignored: " + why); c.values.erase(k); };
         for (const char * k : { "model-draft", "draft-text" }) drop(k, "drafting works with Quasar only");
         drop("two-stage", "it works with Quasar only"); drop("compact", "the universal loader has no smaller kernels");
         drop("load-power-mode", "the universal loader has no level of its own for loading"); drop("table", "this model has no engram layers");
         if (c.has("ssd-awake")) adapt("ssd-awake", "off", "the universal loader reads nothing from the SSD while it answers");
+    }
+    else {
+        for (const char * k : { "cache-type-k", "cache-type-v" }) if (c.has(k) && c.text(k) == "f16") adapt(k, "q8_0", "Quasar caches keys and values in 8 bits at most");
+        if (c.has("cache-rotation")) { if (c.text("cache-rotation") == "off") c.notes.push_back("cache-rotation is ignored: Quasar's cached keys are never rotated"); c.values.erase("cache-rotation"); }
     }
     if (c.integer("ubatch-size") > ctx) adapt("ubatch-size", ctx / 2 * 2, "it cannot be larger than the context");
 }

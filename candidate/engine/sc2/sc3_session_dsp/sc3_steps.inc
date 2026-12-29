@@ -185,7 +185,7 @@ static int sc3_steps_conv(struct sc3_ctx *c, uint32_t index, const struct sc3_st
     sc3_ppc_state(&c->ppc, (float *)(c->arena_base[g->state_arena] + g->state_off)); sc3_main_hvx_exit(c); return 0; /* last, so that an error leaves the state as it was */
 }
 #ifndef SC3_PPT_CTL
-_Static_assert(SC3_ATT_PLANE(4096u, 256u) == SC3_PPT_PLANE(4096u, 256u) && SC3_ATT_GATE_HEAD == SC3_PPT_GATE_HEAD && SC3_ATT_GATE_NONE == SC3_PPT_GATE_NONE && SC3_ATT_GATE_VALUE == SC3_PPT_GATE_VALUE, "both sides of the attention's table");
+_Static_assert(SC3_ATT_PLANE(4096u, 256u, SC3_KV_TILE5) == SC3_PPT_PLANE(4096u, 256u, SC3_KV_TILE5) && SC3_ATT_GATE_HEAD == SC3_PPT_GATE_HEAD && SC3_ATT_GATE_NONE == SC3_PPT_GATE_NONE && SC3_ATT_GATE_VALUE == SC3_PPT_GATE_VALUE, "both sides of the attention's table");
 static int sc3_steps_att_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) { /* thread 7 has HMX, the others wait for it and it for them */
     struct sc3_ppt *o = &c->ppt; const int hmx = tid == SC3_PPT_HVX; int rc;
     const int lock = hmx && (!o->one || (c->steps_half >> 29 & 1u)); /* one token goes past the vector threads alone; that bit, for tests: lock HMX as well */
@@ -213,7 +213,7 @@ static int sc3_steps_att(struct sc3_ctx *c, uint32_t index, const struct sc3_ste
     if (g->gate != SC3_ATT_GATE_VALUE && qs > Q) for (uint32_t t = 0; t < M; t++) memset(q + (size_t)t * qs + Q, 0, (qs - Q) * sizeof *q); /* no head writes there; the matrix behind reads it */
     { const uint32_t bo[3] = { g->q_bias_off, g->k_bias_off, g->v_bias_off }, br[3] = { qs, K, K }; __fp16 *const y[3] = { q, k, v };
       for (int i = 0; i < 3; i++) if (bo[i]) { struct sc3_ppc *a = &c->ppc; memset(a, 0, sizeof *a); a->vtcm = c->vtcm_base; a->vtcm_size = c->vtcm_size; a->what = SC3_PPC_ADD; a->M = M; a->W = br[i]; a->b = y[i]; a->taps = (const float *)(w + bo[i]); if ((rc = sc3_ppc_reset(a)) != 0 || (rc = sc3_tok_phase(c, 64u)) != 0) return rc; } }
-    memset(o, 0, sizeof *o); o->vtcm = c->vtcm_base; o->vtcm_size = c->vtcm_size; o->M = M; o->pos = pos; o->H = g->heads; o->G = g->kv_heads; o->hd = g->hd; o->rot = g->rot; o->window = g->window; o->gate = g->gate; o->v_norm = g->v_norm; o->reads = g->reads; o->apart = c->steps_half >> 25 & 1u; o->few_from = c->steps_half >> 24 & 1u ? 2u : 0u; /* both for tests */ o->late = c->steps_half >> 21 & 1u; /* and this: the token's row stored by a phase of its own */ o->seq_max = g->seq_max; o->wrap = g->ring;
+    memset(o, 0, sizeof *o); o->vtcm = c->vtcm_base; o->vtcm_size = c->vtcm_size; o->M = M; o->pos = pos; o->H = g->heads; o->G = g->kv_heads; o->hd = g->hd; o->rot = g->rot; o->window = g->window; o->gate = g->gate; o->v_norm = g->v_norm; o->reads = g->reads; o->kinds = g->kv_type; o->plain = g->plain_keys; o->apart = c->steps_half >> 25 & 1u; o->few_from = c->steps_half >> 24 & 1u ? 2u : 0u; /* both for tests */ o->late = c->steps_half >> 21 & 1u; /* and this: the token's row stored by a phase of its own */ o->seq_max = g->seq_max; o->wrap = g->ring;
     o->q = q; o->k = k; o->v = v; o->q_norm = g->q_norm_off == SC3_STEP_NO_NORM ? NULL : (const float *)(w + g->q_norm_off); o->k_norm = g->k_norm_off == SC3_STEP_NO_NORM ? NULL : (const float *)(w + g->k_norm_off); o->rope = (const float *)(c->arena_base[g->rope_arena] + g->rope_off) + (size_t)pos * g->rot;
     o->qs = qs; if (g->gate == SC3_ATT_GATE_VALUE) o->z = q + Q;
     if (g->gate == SC3_ATT_GATE_HEAD) { o->x = b->x; o->gate_w = (const float *)(w + g->gate_off); o->W = sc3_steps_width(c); }
@@ -259,6 +259,7 @@ static void sc3_steps_batch(struct sc3_ctx *c, const struct sc3_req *req, struct
     { const struct sc3_step *f = sc3_steps_of(c); if (req->token && f->kind == SC3_STEP_IN) sc3_lean_in(SC3_S_PTR(c, SC3_STEPS_IN_OFF(hdr, cap)), (size_t)M * hdr->desc[f->index].R * 2u); } /* the program may have moved a token's numbers to the first row */
     sc3_moe_pool_wake(c); c->pp_awake = 1u; c->pp_opt = 0u;
     c->steps_half = req->K; memset(c->steps_t, 0, sizeof c->steps_t); memcpy(c->steps_t + 23, c->head_t, sizeof c->head_t); /* the output layer of the token before */
+    SC3_PP_VEC_SET(0);
     const int rc = sc3_steps_batch_run(c, req->token, req->flags, req->pos, M, cap, &at);
     if (!rc && M == 1u && req->K & SC3_STEPS_HEAD_NEXT) memcpy(SC3_S_PTR(c, SC3_HC_RES_OFF(hdr)), res, rb); /* an SC3_OP_QWEN4_HEAD is already waiting */
     c->pp_awake = 0u; atomic_store_explicit(&c->pool_active, 0u, memory_order_release); memcpy(SC3_S_PTR(c, SC3_PP_USE_OFF(hdr, cap)), c->steps_t, sizeof c->steps_t);

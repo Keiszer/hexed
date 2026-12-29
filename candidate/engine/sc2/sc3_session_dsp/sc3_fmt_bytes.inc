@@ -90,13 +90,16 @@ IB_CASE(765) IB_CASE(766) IB_CASE(767) IB_CASE_(768, SC3_OLD_SHIFT(1)) IB_CASE(7
 #ifdef SC3_STEPS
 #include "sc3_ib_q4.inc"
 #define IB_Q4(m) (m) == 628u ? ib_strips_628 : (m) == 733u ? ib_strips_733 :
-#define IB_Q4_OK(m, ord) || (((m) == 628u || (m) == 733u) && !(ord))
+#define IB_Q4_OK(m, ord) || (sc3_qk_more && ((m) == 628u || (m) == 733u) && !(ord))
+#define IB_K_MAX (sc3_qk_more ? SC3_QK_BYTES_K : 4096u)
+uint32_t sc3_qk_more;
 #else
 #define IB_Q4(m)
 #define IB_Q4_OK(m, ord)
+#define IB_K_MAX SC3_QK_BYTES_K
 #endif
 void sc3_qk_bytes(uint32_t mode, const uint8_t *strips, uint32_t K, uint32_t ord, uint32_t r0, uint32_t r1, void *out, float *scale, int32_t *sums) {
     const uint32_t sb = K / 32u * sc3_qk_tile_bytes(mode); void (*const f)(const uint8_t *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, HVX_Vector *, HVX_Vector *, HVX_Vector *) = IB_765(mode) IB_Q4(mode) mode == 761u ? ib_strips_761 : mode == 762u ? ib_strips_762 : mode == 740u ? ib_strips_740 : mode == 646u ? ib_strips_646 : mode == 752u ? ib_strips_752 : mode == 756u ? ib_strips_756 : ib_strips_753;
     f(strips, sb, K, ord, r0, r1, (HVX_Vector *)out, (HVX_Vector *)scale, (HVX_Vector *)sums);
 }
-int sc3_qk_bytes_ok(uint32_t mode, uint32_t K, uint32_t ord) { return (((mode == 761u || mode == 762u || (mode >= 765u && mode <= 769u && sc3_qk_tile_bytes(mode))) && ord) || mode == 740u || mode == 646u || mode == 753u || mode == 752u || mode == 756u IB_Q4_OK(mode, ord)) && K && K % 256u == 0u && K <= SC3_QK_BYTES_K; }
+int sc3_qk_bytes_ok(uint32_t mode, uint32_t K, uint32_t ord) { return (((mode == 761u || mode == 762u || (mode >= 765u && mode <= 769u && sc3_qk_tile_bytes(mode))) && ord) || mode == 740u || mode == 646u || mode == 753u || mode == 752u || mode == 756u IB_Q4_OK(mode, ord)) && K && K % 256u == 0u && K <= IB_K_MAX; }

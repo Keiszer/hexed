@@ -20,7 +20,7 @@
 #define SC3_PPC_ROWS_B (SC3_PPC_BLOCK + SC3_PPC_MAX_L - 1u) /* rows of b x a thread holds in VTCM */
 #define SC3_PPC_TAB   0u                                 /* sc3_pp_gate.h */
 #define SC3_PPC_ROWS(W, tid) (4096u + (tid) * SC3_PPC_ROWS_B * (W) * 4u)
-#define SC3_PPC_VTCM(W) SC3_PPC_ROWS(W, SC3_PPC_HVX)
+#define SC3_PPC_VTCM(W) SC3_PPC_ROWS(W, SC3_PP_VEC_MOST)
 #define SC3_PPC_GELU  2u
 enum { SC3_PPC_GATED = 1, SC3_PPC_CONV, SC3_PPC_MOVE, SC3_PPC_TAKE, SC3_PPC_CLEAR, SC3_PPC_GIVE, SC3_PPC_HALF, SC3_PPC_ADD, SC3_PPC_PART, SC3_PPC_INPUTS };
 struct sc3_ppc {

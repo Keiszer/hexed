@@ -27,10 +27,18 @@ gcc -std=gnu11 -O2 -Wall -Wextra -Wno-misleading-indentation -c cli/model_info.c
 if [[ ${3:-} == mock ]]; then W=(-w -DMOCK_QUASAR=1); L=("$MOCK_OBJ"); X=(-fopenmp); else W=(-Wall -Wextra -Werror -Wno-misleading-indentation -Wno-unused-parameter); L=("$B/sc3session_iface_stub.o" -L"$RPC" -l:libcdsprpc.so -Wl,-rpath,"${RUN_LIBS:-$RPC}"); cp "$B"/libsc3session-v*.so "$O/"; fi
 gcc -std=gnu11 -O2 "${W[@]}" "${F[@]}" "${I[@]}" -c cli/quasar/quasar_gen.c -o "$O/quasar_gen.o"
 P=("$O"/{quasar_load,ple_host,he_vocab,he_chat,llama-vocab,unicode,unicode-data,j-json,j-unicode,j-jinja-lexer,j-jinja-parser,j-jinja-runtime,j-jinja-string,j-jinja-value}.o "$O"/{sc3_repack,sc2_loader,model_info}.o "${L[@]}" -L"$G/lib" -Wl,-rpath,"${RUN_LIBS:-$G/lib}" -lggml-cpu -lggml-base -ldl -lpthread -lm)
-# HEXED=1: also hexed-engine, the same program as a process of hexed (he_serve.h). RUN_LIBS: where the programs look for their libraries later, for example $ORIGIN/lib
+# HEXED=1: also hexed-engine, the engine program of hexed (he_serve.h). RUN_LIBS: where the programs look for their libraries later, for example $ORIGIN/lib
+# It runs every model: the general loader (../steps/steps_gen.c) is its second driver, and ../engine/engine_main.c picks one by the model file. Only with the stand-in, or an engine built with SC3_STEPS=0, it has Quasar's driver alone.
 if [[ ${HEXED:-} == 1 ]]; then
     gcc -std=gnu11 -O2 "${W[@]}" "${F[@]}" "${I[@]}" -Icli/hexed -DHEXED_ENGINE=1 -Wno-unused-variable -Wno-unused-but-set-variable -Wno-implicit-fallthrough -c cli/quasar/quasar_gen.c -o "$O/hexed_engine.o"
     for f in sampler engine_sampler; do g++ -std=c++17 -O2 -Wall -Wextra -Icli/hexed -Icli/quasar/vendor-jinja -c cli/hexed/$f.cpp -o "$O/hx-$f.o"; done
-    g++ "${X[@]}" -o "$O/hexed-engine" "$O"/{hexed_engine,hx-sampler,hx-engine_sampler}.o "${P[@]}"
+    E=("$O/hexed_engine.o")
+    if has STEPS && [[ ${3:-} != mock ]]; then
+        gcc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter "${F[@]}" "${I[@]}" -Icli/hexed -DHEXED_ENGINE=1 -c cli/steps/steps_gen.c -o "$O/hexed_steps.o"
+        gcc -std=gnu11 -O2 -w -c cli/model_steps.c -o "$O/model_steps.o"; gcc -std=gnu11 -O2 -Wall -Wextra -Werror -c cli/engine/engine_main.c -o "$O/engine_main.o"
+        for x in quasar:hexed_engine steps:hexed_steps; do objcopy --redefine-sym "main=${x%%:*}_main" "$O/${x#*:}.o" "$O/one-${x%%:*}.o"; objcopy --keep-global-symbol="${x%%:*}_main" "$O/one-${x%%:*}.o"; done
+        E=("$O"/{engine_main,one-quasar,one-steps,model_steps}.o)
+    fi
+    g++ "${X[@]}" -o "$O/hexed-engine" "${E[@]}" "$O"/{hx-sampler,hx-engine_sampler}.o "${P[@]}"
 fi
 g++ "${X[@]}" -o "$O/quasar_gen" "$O"/{quasar_gen,quasar_load,ple_host,he_vocab,he_chat,llama-vocab,unicode,unicode-data,j-json,j-unicode,j-jinja-lexer,j-jinja-parser,j-jinja-runtime,j-jinja-string,j-jinja-value}.o "$O"/{sc3_repack,sc2_loader,model_info}.o "${L[@]}" -L"$G/lib" -Wl,-rpath,"$G/lib" -lggml-cpu -lggml-base -ldl -lpthread -lm

@@ -158,7 +158,7 @@ static std::vector<std::string> own_addresses() {
 static bool batch_asked(const Config & c) { return c.integer("ubatch-size") && c.values.at("ubatch-size").origin.compare(0, 8, "built-in") != 0; }
 
 static std::vector<std::string> engine_command(const Config & c, int family) {
-    const std::string program = engine_program(family);
+    const std::string program = engine_program();
     if (access(program.c_str(), X_OK)) throw Refusal("this build has no engine program (" + printable(program) + ")", UNSUPPORTED);
     std::vector<std::string> a = { program, "--model", c.text("model"), "--ctx-size", std::to_string(c.integer("ctx-size")), "--conversations", std::to_string(c.server["conversations"].get<int>()), "--ubatch-size", std::to_string(c.integer("ubatch-size")) };
     if (batch_asked(c)) a.push_back("--ubatch-exact"); // that size or no start
@@ -179,6 +179,7 @@ static std::vector<std::string> engine_command(const Config & c, int family) {
     if (c.has("ssd-awake") && family == MI_QWEN4) { a.push_back("--ssd-awake"); a.push_back(c["ssd-awake"].is_string() ? c.text("ssd-awake") : c["ssd-awake"].dump()); }
     if (c.flag("compact")) a.push_back("--compact");
     for (const char * k : { "cache-type-k", "cache-type-v" }) if (c.has(k) && c.text(k) != "q8_0") { a.push_back(std::string("--") + k); a.push_back(c.text(k)); }
+    if (c.has("cache-rotation") && c.text("cache-rotation") == "off") { a.push_back("--cache-rotation"); a.push_back("off"); }
     if (c.has("load-power-mode")) { a.push_back("--load-power-mode"); a.push_back(c.text("load-power-mode")); }
     if (c.has("ram-headroom")) { a.push_back("--ram-headroom"); a.push_back(c["ram-headroom"].dump()); }
     return a;

@@ -10,6 +10,10 @@
  * EXT=1: a full-size session: experts in extended memory, the rest in ordinary memory, on-chip memory handed back between requests (needs SC3_MULTI_PD_EXTVA)
  * CAP_TEST=1: table sizes only: the pack's layers repeated to 20, session setup, nothing else (CPU stand-in only). */
 #define Q4MIX_MAIN q4mix_unused_main
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE /* memfd_create, madvise, fallocate: sc3_heap_join.h, also with -std=c11 (build_sc3_session.sh) */
+#endif
+#pragma GCC diagnostic ignored "-Wmisleading-indentation" /* several statements a line, here and in the headers below; build_sc3_session.sh compiles with -Wall -Werror */
 #include "sc3_q4mix_main.c"
 #undef main
 #include <sys/stat.h>
@@ -38,6 +42,7 @@ static int first_blk, n_blk, NL; static int n_ar; /* weight arenas, the header a
  * Up to 512 MiB each (project limit), through domain nsp1000 as in every run that worked. More than 8 areas: session_add_arenas takes the rest, S last. */
 #include "sc3_quasar_areas.h"
 #include "sc3_heap_2mb.h"
+#include "sc3_area_join.h"
 #define EXT_MAX 536870912ull
 #define EXT_UNIT 2097152ull
 enum { AR_MAX = 33 }; static int st_ar, n_st = 1, st_of[QL_MAX]; /* saved state: the first of n_st areas, and the area of each layer (a layer is never split) */
@@ -45,7 +50,7 @@ enum { AR_MAX = 33 }; static int st_ar, n_st = 1, st_of[QL_MAX]; /* saved state:
 #define ST_MAX 1900000000ull /* bytes in one state area */
 #endif
 static uint32_t dom = CDSP_DOMAIN_ID;
-static uint8_t *ar[AR_MAX]; static uint64_t asz[AR_MAX]; static int afd[AR_MAX]; static uint64_t lay_off[QL_MAX]; static int lay_ar[QL_MAX];
+static uint8_t *ar[AR_MAX]; static uint64_t asz[AR_MAX]; static int afd[AR_MAX]; static int jfd[AR_MAX]; /* dma-buf + 1 of an area in joined pieces (sc3_area_join.h), 0: from the system heap */ static uint64_t lay_off[QL_MAX]; static int lay_ar[QL_MAX];
 static uint32_t moe_used = 8; /* experts per token, from the model */
 static const struct ent *ent_of(int b, const char *n) { char s[96]; snprintf(s, sizeof s, "blk.%d.%s", b, n); for (int i = 0; i < n_man; i++) if (!strcmp(man[i].name, s)) return man + i; return NULL; }
 enum { SPARE_AR = 6 }; static int spare0 = -1; /* the first of the empty areas that area_split may fill */
@@ -82,6 +87,15 @@ static int s_fd = -1; static uint32_t s_voc;
 /* quasar_gen's he_start.h; NULL: nothing. at_step: what is about to happen; touch: a new area, instead of memset; read_pace: bytes read from another file; before_open: not 0: stop */
 static void (*at_step)(const char *what, int k, uint64_t bytes); static void (*touch)(uint8_t *p, uint64_t n, int zero); static void (*read_pace)(uint64_t bytes); static int (*before_open)(void);
 #define STEP(what, k, n) do { if (at_step) at_step(what, k, n); } while (0)
+static int area_fd(int i) { return jfd[i] ? jfd[i] - 1 : rpcmem_to_fd(ar[i]); }
+static void area_free(int i) { if (jfd[i]) { aj_free(ar[i], asz[i], jfd[i]); jfd[i] = 0; } else rpcmem_free(ar[i]); }
+/* QUASAR_JOIN=MS: the weights lie in pieces of 2 MB that the kernel joins, for MS at most in each process; it takes 0.2 s when large blocks are there. 12000 is the default on v81 (NPU 2026-12-29, eight loads on scattered memory, the same bytes: with all weights joined checks of 5 tokens and prompt reading 1.6 % faster, single tokens not clear); 0: not, the default on other chips, where it has not been measured, and in the stand-in. Only with QUASAR_ALIGN=1 or 3 */
+#ifdef MOCK_QUASAR
+#define JOIN_MS 0.
+#else
+#define JOIN_MS (far_ok ? 12000. : 0.)
+#endif
+static double join_ms(void) { const char *const e = getenv("QUASAR_JOIN"); const double v = e ? atof(e) : JOIN_MS; return v > 0 && v <= 60000 ? v : 0; }
 static uint64_t later_mats; /* quasar_gen: bytes that the sessions still to come read with every token */ static int (*room_for)(uint64_t bytes); /* quasar_gen: is there memory for the next area? Not 0: no, and it has said so */
 #ifndef RAW_ACT /* steps_gen: by its own matrices */
 #define RAW_ACT ((uint32_t)align128(262144ull + 8ull)) /* BF16 and F32 inputs stage 4096 bytes per 32 */
@@ -212,16 +226,24 @@ static int qsetup(const char *so, const char *pack, int cap_test) {
     int n_mat; { int k = 0; for (int i = 0; i <= n_ar; i++) if (two && ALWAYS(i)) ord[k++] = i; n_mat = k; for (int i = 0; i <= n_ar; i++) if (two && HOT(i) && !ALWAYS(i)) ord[k++] = i; n_hot = k; for (int i = 0; i <= n_ar; i++) if (!(two && HOT(i))) ord[k++] = i; }
     const double t_ask = two ? h2_now() : 0; double t_have = t_ask; uint64_t hot = 0, whole = 0; int on2 = 0, held = 0, kept = 0, lent = 0; for (int k = 0; k < n_hot; k++) hot += asz[ord[k]]; const uint64_t hot_all = hot;
     if (two) { STEP("wait until the other process has its memory", -1, 0); if (!h2_lock()) { printf("ALIGN %d: the heap is busy or missing, areas as they come\n", two); two = 0; } t_have = h2_now(); }
+    if (two == 1 && join_ms() > 0) { uint64_t rest = H2_KEEP; for (int k = n_hot; k <= n_ar; k++) rest += ord[k] < n_ar ? asz[ord[k]] : s_fd >= 0 ? 0 : S.sz[3]; STEP("join memory into pieces of 2 MB", -1, hot); const int joined = aj_areas(ar, asz, jfd, ord, n_mat, n_hot, mats ? 0 : later_mats, rest, join_ms());
+        printf("JOIN: %d of %d areas of weights in pieces of 2 MB; %.2f of %.2f GB joined in %.2f s and %d rounds (%s), %.0f MB swapped out, %.2f GB held for the parts to come\n", joined, n_hot, (double)aj_pool.got * (double)aj_pool.piece / 1e9, (double)hot / 1e9, aj_pool.ms / 1e3, aj_pool.rounds, aj_pool.end, aj_pool.swapped / 1e6, (double)aj_spare() / 1e9); }
     for (int k = 0; k <= n_ar; k++) { const int i = ord[k], much = two && k < n_hot; uint8_t **q = i < n_ar ? ar + i : S.b + 3; const uint64_t n = i < n_ar ? asz[i] : S.sz[3]; struct h2_free v = { 0, 0 };
         if (i == n_ar && s_fd >= 0) { *q = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, s_fd, 0); if (*q == MAP_FAILED) { fprintf(stderr, "the shared work area cannot be mapped\n"); return 1; } remote_register_buf(*q, (int)n, s_fd); continue; } /* new, so all zero; as rpcmem_alloc does it */
-        if (two && !mats && k == n_mat && later_mats && h2_avail() > later_mats + hot + H2_KEEP) lent = h2_take((long)((later_mats + 1048575u) >> 20)) ? h2.n : 0; /* held until this process has asked for everything: else its states would use them up */
+        if (two && !mats && k == n_mat && later_mats && aj_spare() < later_mats && h2_avail() > later_mats + hot + H2_KEEP) lent = h2_take((long)((later_mats + 1048575u) >> 20)) ? h2.n : 0; /* held until this process has asked for everything: else its states would use them up */
         if (two && k == n_hot) { held = h2.n; if (mats && later_mats) kept = h2_keep_only(later_mats); else if (lent) h2_only(lent - 1); else h2_release(); } /* the rest uses up the loose pieces; large blocks for the sessions to come are held until this one has its experts */
+        if (i < n_ar && jfd[i]) { hot -= n; on2++; whole += n;
+#ifdef MOCK_QUASAR
+            remote_register_buf(*q, (int)n, jfd[i] - 1); /* the stand-in finds an area by its file number */
+#endif
+            if (touch) ZERO(i); continue; }
         if (room_for && room_for(n)) return 1;
         if (much) { const int ok = h2_align(hot); on2 += ok && (two == 1 || h2_take(1)); hot -= n; v = h2_free(); }
         STEP("allocate area", i, n); *q = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, (int)n); if (!*q) { fprintf(stderr, "rpcmem_alloc %d (%llu bytes) failed\n", i, (unsigned long long)n); return 1; }
         if (much) { const long less = v.large - h2_free().large; const uint64_t cut = less > 0 ? (uint64_t)less * EXT_UNIT : 0u; whole += cut < n ? cut : n; }
         if (!two || touch) ZERO(i); } /* aligned: after all have been asked for, since other processes wait for the heap; but a start at a set pace (he_start.h) takes and fills one area after the other */
-    if (two) { if (kept) h2_let_ask(); else h2_unlock(); /* kept: until this session has loaded (quasar_gen, h2_release()): while it reads the model's file, the file cache would take the blocks */ printf("ALIGN %d: %d of %d areas of weights %s, %.2f of %.2f GB cut from blocks of 2 MB and more; pieces held %d; %.2f GB kept for the parts to come: %s; waited %.2f s for the other process, asked for %.2f s\n", two, on2, n_hot, two == 1 ? "begin on 2 MB" : "are shifted by 1 MB on purpose", (double)whole / 1e9, (double)hot_all / 1e9, held, (double)later_mats / 1e9, kept || lent ? "yes" : "no", t_have - t_ask, h2_now() - t_have); }
+    const int aj_spared = aj_spare() > 0; aj_done(); /* what was held for the sessions to come goes back before they may ask */
+    if (two) { if (kept) h2_let_ask(); else h2_unlock(); /* kept: until this session has loaded (quasar_gen, h2_release()): while it reads the model's file, the file cache would take the blocks */ printf("ALIGN %d: %d of %d areas of weights %s, %.2f of %.2f GB cut from blocks of 2 MB and more; pieces held %d; %.2f GB kept for the parts to come: %s; waited %.2f s for the other process, asked for %.2f s\n", two, on2, n_hot, two == 1 ? "begin on 2 MB" : "are shifted by 1 MB on purpose", (double)whole / 1e9, (double)hot_all / 1e9, held, (double)later_mats / 1e9, kept || lent || aj_spared ? "yes" : "no", t_have - t_ask, h2_now() - t_have); }
 #undef HOT
 #undef ALWAYS
     if (two && !touch) for (int i = 0; i <= n_ar; i++) if (i < n_ar || s_fd < 0) ZERO(i);
@@ -340,10 +362,10 @@ static int qsetup(const char *so, const char *pack, int cap_test) {
         const int i = at_[k];
         if (i == n_ar) { STEP("map the work area", n_ar, S.sz[3]); if (fastrpc_mmap((int)dom, S.fd[3], S.b[3], 0, S.sz[3], FASTRPC_MAP_FD_DELAYED)) { fprintf(stderr, "mmap of the work area failed\n"); return 1; } continue; }
         if (i == ts_ar && !far_ok) { /* no room for the small matrix: an empty area in its place, and the engine refuses the two stages (ts_set), which then do without. QUASAR_TWO_STAGE_TEST=refuse: tests */
-            const char *t = getenv("QUASAR_TWO_STAGE_TEST"); STEP("map area", i, asz[i]); afd[i] = rpcmem_to_fd(ar[i]); if (!(t && *t == 'r') && !fastrpc_mmap((int)dom, afd[i], ar[i], 0, asz[i], FASTRPC_MAP_FD_DELAYED)) continue;
-            struct sc3_arena *e = (struct sc3_arena *)(ar[0] + H->ma_arena_table_off) + i; uint64_t tot = (uint64_t)H->ma_total_hi << 32 | H->ma_total_lo; rpcmem_free(ar[i]); ar[i] = rpcmem_alloc2(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, EXT_UNIT); if (!ar[i]) return 1;
+            const char *t = getenv("QUASAR_TWO_STAGE_TEST"); STEP("map area", i, asz[i]); afd[i] = area_fd(i); if (!(t && *t == 'r') && !fastrpc_mmap((int)dom, afd[i], ar[i], 0, asz[i], FASTRPC_MAP_FD_DELAYED)) continue;
+            struct sc3_arena *e = (struct sc3_arena *)(ar[0] + H->ma_arena_table_off) + i; uint64_t tot = (uint64_t)H->ma_total_hi << 32 | H->ma_total_lo; area_free(i); ar[i] = rpcmem_alloc2(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, EXT_UNIT); if (!ar[i]) return 1;
             memset(ar[i], 0, EXT_UNIT); tot -= asz[i] - EXT_UNIT; asz[i] = EXT_UNIT; e->size = EXT_UNIT; H->ma_total_lo = (uint32_t)tot; H->ma_total_hi = (uint32_t)(tot >> 32); printf("two stages: no room for the small matrix in this session\n"); }
-        STEP(AR_EXPERTS(i) && far_ok ? "map extended area" : "map area", i, asz[i]); afd[i] = rpcmem_to_fd(ar[i]); const int can = CAN_SPLIT(i) && !far_ok;
+        STEP(AR_EXPERTS(i) && far_ok ? "map extended area" : "map area", i, asz[i]); afd[i] = area_fd(i); const int can = CAN_SPLIT(i) && !far_ok;
         if (!(can && refuse > 0 && asz[i] > EXT_UNIT) && !fastrpc_mmap((int)dom, afd[i], ar[i], 0, asz[i], far_ok && AR_EXPERTS(i) ? FASTRPC_MAP_FD_DELAYED_EXTENDED : FASTRPC_MAP_FD_DELAYED)) continue;
         refuse--; const double mb = (double)asz[i] / 1e6; if (!can || sp == SPARE_AR || !area_split(H, i, spare0 + sp)) { fprintf(stderr, "mmap %d failed\n", i); return 1; }
         printf("area %d of %.1f MB found no place on the NPU, now %.1f and %.1f MB\n", i, mb, (double)asz[i] / 1e6, (double)asz[spare0 + sp] / 1e6); sp++; k--; /* both are in the list, neither is mapped */ } }
@@ -554,7 +576,7 @@ int QUASAR_MAIN(int argc, char **argv) {
     if (hook_last) hook_last(zero);
     packet(SC3_OP_QUIT, 0, 0, 0, &r); int32_t sr = 0; uint32_t cr = 0, jr = 0; uint64 pk = 0; engine_iface_session_stop(S.h, &sr, &cr, &jr, &pk); dspqueue_close(S.q);
     for (int i = 0; i < n_ar; i++) fastrpc_munmap((int)dom, afd[i], ar[i], asz[i]);
-    fastrpc_munmap((int)dom, S.fd[3], S.b[3], S.sz[3]); engine_iface_close(S.h); for (int i = 0; i < n_ar; i++) rpcmem_free(ar[i]); rpcmem_free(S.b[3]);
+    fastrpc_munmap((int)dom, S.fd[3], S.b[3], S.sz[3]); engine_iface_close(S.h); for (int i = 0; i < n_ar; i++) area_free(i); rpcmem_free(S.b[3]);
     if (fclose(fout)) fails++;
     if (n_clk) { const int e = n_clk < 20 ? n_clk : 20; double a[20], z[20]; memcpy(a, clk_mhz, (size_t)e * 8); memcpy(z, clk_mhz + n_clk - e, (size_t)e * 8); qsort(a, (size_t)e, 8, cmpd); qsort(z, (size_t)e, 8, cmpd); qsort(clk_mhz, (size_t)n_clk, 8, cmpd);
         printf("CLOCK MHz n=%d first20=%.0f last20=%.0f min=%.0f p5=%.0f med=%.0f max=%.0f\n", n_clk, a[e/2], z[e/2], clk_mhz[0], clk_mhz[n_clk/20], clk_mhz[n_clk/2], clk_mhz[n_clk-1]); }

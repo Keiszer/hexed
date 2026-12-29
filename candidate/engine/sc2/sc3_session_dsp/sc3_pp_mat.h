@@ -76,8 +76,8 @@ struct sc3_ppx {
     uint32_t one;               /* one activation buffer: see sc3_ppx_long */
     uint32_t P, np, nt, nc, tb, feed; /* tokens a pass, passes, strips a chunk, chunks a pass, bytes a tile, pairs of tokens a thread asks for a chunk */
     atomic_int err;
-    struct sc3_ppx_ctr prog[SC3_PPX_HVX], hmx, raw[SC3_PPX_NRAW];
-    struct { _Alignas(128) uint32_t seq, sub, pushed, popped, next[2], in[2], wq[SC3_PPX_NRAW]; } th[SC3_PPX_HVX + 1u]; /* next: pair of the pass in that buffer to ask for; in, wq: the transfer that finishes its inputs or a stored chunk */
+    struct sc3_ppx_ctr prog[SC3_PP_VEC_MOST], hmx, raw[SC3_PPX_NRAW];
+    struct { _Alignas(128) uint32_t seq, sub, pushed, popped, next[2], in[2], wq[SC3_PPX_NRAW]; } th[SC3_PP_VEC_MOST + 1u]; /* next: pair of the pass in that buffer to ask for; in, wq: the transfer that finishes its inputs or a stored chunk */
 };
 #ifdef SC3_PP_INT
 int sc3_ppx_ints(uint32_t mode, uint32_t K, uint32_t R); /* will this matrix run in integers? Results then are as exact as weights of 8 bits an output allow */
