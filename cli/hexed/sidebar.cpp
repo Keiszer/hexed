@@ -23,8 +23,8 @@
 
 namespace hexed {
 
-static const char * TMUX = "/usr/bin/tmux";
-bool have_tmux() { return access(TMUX, X_OK) == 0; }
+static const std::string & tmux();
+bool have_tmux() { return access(tmux().c_str(), X_OK) == 0; }
 
 static void write_private(const std::string & path, const std::string & text) {
     unlink(path.c_str()); const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -38,21 +38,26 @@ static int quiet_run(const std::vector<std::string> & a) {
     const pid_t p = fork(); if (p == 0) { const int n = open("/dev/null", O_RDWR); dup2(n, 0); dup2(n, 1); dup2(n, 2); sigset_t none; sigemptyset(&none); sigprocmask(SIG_SETMASK, &none, nullptr); execv(v[0], v.data()); _exit(127); }
     int st = 0; if (p > 0) waitpid(p, &st, 0); return st;
 }
+// A copy in hexed's own folder comes first, for systems whose /usr cannot be added to; if it does not run here (a library is missing), the installed one.
+static const std::string & tmux() {
+    static const std::string file = [] { const std::string own = deployed_folder() + "/lib/tmux"; return !deployed_folder().empty() && access(own.c_str(), X_OK) == 0 && quiet_run({ own, "-V" }) == 0 ? own : std::string("/usr/bin/tmux"); }();
+    return file;
+}
 
 // Tells the panel inside Pi whether the sidebar has room. The folder of doors is what the sandbox sees.
 static void tell_side(const std::string & f, bool room) { for (const std::string & d : { f, f.substr(0, f.rfind('/')) + "/doors" }) if (access(d.c_str(), W_OK) == 0) write_private(d + "/side", room ? "1" : "0"); }
 // What a key or a new size of the window does to the two halves. size: the window has another size; toggle: Alt+S; shown: another key has opened the sidebar
 static int fit_halves(const std::string & f, const std::string & what) {
     const int fd = open((f + "/fit.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600); if (fd < 0 || flock(fd, LOCK_EX)) return 1;
-    const std::string outer = f + "/outer", hidden = f + "/hidden"; const auto tell = [&](std::vector<std::string> a) { a.insert(a.begin(), { TMUX, "-S", outer }); quiet_run(a); };
-    int width = 0, side = 0, zoomed = 0; if (FILE * p = popen((std::string(TMUX) + " -S " + quoted(outer) + " display-message -p -t hexed:.1 '#{window_width} #{pane_width} #{window_zoomed_flag}' 2>/dev/null").c_str(), "re")) { const int n = fscanf(p, "%d %d %d", &width, &side, &zoomed); if (pclose(p) || n != 3) return 1; } else return 1;
+    const std::string outer = f + "/outer", hidden = f + "/hidden"; const auto tell = [&](std::vector<std::string> a) { a.insert(a.begin(), { tmux(), "-S", outer }); quiet_run(a); };
+    int width = 0, side = 0, zoomed = 0; if (FILE * p = popen((quoted(tmux()) + " -S " + quoted(outer) + " display-message -p -t hexed:.1 '#{window_width} #{pane_width} #{window_zoomed_flag}' 2>/dev/null").c_str(), "re")) { const int n = fscanf(p, "%d %d %d", &width, &side, &zoomed); if (pclose(p) || n != 3) return 1; } else return 1;
     const bool narrow = width < 2 * SIDE_LEAST; tell_side(f, !narrow);
     if (what == "shown") unlink(hidden.c_str());
     if (narrow) { if (!zoomed) { tell({ "select-pane", "-t", "hexed:.0", ";", "resize-pane", "-Z", "-t", "hexed:.0" }); } if (what == "toggle") tell({ "send-keys", "-t", "hexed:.0", "M-s" }); return 0; }
     if (what == "toggle" && !zoomed) { write_private(hidden, ""); tell({ "select-pane", "-t", "hexed:.0", ";", "resize-pane", "-Z", "-t", "hexed:.0" }); return 0; }
     if (what == "toggle") unlink(hidden.c_str());
     if (zoomed && access(hidden.c_str(), F_OK) == 0) return 0;
-    if (zoomed) { tell({ "resize-pane", "-Z", "-t", "hexed:.0" }); if (FILE * p = popen((std::string(TMUX) + " -S " + quoted(outer) + " display-message -p -t hexed:.1 '#{pane_width}' 2>/dev/null").c_str(), "re")) { if (fscanf(p, "%d", &side) != 1) side = 0; pclose(p); } }
+    if (zoomed) { tell({ "resize-pane", "-Z", "-t", "hexed:.0" }); if (FILE * p = popen((quoted(tmux()) + " -S " + quoted(outer) + " display-message -p -t hexed:.1 '#{pane_width}' 2>/dev/null").c_str(), "re")) { if (fscanf(p, "%d", &side) != 1) side = 0; pclose(p); } }
     if (side < SIDE_LEAST) tell({ "resize-pane", "-t", "hexed:.1", "-x", std::to_string(SIDE_LEAST) });
     return 0;
 }
@@ -83,7 +88,7 @@ After after_pi(int code, const std::function<bool()> & over, const std::string &
 std::vector<std::string> sidebar_command(const Sidebar & s) {
     char self[PATH_MAX]; const ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1); if (n <= 0) throw Refusal("cannot find my own program"); self[n] = 0;
     if ((mkdir(s.folder.c_str(), 0700) && errno != EEXIST) || access(s.folder.c_str(), W_OK)) throw Refusal("cannot use the folder " + printable(s.folder));
-    const std::string f = s.folder, outer = f + "/outer", inner = f + "/inner", me = quoted(self), in = std::string("env -u TMUX ") + TMUX + " -S " + quoted(inner);
+    const std::string f = s.folder, outer = f + "/outer", inner = f + "/inner", me = quoted(self), in = "env -u TMUX " + quoted(tmux()) + " -S " + quoted(inner);
     for (const char * x : { "/outer", "/inner", "/code", "/over", "/hidden", "/again.args", "/pick.args", "/extensions" }) unlink((f + x).c_str());
     const bool narrow = s.columns < 2 * SIDE_LEAST; tell_side(f, !narrow); if (!s.again.empty()) { write_private(f + "/again.args", packed(s.again)); write_private(f + "/pick.args", packed(s.pick)); if (!s.place.empty()) write_private(f + "/extensions", s.place); }
     write_private(f + "/pi.args", packed(s.pi)); write_private(f + "/terminal.args", packed(s.terminal));
@@ -99,11 +104,11 @@ std::vector<std::string> sidebar_command(const Sidebar & s) {
         "bind -n M-l " + slim + "{ " + fit + "toggle\" } { if -F '#{window_zoomed_flag}' { resize-pane -Z ; " + fit + "shown\" ; run-shell -b \"" + in + " select-window -t :1 \\\\; send-keys -t :1 L\" } { run-shell -b \"" + in + " if-shell -F '##{==:##{window_index},1}' 'send-keys -t :1 l' 'select-window -t :1 ; send-keys -t :1 L'\" } }\n"
         "bind -n M-t " + slim + "{ display-message 'The terminal needs a window of " + std::to_string(2 * SIDE_LEAST) + " columns' } { if -F '#{&&:#{==:#{window_zoomed_flag},0},#{==:#{pane_at_left},0}}' 'select-pane -t :.0' { if -F '#{window_zoomed_flag}' " + open + " ; run-shell \"" + in + " select-window -t :2\" ; select-pane -t :.1 } }\n");
     const std::string pane = me + " --pane " + quoted(f) + " ";
-    return { TMUX, "-S", outer, "-f", f + "/outer.conf", "new-session", "-s", "hexed", pane + "pi", ";", "split-window", "-h", "-l", std::to_string(std::max(SIDE_LEAST, s.columns * 34 / 100)), pane + "sidebar", ";", "select-pane", "-t", ":.0", ";", "if-shell", "-F", narrow ? "1" : "0", "resize-pane -Z" };
+    return { tmux(), "-S", outer, "-f", f + "/outer.conf", "new-session", "-s", "hexed", pane + "pi", ";", "split-window", "-h", "-l", std::to_string(std::max(SIDE_LEAST, s.columns * 34 / 100)), pane + "sidebar", ";", "select-pane", "-t", ":.0", ";", "if-shell", "-F", narrow ? "1" : "0", "resize-pane -Z" };
 }
 
 int sidebar_result(const std::string & folder) {
-    for (const char * x : { "/outer", "/inner" }) if (access((folder + x).c_str(), F_OK) == 0) { quiet_run({ TMUX, "-S", folder + x, "kill-server" }); unlink((folder + x).c_str()); }
+    for (const char * x : { "/outer", "/inner" }) if (access((folder + x).c_str(), F_OK) == 0) { quiet_run({ tmux(), "-S", folder + x, "kill-server" }); unlink((folder + x).c_str()); }
     std::ifstream f(folder + "/code"); int code = -1; f >> code; return code;
 }
 
@@ -113,7 +118,7 @@ int run_pane(const std::vector<std::string> & args) {
     if (name.compare(0, 4, "fit-") == 0) return fit_halves(f, name.substr(4));
     if (name == "sidebar") {
         unsetenv("TMUX"); unsetenv("TMUX_PANE"); const std::string p = quoted(self) + " --pane " + quoted(f) + " ", me = quoted(self);
-        execl(TMUX, TMUX, "-S", (f + "/inner").c_str(), "-f", (f + "/inner.conf").c_str(), "new-session", "-s", "side", "-n", "Monitor", (me + " monitor --in-sidebar " + quoted(f.substr(0, f.rfind('/')))).c_str(), ";", "new-window", "-d", "-n", "Terminal", (p + "terminal").c_str(), (char *) nullptr);
+        execl(tmux().c_str(), "tmux", "-S", (f + "/inner").c_str(), "-f", (f + "/inner.conf").c_str(), "new-session", "-s", "side", "-n", "Monitor", (me + " monitor --in-sidebar " + quoted(f.substr(0, f.rfind('/')))).c_str(), ";", "new-window", "-d", "-n", "Terminal", (p + "terminal").c_str(), (char *) nullptr);
         return 127;
     }
     std::string all; std::vector<char *> argv; const auto load = [&](const std::string & what) {
@@ -129,7 +134,7 @@ int run_pane(const std::vector<std::string> & args) {
         const After next = access((f + "/again.args").c_str(), F_OK) ? CLOSE : after_pi(code, [&] { return access((f + "/over").c_str(), F_OK) == 0; }, place);
         if (next != CLOSE && load(next == AGAIN ? "again" : "pick")) continue;
         write_private(f + "/code", std::to_string(code) + "\n");
-        execl(TMUX, TMUX, "-S", (f + "/outer").c_str(), "kill-server", (char *) nullptr); return 127;
+        execl(tmux().c_str(), "tmux", "-S", (f + "/outer").c_str(), "kill-server", (char *) nullptr); return 127;
     }
 }
 

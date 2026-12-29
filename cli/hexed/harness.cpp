@@ -168,6 +168,7 @@ Harness::Harness(Pi p, PiSetup s, std::string k, const Config & c, std::function
     talks = isatty(0) && isatty(1); shell = { "/usr/bin/bash", "-i" };
     for (const auto & a : args) for (const char * n : { "-p", "--print", "--mode", "--export", "--list-models", "-h", "--help", "-v", "--version" }) if (a == n) talks = false;
     beside = talks && !c.flag("no-sidebar") && have_tmux(); if (beside) { env["HEXED_PANEL_KEY"] = "alt+s"; env["HEXED_SIDE"] = setup.run_folder + "/window/side"; } // Alt+S is the sidebar's, which passes it on where it has no room
+    env.erase("HEXED_NO_TMUX"); if (talks && !c.flag("no-sidebar") && !beside) env["HEXED_NO_TMUX"] = deployed_folder().empty() ? "Install it." : "Install it, or put a copy at " + printable(deployed_folder()) + "/lib/tmux."; // told inside Pi, which clears the screen when it starts
     const std::string with = own.count() ? " It loads " + std::to_string(own.count()) + " extensions of your own Pi" + (own.count() < own.items.size() ? " and skips " + std::to_string(own.items.size() - own.count()) : std::string()) + "." : "";
     if (talks) place = extension_place(own, (boxed ? data_folder() + "/box/" + project_name(real(".")) + "/pi" : setup.folder) + "/settings.json");
     if (!boxed) { write_pi_model(setup, setup.folder); told = "Pi has no sandbox: it runs the model's commands with your rights, without asking first." + with; return; }
@@ -193,7 +194,7 @@ Harness::Harness(Pi p, PiSetup s, std::string k, const Config & c, std::function
 
     // Nothing of your environment goes in but what a terminal program needs: keys and tokens are often kept there.
     std::map<std::string, std::string> small; for (const auto & [n, v] : env) if (n == "TERM" || n == "COLORTERM" || n == "TERM_PROGRAM" || n == "LANG" || n == "TZ" || n == "USER" || n == "LOGNAME" || n.compare(0, 3, "LC_") == 0) small[n] = v;
-    small["HOME"] = home; small["PATH"] = "/usr/local/bin:/usr/bin"; small["PI_OFFLINE"] = "1"; if (beside) small["HEXED_SIDE"] = "/run/hexed/side"; if (c.harness.contains("env")) for (const auto & [n, v] : c.harness["env"].items()) small[n] = v.get<std::string>();
+    small["HOME"] = home; small["PATH"] = "/usr/local/bin:/usr/bin"; small["PI_OFFLINE"] = "1"; if (beside) small["HEXED_SIDE"] = "/run/hexed/side"; if (env.count("HEXED_NO_TMUX")) small["HEXED_NO_TMUX"] = env["HEXED_NO_TMUX"]; if (c.harness.contains("env")) for (const auto & [n, v] : c.harness["env"].items()) small[n] = v.get<std::string>();
     for (const char * n : { "HEXED_API_KEY", "HEXED_URL", "HEXED_PANEL_KEY" }) small[n] = env[n];
 
     // What of yours was allowed. Files go in read-only.

@@ -16,7 +16,8 @@ What follows `--` goes to Pi, for example `hexed here -- --continue`.
   - **Pi-Bolt** for linux-arm64, unpacked to `~/.pi-bolt/pi-bolt-linux-arm64`. Tried with 1.4.0.
   - **Plain Pi** (`@earendil-works/pi-coding-agent`), tried with 1.12.0; the older name `@mariozechner/pi-coding-agent` is recognized, not tried. It needs
     Node.js and is found on the PATH (`npm install -g`) or where Pi's own installer puts it.
-- `bubblewrap` for the sandbox, `tmux` for the sidebar. Without tmux Pi starts alone.
+- `bubblewrap` for the sandbox, `tmux` for the sidebar. Without tmux Pi starts alone, and hexed says so. Where nothing can be added to `/usr`,
+  a copy of the program tmux at `lib/tmux` in hexed's own folder does as well: it comes before the installed one, if it runs on this system.
 - Useful for Pi: `ripgrep` and `fd-find`.
 
 ## Which Pi is started

@@ -10,6 +10,8 @@ const shortcut = process.env.HEXED_PANEL_KEY ?? "alt+s";
 const WIDE = 100;
 // Beside the sidebar: the file says 1 while it has room. Then Alt+S is the sidebar's, and this panel stays away.
 const side = process.env.HEXED_SIDE;
+// Set where a sidebar was wanted and tmux is missing: what to do about it.
+const noTmux = process.env.HEXED_NO_TMUX;
 const room = (): boolean => {
 	try {
 		return !!side && readFileSync(side, "utf8").trim() === "1";
@@ -101,6 +103,7 @@ export default function (pi: ExtensionAPI) {
 							edge(`╭${"─".repeat(inner)}╮`),
 							line(`${theme.fg("accent", title![0])}  ${title![1]}`),
 							...rest.map(([k, v]) => line(`${theme.fg("dim", k.padEnd(8))} ${v}`)),
+							...(noTmux ? [line(theme.fg("dim", "tmux is missing: no full sidebar"))] : []),
 							line(theme.fg("dim", `${shortcut} hides this`)),
 							edge(`╰${"─".repeat(inner)}╯`),
 						];
@@ -115,5 +118,11 @@ export default function (pi: ExtensionAPI) {
 
 	pi.registerShortcut(shortcut as any, { description: "Show or hide the figures of the hexed server", handler: async (ctx) => toggle(ctx) });
 	pi.registerCommand("stats", { description: "Show or hide the figures of the hexed server", handler: async (_args, ctx) => toggle(ctx) });
+	let told = !noTmux;
+	pi.on("session_start", async (_event, ctx) => {
+		if (told || !ctx.hasUI) return;
+		told = true;
+		ctx.ui.notify(`hexed has no full sidebar here, because tmux was not found. ${noTmux}`, "warning");
+	});
 	pi.on("session_shutdown", async () => hide());
 }
