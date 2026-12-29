@@ -2,6 +2,14 @@
 
 Earlier history is not published.
 
+## Next
+
+- Draft checks read their table rows while the NPU computes (X2 Elite).
+- Drafting on the 8 Elite is faster.
+- `hexed here` uses a copy of tmux from hexed's own folder if there is one, and says so when there is none.
+- A build from source can start other model families through the general loader (not in the release packages).
+- A model's start token is put before a prompt once.
+
 ## v0.1.0-pre.4
 
 - New setting `two-stage`, off unless you give it a matrix file made for your model file: about 1 ms less a token. No such file is shipped.
