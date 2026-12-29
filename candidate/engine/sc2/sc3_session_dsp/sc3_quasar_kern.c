@@ -690,10 +690,12 @@ STRIPS(751, strip_pk(751u, s, act, nb)) STRIPS(752, strip_pk(752u, s, act, nb)) 
 enum { sc3_tb_628 = 576, sc3_tb_647 = 576, sc3_tb_650 = 704, sc3_tb_684 = 576, sc3_tb_685 = 640, sc3_tb_687 = 256, sc3_tb_688 = 192, sc3_tb_700 = 2048, sc3_tb_707 = 288, sc3_tb_719 = 1024,
        sc3_tb_741 = 336, sc3_tb_742 = 280, sc3_tb_743 = 312, sc3_tb_746 = 408, sc3_tb_747 = 280, sc3_tb_754 = 640, sc3_tb_755 = 768, sc3_tb_763 = 296, sc3_tb_764 = 328 };
 #define FT(M) STRIPS(M, fk_tiles(M##u, s, act, nb))
+#define STRIPS_PAD(M, P, CALL) static __attribute__((noinline)) SC3_LOOP_PLACE void strips_##M(const uint8_t *s, const uint8_t *act, uint32_t nb, uint32_t n, HVX_Vector *out) { SC3_V73_PAD(P) \
+    for (uint32_t i = 0; i < n; i++, s += nb * 8u * sc3_tb_##M) out[i] = CALL; }
 #define FT_OLD(M) static __attribute__((noinline)) SC3_LOOP_PLACE void strips_##M(const uint8_t *s, const uint8_t *act, uint32_t nb, uint32_t n, HVX_Vector *out) { SC3_OLD_SHIFT(1) \
     for (uint32_t i = 0; i < n; i++, s += nb * 8u * sc3_tb_##M) out[i] = fk_tiles(M##u, s, act, nb); }
-FT(628) FT_OLD(647) FT(650) FT_OLD(684) FT(685) FT(687) FT(688) FT(707) FT(754) FT(755)
-STRIPS(700, fk_float(700u, s, act, nb)) STRIPS(719, fk_float(719u, s, act, nb)) STRIPS(741, fk_two_bit(741u, s, act, nb)) STRIPS(742, fk_two_bit(742u, s, act, nb))
+FT(628) FT_OLD(647) FT(650) FT_OLD(684) FT(685) FT(687) STRIPS_PAD(688, 64, fk_tiles(688u, s, act, nb)) FT(707) FT(754) FT(755)
+STRIPS_PAD(700, 64, fk_float(700u, s, act, nb)) STRIPS_PAD(719, 64, fk_float(719u, s, act, nb)) STRIPS(741, fk_two_bit(741u, s, act, nb)) STRIPS(742, fk_two_bit(742u, s, act, nb))
 STRIPS(763, strip_pk(763u, s, act, nb)) STRIPS(764, strip_pk(764u, s, act, nb))
 STRIPS(743, fk_two_bit(743u, s, act, nb)) STRIPS(746, strip_pk(746u, s, act, nb)) STRIPS(747, strip_747(s, act, nb))
 #endif

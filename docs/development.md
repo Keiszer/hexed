@@ -55,16 +55,24 @@ A model runs only if its layers, sizes, rope base and epsilon are ones the engin
 
 ## Other NPUs: v79 (Snapdragon 8 Elite) and v73 (Snapdragon X, first generation)
 
-The v79 library ran on a Snapdragon 8 Elite (2026-12-26 and 27) and on the NPU of a Snapdragon X2, which accepts libraries of older versions; v73 is unfinished. Program and library must come from the same build settings, because the work areas differ: `dist.sh` puts a program of its own for every further library into `vNN/`, and `hexed-engine` goes over to it (`cli/dsp_chip.h`). `SC3_DSP=v79` or `v73` of `build_sc3_session.sh` picks the DSP version; the library is then called `libsc3session-v79.so`. Without it the v81 library is built, byte for byte as before the switch existed.
+The v79 library ran on a Snapdragon 8 Elite (2026-12-26 and 27) and on the NPU of a Snapdragon X2, which accepts libraries of older versions. The v73 library ran Quasar IQ3_S on a Lenovo Yoga Slim 7x (X1E80100, 2026-12-29). Program and library must come from the same build settings, because the work areas differ: `dist.sh` puts a program of its own for every further library into `vNN/`, and `hexed-engine` goes over to it (`cli/dsp_chip.h`). `SC3_DSP=v79` or `v73` of `build_sc3_session.sh` picks the DSP version; the library is then called `libsc3session-v79.so`. Without it the v81 library is built, byte for byte as before the switch existed.
 
 | | v81 (Snapdragon X2) | v79 | v73 |
 |---|---|---|---|
-| Models | Qwen4, Qwen3-1.7B | Qwen4, Qwen3-1.7B | Qwen3-1.7B, unfinished |
-| Threads that compute | 8 | as many as there are vector units, at least 5: 6 on the 8 Elite of an AYN Odin 3 Portal | 4 (`SC3_HVX4`) |
+| Models | Qwen4, Qwen3-1.7B | Qwen4, Qwen3-1.7B | Qwen4 (`SC3_QWEN4_QUASAR=1`); Qwen3-1.7B unfinished |
+| Threads that compute | 8 | as many as there are vector units, at least 5: 6 on the 8 Elite of an AYN Odin 3 Portal | Qwen4: 4, the eight shares in pairs, one of them beside the session's (`SC3_TWIN_SESSION`); Qwen3: 4 (`SC3_HVX4`) |
 | Memory of one session | experts beyond 4 GB (extended memory) | everything below 4 GB, so Qwen4 35B IQ3_S takes 7 or 8 sessions instead of 2 (`--plan`) | below 4 GB |
 | Floating point in HVX | IEEE | IEEE; one conversion is missing | qf32 and qf16 |
 | Kernels for IQ3_XXS and IQ3_S | 761, 762 | 761, 762 | 750, 751: the loops of the others need two shifts a packet |
+| Prompt batches | integers (`SC3_PP_INT`) | integers | half precision: the byte loops of `sc3_ib_loops.inc` need two shifts a packet, too |
 
+- **Four vector units (v73).** Eight shares on four threads need a fourth pair, and only the session's own share 7 and share 0 are left. The queue's callback runs on a stack of the system, which cannot hold two shares
+  (QuRT ends a thread whose stack pointer leaves its stack), so with `SC3_TWIN_SESSION` (v73 builds with `SC3_TWINS`) requests are answered on a thread of the library whose stack is a twin's block, and the callback only
+  wakes it (`sc3_twin.inc`). Share 0 never sleeps there: it gives the turn back. Every HVX lock of the library goes through the twin's count, and the waits for the pool hand over (`SC3_POOL_WAITING`). Halves have 64 KB:
+  the deepest path is 28 KB with v73's larger frames. Also for v73: its HMX has no clock of its own, so the power vote switches it on the older way (`HAP_power_set_HMX`); a 2D transfer beyond the 16 bits of v73's
+  descriptors goes in pieces linked in front of its ring slot (`gg_pieces`); on the X1E80100 the 9th NPU process cannot be created, even for a library that only answers a ping (`AEE_EQURTMEMMAPCREATE` in `domain_init`; the SDK's feature matrix says 11 for SC8380XP), and `cdsprpcd` holds one, so below v79 `quasar_gen` plans with 8 sessions less those `nl_taken` counts: 7 beside `cdsprpcd`, 8 under `hexed-room`, which stops it on first-generation Snapdragon X. 8 sessions give other scores than 7 (other rounding), the same for any context; 131,072 tokens with batches of 4,096 wrote 13.9 tokens/s; `sc3_qk_tiles_f16` has a function for every format, so that padding one format's loop (`SC3_V73_PAD`) moves no other. On the Yoga
+  (IQ3_S, 7 sessions, context 4,096): 14.3 tokens/s writing, a prompt of 1,222 tokens in one batch at 205.6 tokens/s. 30,000 generated tokens, two passes of 7,500 each with contexts of 8,192 and 16,384 (7 sessions), gave the same texts twice (2026-12-29). Tests: `sim-test/chip/loads.sh` (`known-v73.txt`, what loaded there), `stack.sh` (v73 limits),
+  `DSP=v73 sim-test/qk/run.sh`. `sim-test/chip/ops.sh v73` passes but for `sf.wmpyacc.hi`, 3.39 last places against 3: two roundings in the replacement.
 - **Six vector units.** The steps cut their work into eight fixed shares (64 rows of an expert, 256 hidden values, two heads). With `SC3_TWINS` (always with v79) the eight shares stay, but two of them can live on one thread and
   change over wherever one waits for a thread or a transfer (`dsp/sc3_twin.h`, `sc3_twin.inc`). A new loop that waits for another thread needs `SC3_YIELD()`, or it hangs for ever when both shares sit on one thread. Same tokens as
   with eight threads; on an X2 (IQ3_S, 60 tokens, 2 sessions) 27.9 tokens/s with six and 38.8 with eight. `QUASAR_THREADS=6` tries it with a v81 library built with `SC3_TWINS=1`.

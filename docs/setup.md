@@ -8,13 +8,13 @@ please report them.
 The one-line install command adds this script; the archive alone does not have it. `~/hexed/hexed-room here ...` works like `hexed`, but first makes room. It stops the services named in `configs/room-services`
 (one per line; without that file, `vela-npu.service`, and `sudo` asks for your password). Then it asks about each of your apps
 that holds 300 MB or more, and closes the ones you answer `y` for. Unsaved work in a closed app is lost. Once no server runs, it
-starts the services and apps again. If the script itself is killed, or the machine restarts, closed apps are not reopened.
+starts the services and apps again. On a first-generation Snapdragon X it also stops `cdsprpcd`, the cDSP's RPC daemon, which holds one of the NPU's 8 processes: the engine then gets an 8th session, for twice the context with prompt batches of 4,096. If the script itself is killed, or the machine restarts, closed apps are not reopened.
 
 ## 1. What you need
 
 | | Needed |
 |---|---|
-| Device | Snapdragon X2 Elite (Hexagon v81). A Snapdragon 8 Elite with Linux is [very experimental](snapdragon-8-elite.md). First-generation Snapdragon X (Hexagon v73) and 8 Gen 2 or 3 do not run it |
+| Device | Snapdragon X2 Elite (Hexagon v81). A Snapdragon 8 Elite with Linux is [very experimental](snapdragon-8-elite.md). First-generation Snapdragon X (Hexagon v73) runs an engine built from the source, experimental ([development.md](development.md#other-npus-v79-snapdragon-8-elite-and-v73-snapdragon-x-first-generation)). 8 Gen 2 or 3 do not run it |
 | System | Linux with the FastRPC kernel driver. Developed on one prerelease distribution with a 7.4 release-candidate kernel; nothing else has been tried |
 | DSP firmware | the compute DSP's firmware and the FastRPC "shell" files for it |
 | Memory | about 20 GB **free** for Quasar IQ3_S at the default context of 32,768; more for longer ones ([tuning.md](tuning.md#memory)). The development laptop has 32 GB |

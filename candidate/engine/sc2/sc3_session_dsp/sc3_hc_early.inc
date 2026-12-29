@@ -60,7 +60,7 @@ static int sc3_hc_early_run(struct sc3_ctx *c) {
     const int hvx = sc3_main_hvx_enter(c) == 0;
     int rc = hvx ? sc3_hc_early_share(c, c->ring, SC3_P3_NWORKERS) : sc3_hc_early_meet(c, 1u, -38);
     const uint64_t t0 = HAP_perf_get_qtimer_count();
-    while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS)
+    while (SC3_POOL_WAITING(c))
         if (HAP_perf_get_qtimer_count() - t0 > 384000000ull) { if (hvx) sc3_main_hvx_exit(c); return -38; }
     if (hvx) sc3_main_hvx_exit(c);
 #ifdef SC3_QK_PROF

@@ -11,6 +11,13 @@
 #error "sc3_chip_old.h is for DSPs before v81"
 #endif
 #define C7 static inline __attribute__((always_inline))
+/* v73: n bytes of nop in a function before its long loops, so that none of them ends on a 128-byte line (sim-test/loops.py). Functions begin on such lines (SC3_ALIGN128), so this holds
+ * whatever comes before; with v73 builds of these functions only, it was found by shifting the loops of one build (2026-12-29). Check again after a change in such a function */
+#if defined SC3_ALIGN128 && __HVX_ARCH__ < 75
+#define SC3_V73_PAD(n) __asm__ __volatile__(".rept " #n " / 4\n{ nop }\n.endr");
+#else
+#define SC3_V73_PAD(n)
+#endif
 #if __HVX_ARCH__ >= 79
 /* Half numbers to 16-bit integers, to nearest, ties to even, saturating: an instruction from v81 on. For v79 the compiler would call __qf_convert_hf_to_h_rne,
  * which the NPU does not have, and the library would not load. Exact here: widened without loss, then the sum with 1.5 * 2^23 rounds. */

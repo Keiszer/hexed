@@ -347,7 +347,23 @@
 #define SC3_P3_NWORKERS 4u
 #define SC3_P3_NTHREADS 4u
 #endif
+#ifdef SC3_TWIN_SESSION /* v73: the session's code runs on a twin's half, too (sc3_twin.inc), and v73's frames are larger (sc3_chip_old.h): 64 KB for every half: the deepest path seen was 28 KB (sim-test/chip/stack.sh, 2026-12-29), and calls through pointers are not counted */
+#if !defined SC3_TWINS || !defined SC3_P3_OPT || !defined SC3_P3_W2
+#error "SC3_TWIN_SESSION needs SC3_TWINS, SC3_P3_OPT and SC3_P3_W2"
+#endif
+#define SC3_P3_STK_BYTES 65536u
+#define SC3_TWIN_OFF(w) ((w).twin >= 2u) /* a share without a thread of its own: beside a worker (2) or beside the session (3) */
+/* The session's thread carries share 0 beside its own: HVX is locked once for both, so every lock of this library goes through the twin's count (sc3_share_hvx calls the real ones) */
+static int sc3_share_hvx(int lock);
+#define qurt_hvx_lock(m) ((void)(m), sc3_share_hvx(1))
+#define qurt_hvx_unlock() sc3_share_hvx(0)
+/* and where it waits for the pool, share 0 must get its turn */
+#define SC3_POOL_WAITING(c) (sc3_share_yield(), atomic_load_explicit(&(c)->pool_done, memory_order_acquire) < SC3_P3_NWORKERS)
+#else
 #define SC3_P3_STK_BYTES 16384u
+#define SC3_TWIN_OFF(w) ((w).twin == 2u)
+#define SC3_POOL_WAITING(c) (atomic_load_explicit(&(c)->pool_done, memory_order_acquire) < SC3_P3_NWORKERS)
+#endif
 struct sc3_ctx;
 #ifdef SC3_QWEN4_GDN
 #include "sc3_gdn.h"
@@ -766,6 +782,9 @@ struct sc3_ctx {
     atomic_int pool_abort;
     atomic_uint pool_exited;
     struct sc3_p3_job p3_job;
+#ifdef SC3_TWIN_SESSION
+    qurt_thread_t sess_tid; qurt_sem_t sess_go; uint8_t *sess_stk; uint32_t sess_on; /* the thread that answers requests, with share 0 beside it (sc3_twin.inc) */
+#endif
 #endif
     atomic_ullong packets_seen;
     atomic_ullong last_seq;
@@ -2179,16 +2198,19 @@ static void sc3_p3_pool_stop(struct sc3_ctx *c) {
     }
     for (uint32_t i = 0; i < c->pool_created; i++) {
 #ifdef SC3_TWINS
-        if (c->pool_workers[i].twin == 2u) continue;
+        if (SC3_TWIN_OFF(c->pool_workers[i])) continue;
 #endif
         int status = 0;
         (void)qurt_thread_join(c->pool_tids[i], &status);
     }
+#ifdef SC3_TWIN_SESSION
+    sc3_twin_session_stop(c);
+#endif
     c->pool_joined = c->pool_created;
     for (uint32_t i = 0; i < SC3_P3_NWORKERS; i++) {
         if (c->pool_workers[i].ringmem) { free(c->pool_workers[i].ringmem); c->pool_workers[i].ringmem = NULL; }
 #ifdef SC3_TWINS
-        if (c->pool_workers[i].twin == 2u) { c->pool_workers[i].twin = 0u; c->pool_workers[i].stk = NULL; }
+        if (SC3_TWIN_OFF(c->pool_workers[i])) { c->pool_workers[i].twin = 0u; c->pool_workers[i].stk = NULL; }
 #endif
         if (c->pool_workers[i].stk) { free(c->pool_workers[i].stk); c->pool_workers[i].stk = NULL; }
     }
@@ -2215,13 +2237,25 @@ static int sc3_p3_pool_init(struct sc3_ctx *c) {
 #ifdef SC3_TWINS
     /* pairs from the middle: shares 0 and 1 also append keys and values, 6 works out a gate, 7 is the session's thread */
     static const uint8_t with[3][2] = { { 2u, 4u }, { 3u, 5u }, { 1u, 6u } }; if (!g_share_now) { g_share_now = sc3_share_threads(c, 0); g_share_prio = prio; } const uint32_t threads = g_share_now; prio = g_share_prio; g_twins = 0u; /* made anew by the thread that answers requests: with the priority of the first ones */
+#ifdef SC3_TWIN_SESSION
+    if (threads < 4u) { sc3_p3_pool_stop(c); return -3; }
+    const uint32_t pairs = threads == 4u ? 3u : 8u - threads, with_session = threads == 4u; /* four: share 0 on the session's thread, too (sc3_twin.inc) */
+#else
     if (threads < 5u) { sc3_p3_pool_stop(c); return -3; }
+    const uint32_t pairs = 8u - threads;
+#endif
     for (uint32_t i = 0; i < SC3_P3_NWORKERS; i++) c->pool_workers[i].twin = 0u;
-    for (uint32_t i = 0; i < 8u - threads; i++) { c->pool_workers[with[i][0]].twin = 1u; c->pool_workers[with[i][1]].twin = 2u; }
+    for (uint32_t i = 0; i < pairs; i++) { c->pool_workers[with[i][0]].twin = 1u; c->pool_workers[with[i][1]].twin = 2u; }
+#ifdef SC3_TWIN_SESSION
+    if (with_session) c->pool_workers[0].twin = 3u;
+#endif
 #if defined(SC3_QWEN4_MOE_STREAM) && defined(SC3_QWEN4_AHEAD)
     { /* the experts of single tokens by work instead of by equal shares; bit 24 beside the power mode: as before, for comparisons */
-        uint8_t on[SC3_P3_NWORKERS + 1u]; uint32_t t = 0; for (uint32_t i = 0; i <= SC3_P3_NWORKERS; i++) if (i == SC3_P3_NWORKERS || c->pool_workers[i].twin != 2u) on[i] = (uint8_t)t++;
-        for (uint32_t i = 0; i < 8u - threads; i++) on[with[i][1]] = on[with[i][0]];
+        uint8_t on[SC3_P3_NWORKERS + 1u]; uint32_t t = 0; for (uint32_t i = 0; i <= SC3_P3_NWORKERS; i++) if (i == SC3_P3_NWORKERS || !SC3_TWIN_OFF(c->pool_workers[i])) on[i] = (uint8_t)t++;
+        for (uint32_t i = 0; i < pairs; i++) on[with[i][1]] = on[with[i][0]];
+#ifdef SC3_TWIN_SESSION
+        if (with_session) on[0] = on[SC3_P3_NWORKERS];
+#endif
         (void)sc3_moeo_by_work(threads < 8u && !(c->hdr && c->hdr->power_mode >> 24 & 1u) ? on : NULL);
         sc3_gdn_by_work(threads < 8u && !(c->hdr && c->hdr->power_mode >> 27 & 1u) ? on : NULL, threads);
         sc3_qk_by_work(threads < 8u ? on : NULL); /* GDN and attention: bits 25 and 26 for equal shares */
@@ -2241,6 +2275,9 @@ static int sc3_p3_pool_init(struct sc3_ctx *c) {
 #ifdef SC3_TWINS
         uint32_t stack = SC3_P3_STK_BYTES; void (*entry)(void *) = sc3_p3_worker_fn; void *with_ = pw;
         if (pw->twin == 2u) { if (!pw->ringmem) { sc3_p3_pool_stop(c); return -1; } c->pool_created++; continue; } /* its thread is there; its queue was made with it */
+#ifdef SC3_TWIN_SESSION
+        if (pw->twin == 3u) { if (!pw->ringmem) { sc3_p3_pool_stop(c); return -1; } pw->ring = gg_ring_init(pw->ringmem, 256); pw->ring->at = &c->ring->tail; c->pool_created++; continue; } /* the session's thread, made below */
+#endif
         if (pw->twin == 1u) { stack = SC3_TWIN_BLOCK; pw->stk = (uint8_t *)memalign(SC3_TWIN_BLOCK, SC3_TWIN_BLOCK); } else
 #else
         const uint32_t stack = SC3_P3_STK_BYTES;
@@ -2270,6 +2307,9 @@ static int sc3_p3_pool_init(struct sc3_ctx *c) {
         if (rc != 0) { sc3_p3_pool_stop(c); return -2; }
         c->pool_created++;
     }
+#ifdef SC3_TWIN_SESSION
+    if (with_session) return sc3_twin_session_start(c, prio);
+#endif
     return 0;
 }
 #endif
@@ -2345,7 +2385,7 @@ static int sess_gemv_qk(struct sc3_ctx *c, const struct sc3_desc *d, const float
         sc3_main_hvx_exit(c);
     }
     const uint64_t wt0 = HAP_perf_get_qtimer_count();
-    while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS)
+    while (SC3_POOL_WAITING(c))
         if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) return -38;
     const int bad = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
     if (bad) rc = bad;
@@ -2482,7 +2522,7 @@ static int sess_gemv(struct sc3_ctx *c, uint32_t desc_idx,
                 atomic_store_explicit(&c->pool_bad, -38, memory_order_release);
             }
             uint64_t wt0 = HAP_perf_get_qtimer_count();
-            while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+            while (SC3_POOL_WAITING(c)) {
                 if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) return -38;
             }
             if (atomic_load_explicit(&c->pool_bad, memory_order_acquire) != 0) return -38;
@@ -2598,7 +2638,7 @@ static int sess_gemv(struct sc3_ctx *c, uint32_t desc_idx,
         }
 #endif
         uint64_t wt0 = HAP_perf_get_qtimer_count();
-        while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+        while (SC3_POOL_WAITING(c)) {
             if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) { tbad = -40; break; }
         }
         int pbad = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -3831,7 +3871,7 @@ static int sc3_gemv_fused_multi(struct sc3_ctx *c, uint32_t nsub,
     }
     {
         uint64_t wt0 = HAP_perf_get_qtimer_count();
-        while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+        while (SC3_POOL_WAITING(c)) {
             if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) {
                 atomic_fetch_add(&c->gemv_bad, 1);
                 return -38;
@@ -3899,7 +3939,7 @@ static int sc3_gemv_fused_multi(struct sc3_ctx *c, uint32_t nsub,
     int tbad = 0, dma_fail = 0;
     {
         uint64_t wt0 = HAP_perf_get_qtimer_count();
-        while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+        while (SC3_POOL_WAITING(c)) {
             if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) { tbad = -40; break; }
         }
     }
@@ -3963,7 +4003,7 @@ static int sc3_fused_rmsnorm_prep(struct sc3_ctx *c, const float *x, const float
     sc3_p3_run_rmsnorm_prep_work(&c->p3_job, SC3_P3_NWORKERS);
     sc3_main_hvx_exit(c);
     uint64_t wt0 = HAP_perf_get_qtimer_count();
-    while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+    while (SC3_POOL_WAITING(c)) {
         if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) return -90;
     }
     int pbad = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -4012,7 +4052,7 @@ static int sc3_locked_qknorm_rope(
             sc3_main_hvx_exit(c);
         } else return -90;
         uint64_t wt0 = HAP_perf_get_qtimer_count();
-        while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+        while (SC3_POOL_WAITING(c)) {
             if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) return -90;
         }
         return atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -4053,7 +4093,7 @@ static int sc3_locked_kv_append_all(struct sc3_ctx *c, uint32_t layer, uint32_t 
             atomic_store_explicit(&c->pool_bad, -90, memory_order_release);
         }
         uint64_t wt0 = HAP_perf_get_qtimer_count();
-        while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+        while (SC3_POOL_WAITING(c)) {
             if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) return -70;
         }
         int pbad = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -4127,7 +4167,7 @@ static int sc3_locked_stage3_fused(struct sc3_ctx *c, uint32_t layer, uint32_t p
         atomic_store_explicit(&c->pool_bad, -90, memory_order_release);
     }
     uint64_t wt0 = HAP_perf_get_qtimer_count();
-    while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+    while (SC3_POOL_WAITING(c)) {
         if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) return -70;
     }
     int pbad = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -4207,7 +4247,7 @@ static int sc3_locked_stage3_mb(struct sc3_ctx *c, uint32_t layer, uint32_t pos0
         atomic_store_explicit(&c->pool_bad, -90, memory_order_release);
     }
     uint64_t wt0 = HAP_perf_get_qtimer_count();
-    while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+    while (SC3_POOL_WAITING(c)) {
         if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) return -70;
     }
     int pbad = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -4327,7 +4367,7 @@ static int sc3_locked_stage3_ab(struct sc3_ctx *c, uint32_t layer, uint32_t pos0
         atomic_store_explicit(&c->pool_bad, -90, memory_order_release);
     }
     uint64_t wt0 = HAP_perf_get_qtimer_count();
-    while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+    while (SC3_POOL_WAITING(c)) {
         if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) return -70;
     }
     int pbad = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -4366,7 +4406,7 @@ static int sc3_locked_attention(struct sc3_ctx *c, uint32_t layer, uint32_t pos,
             atomic_store_explicit(&c->pool_bad, -90, memory_order_release);
         }
         uint64_t wt0 = HAP_perf_get_qtimer_count();
-        while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+        while (SC3_POOL_WAITING(c)) {
             if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) return -64;
         }
         c->last_act_mode = 0u;
@@ -4403,7 +4443,7 @@ static int sc3_locked_swiglu(
             sc3_main_hvx_exit(c);
         } else return -90;
         uint64_t wt0 = HAP_perf_get_qtimer_count();
-        while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+        while (SC3_POOL_WAITING(c)) {
             if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) return -90;
         }
         return atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -4668,7 +4708,7 @@ static int sc3_compute_token(struct sc3_ctx *c, uint32_t token, uint32_t pos,
             (void)atomic_fetch_add_explicit(&c->pool_gen, 1, memory_order_acq_rel);
             sc3_p3_run_swiglu_prep_work(&c->p3_job, SC3_P3_NWORKERS);
             uint64_t wt0 = HAP_perf_get_qtimer_count();
-            while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+            while (SC3_POOL_WAITING(c)) {
                 if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) { rc = -90; goto p3_out; }
             }
             rc = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -5262,7 +5302,7 @@ __attribute__((noinline)) static int sc3_pf_pool_swiglu_run(struct sc3_ctx *c,
             if (!gen1_timed_out) {
                 sc3_p3_run_pf_tabbuild_work(&c->p3_job, SC3_P3_NWORKERS);
                 uint64_t gw0 = HAP_perf_get_qtimer_count();
-                while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+                while (SC3_POOL_WAITING(c)) {
                     if (HAP_perf_get_qtimer_count() - gw0 > 384000000ull) { gen1_timed_out = 1; break; }
                 }
                 if (!gen1_timed_out && atomic_load_explicit(&c->pool_bad, memory_order_acquire) != 0) gen1_timed_out = 1;
@@ -5298,7 +5338,7 @@ __attribute__((noinline)) static int sc3_pf_pool_swiglu_run(struct sc3_ctx *c,
              * no-ops while main_hvx_locked (manual lock above). */
             sc3_p3_run_pf_swiglu_work(&c->p3_job, SC3_P3_NWORKERS);
             uint64_t wt0 = HAP_perf_get_qtimer_count();
-            while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+            while (SC3_POOL_WAITING(c)) {
                 if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) { timed_out = 1; break; }
             }
             if (!timed_out && atomic_load_explicit(&c->pool_bad, memory_order_acquire) != 0) timed_out = 1;
@@ -5345,7 +5385,7 @@ __attribute__((noinline)) static int sc3_pf_pool_wake_loop(struct sc3_ctx *c) {
         {
             uint64_t wt1 = HAP_perf_get_qtimer_count();
             int wbad = 0;
-            while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+            while (SC3_POOL_WAITING(c)) {
                 if (HAP_perf_get_qtimer_count() - wt1 > 384000000ull) { wbad = 1; break; }
             }
             if (c->main_hvx_locked) { (void)qurt_hvx_unlock(); c->main_hvx_locked = 0; }
@@ -6132,7 +6172,7 @@ __attribute__((noinline)) static int sc3_pf_pool_rmsnorm_run_n(
         uint64_t ms1 = HAP_perf_get_qtimer_count();
         c->pf_rms_seg_mainslice += ms1 - ms0;
         uint64_t wt0 = ms1;
-        while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+        while (SC3_POOL_WAITING(c)) {
             if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) { timed_out = 1; break; }
         }
         c->pf_rms_seg_donespin += HAP_perf_get_qtimer_count() - wt0;
@@ -8006,7 +8046,7 @@ static int sc3_hc_phase(struct sc3_ctx *c, uint32_t phase, float *inj_w) {
     const int hvx = sc3_main_hvx_enter(c) == 0;
     int rc = hvx ? sc3_hc_share(c, c->ring, SC3_P3_NWORKERS) : -38;
     uint64_t wt0 = HAP_perf_get_qtimer_count();
-    while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS)
+    while (SC3_POOL_WAITING(c))
         if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) { if (hvx) sc3_main_hvx_exit(c); return -38; }
     int bad = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
     if (bad) rc = bad;
@@ -8146,7 +8186,7 @@ static int sc3_gdn_opt_phase(struct sc3_ctx *c, uint32_t kind) {
         sc3_main_hvx_exit(c);
     } else rc = -38;
     uint64_t wt0 = HAP_perf_get_qtimer_count();
-    while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS)
+    while (SC3_POOL_WAITING(c))
         if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) return -38;
     int bad = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
     return bad ? bad : rc;
@@ -8422,7 +8462,7 @@ static int sc3_tok_phase(struct sc3_ctx *c, uint32_t kind) {
         sc3_main_hvx_exit(c);
     }
     const uint64_t t0 = HAP_perf_get_qtimer_count();
-    while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS)
+    while (SC3_POOL_WAITING(c))
         if (HAP_perf_get_qtimer_count() - t0 > 384000000ull) return -38;
     const int bad = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
 #ifdef SC3_PP_PROF
@@ -8540,7 +8580,7 @@ static int sc3_gdn_run_one_token(struct sc3_ctx *c, const struct sc3_gdn_layer *
             sc3_main_hvx_exit(c);
         } else { atomic_store_explicit(&c->pool_bad, -38, memory_order_release); }
         uint64_t wt0 = HAP_perf_get_qtimer_count();
-        while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+        while (SC3_POOL_WAITING(c)) {
             if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) { grc = -38; break; }
         }
         if (grc == 0) grc = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -8564,7 +8604,7 @@ static int sc3_gdn_run_one_token(struct sc3_ctx *c, const struct sc3_gdn_layer *
             sc3_main_hvx_exit(c);
         } else { atomic_store_explicit(&c->pool_bad, -38, memory_order_release); }
         uint64_t wt0 = HAP_perf_get_qtimer_count();
-        while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+        while (SC3_POOL_WAITING(c)) {
             if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) { grc = -38; break; }
         }
         if (grc == 0) grc = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -8582,7 +8622,7 @@ static int sc3_gdn_run_one_token(struct sc3_ctx *c, const struct sc3_gdn_layer *
             sc3_main_hvx_exit(c);
         } else { atomic_store_explicit(&c->pool_bad, -38, memory_order_release); }
         uint64_t wt0 = HAP_perf_get_qtimer_count();
-        while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+        while (SC3_POOL_WAITING(c)) {
             if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) { grc = -38; break; }
         }
         if (grc == 0) grc = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -8609,7 +8649,7 @@ static int sc3_gdn_run_one_token(struct sc3_ctx *c, const struct sc3_gdn_layer *
             sc3_main_hvx_exit(c);
         } else { atomic_store_explicit(&c->pool_bad, -38, memory_order_release); }
         uint64_t wt0 = HAP_perf_get_qtimer_count();
-        while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+        while (SC3_POOL_WAITING(c)) {
             if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) { grc = -38; break; }
         }
         if (grc == 0) grc = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -8631,7 +8671,7 @@ static int sc3_gdn_run_one_token(struct sc3_ctx *c, const struct sc3_gdn_layer *
             sc3_main_hvx_exit(c);
         } else { atomic_store_explicit(&c->pool_bad, -38, memory_order_release); }
         uint64_t wt0 = HAP_perf_get_qtimer_count();
-        while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+        while (SC3_POOL_WAITING(c)) {
             if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) { grc = -38; break; }
         }
         if (grc == 0) grc = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -8679,7 +8719,7 @@ static int sc3_qsa_pool_phase(struct sc3_ctx *c, uint32_t kind) {
     else rc = sc3_qsa_hvx_score_worker(&c->qsa_job, SC3_P3_NWORKERS, c->nth);
 #endif
     uint64_t wt0 = HAP_perf_get_qtimer_count();
-    while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS)
+    while (SC3_POOL_WAITING(c))
         if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) return -38;
     int bad = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
     return bad ? bad : rc;
@@ -8886,7 +8926,7 @@ static int sc3_fa_run_token(struct sc3_ctx *c, const struct sc3_fa_layer *fl, ui
             sc3_main_hvx_exit(c);
         } else { atomic_store_explicit(&c->pool_bad, -38, memory_order_release); }
         uint64_t wt0 = HAP_perf_get_qtimer_count();
-        while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+        while (SC3_POOL_WAITING(c)) {
             if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) { frc = -38; break; }
         }
         if (frc == 0) frc = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -8926,7 +8966,7 @@ static int sc3_fa_run_token(struct sc3_ctx *c, const struct sc3_fa_layer *fl, ui
             sc3_main_hvx_exit(c);
         } else { atomic_store_explicit(&c->pool_bad, -38, memory_order_release); }
         uint64_t wt0 = HAP_perf_get_qtimer_count();
-        while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+        while (SC3_POOL_WAITING(c)) {
             if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) { frc = -38; break; }
         }
         if (frc == 0) frc = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -9732,7 +9772,7 @@ static void sc3_process(struct sc3_ctx *c) {
                         } else { atomic_store_explicit(&c->pool_bad, -38, memory_order_release); }
                         uint64_t wt0 = HAP_perf_get_qtimer_count();
                         int grc = 0;
-                        while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS) {
+                        while (SC3_POOL_WAITING(c)) {
                             if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) { grc = -38; break; }
                         }
                         if (grc == 0) grc = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
@@ -10405,6 +10445,9 @@ static void sc3_process(struct sc3_ctx *c) {
 static void sc3_packet_cb(dspqueue_t q, int error, void *context) {
     (void)q; (void)error;
     struct sc3_ctx *c = (struct sc3_ctx *)context;
+#ifdef SC3_TWIN_SESSION
+    if (c && c->queue && c->sess_on) { (void)qurt_sem_up(&c->sess_go); return; } /* its own thread reads the queue (sc3_twin.inc) */
+#endif
     if (c && c->queue) sc3_process(c);
 }
 static void sc3_error_cb(dspqueue_t q, int error, void *context) {
@@ -10457,7 +10500,13 @@ static uint32_t sc3_power_vote(void *c, uint32_t mode) {
     memset(&rq, 0, sizeof rq); rq.type = HAP_power_set_HVX; rq.hvx.power_up = TRUE; pw |= (uint32_t)(HAP_power_set(c, &rq) != 0) << 2;
     memset(&rq, 0, sizeof rq); rq.type = HAP_power_set_HMX_v2; rq.hmx_v2.set_power = TRUE; rq.hmx_v2.power_up = TRUE; rq.hmx_v2.set_clock = TRUE; rq.hmx_v2.target_corner = hmx; rq.hmx_v2.max_corner = hmx;
     if (!burst) rq.hmx_v2.min_corner = hmx; /* burst: as it has always been */
-    rq.hmx_v2.perf_mode = HAP_CLK_PERF_HIGH; pw |= (uint32_t)(HAP_power_set(c, &rq) != 0) << 3;
+    rq.hmx_v2.perf_mode = HAP_CLK_PERF_HIGH;
+#if __HVX_ARCH__ < 79
+    /* HMX without a clock of its own (Snapdragon X, first generation): a request for a corner is refused (HAP_power.h). Then HMX is only switched on, the older way (the newer one refuses even that there), and its clock follows the core's, voted above */
+    if (HAP_power_set(c, &rq) != 0) { memset(&rq, 0, sizeof rq); rq.type = HAP_power_set_HMX; rq.hmx.power_up = TRUE; pw |= (uint32_t)(HAP_power_set(c, &rq) != 0) << 3; }
+#else
+    pw |= (uint32_t)(HAP_power_set(c, &rq) != 0) << 3;
+#endif
     return pw;
 }
 AEEResult engine_iface_session_init(remote_handle64 handle, uint64_t queue_id,
@@ -11413,7 +11462,7 @@ static int sc3_moe_pool_join(struct sc3_ctx *c) {
     int rc = sc3_moep_worker(&c->moep_job, c->ring, SC3_P3_NWORKERS);
 #endif
     uint64_t wt0 = HAP_perf_get_qtimer_count();
-    while (atomic_load_explicit(&c->pool_done, memory_order_acquire) < SC3_P3_NWORKERS)
+    while (SC3_POOL_WAITING(c))
         if (HAP_perf_get_qtimer_count() - wt0 > 384000000ull) return -38;
     int bad = atomic_load_explicit(&c->pool_bad, memory_order_acquire);
     return bad ? bad : rc;
