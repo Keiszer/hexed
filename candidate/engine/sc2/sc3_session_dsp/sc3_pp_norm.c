@@ -45,7 +45,10 @@ static int token(const struct sc3_ppn *o, uint32_t t, uint32_t tid) {
     if (!o->x && !(o->what & SC3_PPN_ADD)) return 1; /* the residual is as it was */
     if (ss < 0.0f) ss = squares(r, n); /* also when it is not a number: then the next line sees it */
     if ((c = inv_of(ss, o->W, o->eps_in)) == 0.0f) return -55;
-    return o->x && narrow((HVX_Vector *)(o->x + at), r, (const HVX_Vector *)o->g_in, c, n) >= 0x7C00u ? -55 : 1; /* the matrix unit does not hand infinities on */
+    if (!o->x) return 1;
+    if (o->x2 && o->M == 1u) sc3_ppn_near(o->g_in2, o->W); /* not sooner: two requests are under way already */
+    if (narrow((HVX_Vector *)(o->x + at), r, (const HVX_Vector *)o->g_in, c, n) >= 0x7C00u) return -55; /* the matrix unit does not hand infinities on */
+    return o->x2 && narrow((HVX_Vector *)(o->x2 + at), r, (const HVX_Vector *)o->g_in2, c, n) >= 0x7C00u ? -55 : 1;
 }
 void sc3_ppn_near(const float *g, uint32_t W) { if (g) l2f(g, 128u, 128u, W / 32u); }
 void sc3_ppn_scale(float *r, float s, uint32_t W) { HVX_Vector *v = (HVX_Vector *)r; const HVX_Vector c = fl(s); for (uint32_t i = 0; i < W / 32u; i++) v[i] = MUL(v[i], c); }
@@ -55,6 +58,7 @@ int sc3_ppn_reset(struct sc3_ppn *o) {
     if (w && (!(keeps || adds) || (keeps && adds) || keeps == (SC3_PPN_KEEP | SC3_PPN_MORE) || ((w & SC3_PPN_HELD) && !adds))) return -77;
     if ((keeps || (w & SC3_PPN_HELD) || (w && !o->y)) && !o->held) return -77;
     if (w && !o->y && (keeps || (w & SC3_PPN_HELD))) return -77; /* what is held, added to itself */
+    if (o->x2 && (!o->x || !o->g_in2 || ((uintptr_t)o->x2 | (uintptr_t)o->g_in2) & 127u)) return -77;
     if (((uintptr_t)o->vtcm | (uintptr_t)o->y | (uintptr_t)o->res | (uintptr_t)o->held | (uintptr_t)o->x | (uintptr_t)o->g_out | (uintptr_t)o->g_in) & 127u) return -77;
     atomic_store(&o->err, 0); atomic_store(&o->next, 0u); return 0;
 }

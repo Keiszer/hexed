@@ -7,6 +7,7 @@
  *   SC3_PPN_MORE   held += v                   another one
  *   SC3_PPN_ADD    res += v, with SC3_PPN_HELD also what is held; then res *= scale, if scale is not 0
  *   x = res / rms(res) * g_in, or res itself   the next step's input, in half precision; x NULL: there is none
+ *   x2 = res / rms(res) * g_in2                a second one, for a router that has norm weights of its own; x2 NULL: there is none. Only with x
  * Threads 0 to 6 take two tokens at a time from one counter; the matrix unit is not used, thread 7 has nothing to do. Everything goes through the cache: the caller sees to it that y,
  * which other steps store by DMA, is not in it, and writes x back before a step that loads it by DMA. -55: a value is not finite; residuals may have changed by then. */
 #include "sc3_pp_vec.h"
@@ -20,8 +21,8 @@ enum { SC3_PPN_KEEP = 1, SC3_PPN_MORE = 2, SC3_PPN_ADD = 4, SC3_PPN_HELD = 8 };
 struct sc3_ppn {
     /* set by the caller; pointers 128-aligned */
     uint8_t *vtcm; uint32_t vtcm_size, M, W, what;    /* tokens; width, a multiple of 64; SC3_PPN_* */
-    const __fp16 *y; float *res, *held; __fp16 *x;    /* [M][W] each */
-    const float *g_out, *g_in; float eps_out, eps_in, scale;
+    const __fp16 *y; float *res, *held; __fp16 *x, *x2;    /* [M][W] each */
+    const float *g_out, *g_in, *g_in2; float eps_out, eps_in, scale;
     /* state */
     atomic_int err; _Alignas(128) atomic_uint next;
 };

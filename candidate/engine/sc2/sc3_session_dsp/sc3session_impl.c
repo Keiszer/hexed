@@ -10348,7 +10348,7 @@ static void sc3_process(struct sc3_ctx *c) {
             const uint64_t t_leg = HAP_perf_get_qtimer_count();
             rsp.dsp_ticks = t_leg - t0 + 1;
 #ifdef SC3_QWEN4_QUASAR
-            rsp.reserved[0] = HAP_perf_get_pcycles() - pc0; /* with dsp_ticks: the core clock during the request */
+            SC3_STEPS_BEGAN rsp.reserved[0] = HAP_perf_get_pcycles() - pc0; /* with dsp_ticks: the core clock during the request */
 #ifdef SC3_ONE
             rsp.reserved[3] = sc3_one_report();
 #endif
@@ -10377,7 +10377,7 @@ static void sc3_process(struct sc3_ctx *c) {
                               || req.op == SC3_OP_QWEN4_DRAFT /* writes back its results itself */
 #endif
 #endif
-                             ) && rsp.status == SC3_ST_OK;
+                             SC3_STEPS_LEAN) && rsp.status == SC3_ST_OK;
             if ((touched_arena && !lean) || quit) sc3_cache_flush_all();
             SC3_MA_MARK_DISPATCHED(c, touched_arena);
 #else

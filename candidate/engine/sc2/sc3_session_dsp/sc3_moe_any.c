@@ -1,6 +1,9 @@
 /* See sc3_moe_any.h. DSP-only. */
 #include "sc3_moe_any.h"
 #include "elem_hvx.h"
+#ifdef SC3_STEPS
+#include "sc3_pp_elem.h" /* sc3_ppc_wide */
+#endif
 #include <string.h>
 
 #define NT      SC3_QK_NT
@@ -102,6 +105,9 @@ static struct matrix mat_of(const struct sc3_moea *j, uint32_t ph, uint32_t i) {
         a.R = ff; a.K = j->z.D;
         a.mode = j->z.mode[(sh ? SC3_MOEA_SH_GATE : SC3_MOEA_GATE) + a.up];
         a.w = sh ? (a.up ? j->sh_up : j->sh_gate) : a.up ? j->up[a.e] : j->gate[a.e];
+#ifdef SC3_STEPS
+        if (!sh && j->own) a.R = j->own;
+#endif
     } else {
         a.R = j->z.D; a.K = ff;
         a.mode = j->z.mode[sh ? SC3_MOEA_SH_DOWN : SC3_MOEA_DOWN];
@@ -164,8 +170,14 @@ static int stream(struct sc3_moea *j, dma_ring *r, uint32_t tid, HVX_Vector *acc
         for (uint32_t q = 0; q < p.n; q++) acc[q0 + q] = mac_qf(acc[q0 + q], o[q], wgt);
     }
 }
+#ifdef SC3_STEPS
+static void wide_blocks(float *x, const __fp16 *h, uint32_t b0, uint32_t b1) { if (b1 > b0) sc3_ppc_wide(x + b0 * 256u, h + b0 * 256u, (b1 - b0) * 256u); }
+#endif
 static int stage_x(const struct sc3_moea *j, uint32_t tid) {
     const uint32_t nb = j->z.D / 256u, nr = j->z.SH ? SC3_MOEA_SH_DOWN : SC3_MOEA_DOWN;
+#ifdef SC3_STEPS
+    if (j->xh) wide_blocks((float *)(uintptr_t)j->x, j->xh, share(nb, tid), share(nb, tid + 1u));
+#endif
     for (uint32_t k = SC3_MOEA_GATE; k < nr; k++) {
         uint32_t dup = 0;
         if (k == SC3_MOEA_DOWN) continue;
@@ -201,6 +213,8 @@ static int swiglu(struct sc3_moea *j) {
         const uint32_t sh = k >= j->z.topk * per, e = sh ? j->z.topk : k / per, b = sh ? k - j->z.topk * per : k % per;
         const uint32_t mode = j->z.mode[sh ? SC3_MOEA_SH_DOWN : SC3_MOEA_DOWN];
 #ifdef SC3_STEPS
+        if (!sh && j->own && (b + 1u) * 256u > j->own) /* gate and up x of the padding */
+            for (uint32_t i = j->own > b * 256u ? j->own : b * 256u; i < (b + 1u) * 256u; i += 32u) *(HVX_Vector *)(gu_of(j, e, 0) + i) = *(HVX_Vector *)(gu_of(j, e, 1) + i) = Q6_V_vzero();
         if (j->act == 2u) geglu(gu_of(j, e, 0) + b * 256u, gu_of(j, e, 1) + b * 256u, hid, 256u); else
 #endif
         elem_swiglu(gu_of(j, e, 0) + b * 256u, gu_of(j, e, 1) + b * 256u, hid, 256u);
@@ -216,11 +230,46 @@ static int down(struct sc3_moea *j, dma_ring *r, uint32_t tid) {
     return stream(j, r, tid, acc);
 }
 #ifdef SC3_STEPS
-/* 0 when all threads are here; else the error of one of them, which then need not come */
-static int meet(struct sc3_moea *j, uint32_t k) {
-    atomic_fetch_add_explicit(&j->met[k], 1u, memory_order_acq_rel);
-    while (atomic_load_explicit(&j->met[k], memory_order_acquire) < NT) { const int e = atomic_load_explicit(&j->err, memory_order_acquire); if (e) return e; SC3_YIELD(); }
+/* 0 when n have arrived; else the error of a thread, which then need not come */
+static int wait_for(struct sc3_moea *j, uint32_t k, uint32_t n) {
+    while (atomic_load_explicit(&j->met[k], memory_order_acquire) < n) { const int e = atomic_load_explicit(&j->err, memory_order_acquire); if (e) return e; SC3_YIELD(); }
     return atomic_load_explicit(&j->err, memory_order_acquire);
+}
+static int meet(struct sc3_moea *j, uint32_t k) { atomic_fetch_add_explicit(&j->met[k], 1u, memory_order_acq_rel); return wait_for(j, k, NT); }
+int sc3_moea_choice_plan(struct sc3_moea *j) {
+    struct sc3_moea_choice *h = &j->ch; const uint32_t nb = j->z.D / 256u, S = h->n / 32u, all = NT * j->m.slot_t;
+    if (!S || h->n % 32u || h->n > 1024u || !sc3_qk_tile_bytes(h->mode) || float_mode(h->mode)) return -77;
+#ifdef SC3_ALL_FORMATS
+    if (SC3_QK_ROW_SCALED(h->mode)) return -77;
+#endif
+    uint32_t a = NT, b = S; while (b) { const uint32_t r = a % b; a = b; b = r; } /* fewer strips than threads: cut across the columns, so that every thread gets as many pieces */
+    h->cut = S >= NT || h->mode != 700u ? 1u : NT / a; if (h->cut > nb) h->cut = nb; /* only halves can be cut: their blocks of 256 columns stand one after the other, in the strip and staged */
+    h->unit = ((nb + h->cut - 1u) / h->cut * strip_bytes(h->mode, 256u) + 0x3FFFu) & ~0x3FFFu;
+    h->at = (sc3_qk_act_bytes(h->mode, j->z.D) + 0x3FFFu) & ~0x3FFFu; if (h->at >= all) return -77;
+    h->room = (all - h->at) / NT & ~0x3FFFu;
+    return (uint64_t)((S * h->cut + NT - 1u) / NT) * h->unit <= h->room ? 0 : -77;
+}
+/* Before the weights stream: every thread its pieces of the router, all inputs staged, and the last one there chooses. The slots and what lies above them are not in use yet */
+static int choose(struct sc3_moea *j, dma_ring *r, uint32_t tid) {
+    const struct sc3_moea_choice *h = &j->ch; const uint32_t nb = j->z.D / 256u, U = h->n / 32u * h->cut, u0 = share(U, tid), u1 = share(U, tid + 1u), b0 = share(nb, tid), b1 = share(nb, tid + 1u), block = strip_bytes(h->mode, 256u);
+    uint8_t *mine = j->vtcm + h->at + tid * h->room; HVX_Vector *part = (HVX_Vector *)h->scores; int rc;
+#define FROM(u) (nb * ((u) % h->cut) / h->cut)
+#define TO(u)   (nb * ((u) % h->cut + 1u) / h->cut)
+    for (uint32_t u = u0; u < u1; u++)
+        if (!gg_push(r, (dma_addr_t)(uintptr_t)(mine + (u - u0) * h->unit), (dma_addr_t)(h->w + ((uint64_t)(u / h->cut) * nb + FROM(u)) * block), (TO(u) - FROM(u)) * block)) return -41;
+    if ((rc = stage_x(j, tid)) != 0) return rc;
+    if (h->xh) wide_blocks(h->x, h->xh, b0, b1);
+    if ((rc = sc3_qk_act(h->mode, h->x, j->vtcm, b0, b1)) != 0 || (rc = meet(j, 3u)) != 0) return rc;
+    for (uint32_t u = u0; u < u1; u++) {
+        if (gg_pop_timeout(r, DMA_US) <= 0) return -41;
+        sc3_qk_strips(h->mode, mine + (u - u0) * h->unit, j->vtcm + FROM(u) * sc3_qk_act_bytes(h->mode, 256u), (TO(u) - FROM(u)) * 256u, 1u, part + u);
+    }
+#undef FROM
+#undef TO
+    if (atomic_fetch_add_explicit(&j->met[4], 1u, memory_order_acq_rel) + 1u < NT) return wait_for(j, 0u, NT);
+    if (h->cut > 1u) for (uint32_t s = 0; s < h->n / 32u; s++) { HVX_Vector a = part[s * h->cut]; for (uint32_t k = 1u; k < h->cut; k++) a = Q6_Vsf_vadd_VsfVsf(a, part[s * h->cut + k]); part[s] = a; }
+    j->t[4] = qurt_timer_get_ticks(); if ((rc = h->pick(h->u)) != 0) return rc;
+    j->t[5] = qurt_timer_get_ticks(); atomic_store_explicit(&j->met[0], NT, memory_order_release); return 0;
 }
 static int all_fail(struct sc3_moea *j, dma_ring *r, int rc) { int z = 0; atomic_compare_exchange_strong(&j->err, &z, rc); return drained(r, rc); }
 static int all(struct sc3_moea *j, dma_ring *r, uint32_t tid) {
@@ -231,9 +280,9 @@ static int all(struct sc3_moea *j, dma_ring *r, uint32_t tid) {
         struct piece p = step(j, tid, &in); if (!p.n && in.ph == SC3_MOEA_PH_GU) { in = (struct walk){ 0, 0, SC3_MOEA_PH_DOWN }; p = step(j, tid, &in); } if (!p.n) { more = 0; break; } \
         const struct matrix a = mat_of(j, in.ph, p.mat); const uint32_t b = strip_bytes(a.mode, a.K); \
         if (!gg_push(r, (dma_addr_t)(uintptr_t)(slots + (pushed % j->m.depth) * j->m.slot), (dma_addr_t)(a.w + (uint64_t)p.first * b), p.n * b)) return all_fail(j, r, -41); pushed++; }
+    if (j->ch.pick && (rc = choose(j, r, tid)) != 0) return all_fail(j, r, rc);
     FILL();
-    if ((rc = stage_x(j, tid)) != 0) return all_fail(j, r, rc);
-    if ((rc = meet(j, 0)) != 0) return all_fail(j, r, rc);
+    if (!j->ch.pick && ((rc = stage_x(j, tid)) != 0 || (rc = meet(j, 0)) != 0)) return all_fail(j, r, rc);
     if (tid == NT - 1u) j->t[0] = qurt_timer_get_ticks();
     for (;;) {
         struct piece p = step(j, tid, &done);

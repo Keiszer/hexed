@@ -42,6 +42,16 @@ struct sc3_moea_map {
     uint32_t act_h, act_h_step, act_sh; /* staged hidden values */
     uint32_t gu, need;              /* gate then up, FF floats each, per used expert; then the shared ones */
 };
+#ifdef SC3_STEPS
+/* The choice of experts as the beginning of SC3_MOEA_PH_ALL: the router times its input, shared by all threads, then one of them calls pick, which fills gate, up, down and wgt of the job */
+#define SC3_MOEA_SCORES(n) ((n) + 32u * SC3_QK_NT * SC3_QK_NT) /* floats at `scores`: pieces of rows stand there before they are added up */
+struct sc3_moea_choice {
+    int (*pick)(void *u); void *u;       /* pick NULL: they are filled already. 0 or negative; on whichever thread is the last */
+    uint64_t w; uint32_t mode, n;        /* the router: n rows, a multiple of 32, [D] */
+    const __fp16 *xh; float *x, *scores; /* its input in halves, which the threads widen to x [D]; xh NULL: x is the job's. scores [SC3_MOEA_SCORES(n)]. All 128-byte aligned */
+    uint32_t cut, at, room, unit;        /* sc3_moea_choice_plan: the pieces a strip is cut into; in VTCM the staged input at 0, thread t's pieces from at + t room on, unit bytes apart */
+};
+#endif
 struct sc3_moea {
     uint32_t phase;
     atomic_uint next;
@@ -55,7 +65,10 @@ struct sc3_moea {
     float *logits, *out;            /* [n_experts rounded up to 32], [D]; 128-byte aligned */
 #ifdef SC3_STEPS
     uint32_t act; /* of the gate, SC3_ACT_*; 0: SiLU */
-    atomic_int err; atomic_uint met[3]; uint64_t t[4]; /* the first error; threads that arrived at each meeting; when the last thread was through STAGE, GU, SWIGLU, DOWN, in ticks */
+    atomic_int err; atomic_uint met[5]; uint64_t t[6]; /* the first error; threads that arrived at each meeting; when the last thread was through STAGE, GU, SWIGLU, DOWN, and the router's matrix and the choice, in ticks */
+    uint32_t own;       /* rows of gate and up that are not padding, a multiple of 32; 0: all. The others are zeros, which nobody loads */
+    const __fp16 *xh;   /* NULL, or x in halves: the threads widen it to x */
+    struct sc3_moea_choice ch;
 #endif
     float dot, g;                   /* g: set by the caller between GU and DOWN */
 };
@@ -65,7 +78,8 @@ int sc3_moea_plan(const struct sc3_moea_size *z, uint32_t vtcm_size, struct sc3_
  * after ROUTER0: once all threads returned 0 from it they run ROUTER, otherwise CANCEL. */
 int sc3_moea_worker(struct sc3_moea *j, dma_ring *r, uint32_t tid);
 #ifdef SC3_STEPS
-static inline void sc3_moea_all(struct sc3_moea *j) { j->phase = SC3_MOEA_PH_ALL; atomic_store(&j->next, 0u); atomic_store(&j->err, 0); for (int i = 0; i < 3; i++) atomic_store(&j->met[i], 0u); }
+static inline void sc3_moea_all(struct sc3_moea *j) { j->phase = SC3_MOEA_PH_ALL; atomic_store(&j->next, 0u); atomic_store(&j->err, 0); for (int i = 0; i < 5; i++) atomic_store(&j->met[i], 0u); }
+int sc3_moea_choice_plan(struct sc3_moea *j); /* after sc3_moea_plan, with w, mode and n of j->ch: 0, or -77: the choice cannot be made in there */
 /* Up to SC3_MATS matrices times the same x in one go (queries, keys, values and gates): the threads stream all their strips one after another instead of meeting after every matrix. The same results as sc3_qk_start and sc3_qk_finish */
 #define SC3_MATS 6u
 struct sc3_mats {

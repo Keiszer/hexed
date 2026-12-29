@@ -1,7 +1,7 @@
 #ifndef SC3_PP_ELEM_H
 #define SC3_PP_ELEM_H
 /* What stands between the matrices of two steps (SC3_STEPS, sc3_steps.h), for a batch of prompt tokens. The matrices themselves go through sc3_pp_mat.h.
- *   SC3_PPC_GATED  a dense layer: b = act(a) b, both [M][W]; act: SiLU, or with act = SC3_PPC_GELU the tanh form of GELU
+ *   SC3_PPC_GATED  a dense layer: b = act(a) b, both [M][W]; act: SiLU, or with act = SC3_PPC_GELU the tanh form of GELU. from, a multiple of 64: only so many columns count, b becomes 0 behind them whatever stands there; 0: all
  *   SC3_PPC_CONV   a short convolution: a = [M][3 W], the parts b, c, x of a token one after the other; out[t][i] = c[t][i] * sum over k < len of taps[k][i] (b x)[t - len + 1 + k][i].
  *                  The b x of the len - 1 tokens before the batch are the state, oldest first. It is read only: sc3_ppc_state gives the next one, once every thread has ended
  *   SC3_PPC_MOVE   after a convolution of one token: the state moves on by it, in place; instead of sc3_ppc_state, by all threads. b is not used
@@ -29,7 +29,7 @@ struct sc3_ppc {
     const __fp16 *a; __fp16 *b;                          /* CONV: b is the result, [M][W] */
     const float *taps, *state;                           /* [len][W], [len - 1][W], oldest first */
     const uint32_t *list; const float *wgt; float *sum;  /* [M], [M], [any][W] */
-    uint32_t from; float eps;                            /* PART: values from a row of a to the next; INPUTS */
+    uint32_t from; float eps;                            /* PART: values from a row of a to the next; GATED: the columns that count; INPUTS */
     /* state */
     _Alignas(128) atomic_uint next;
 };

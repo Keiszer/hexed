@@ -1,6 +1,6 @@
 /* A made-up MoE layer of any size: random weights quantized by ggml, packed by the loader, and the block in doubles, with
  * inputs rounded as the kernels round them (ref) and not at all (exact).
- * usage: any_ref OUT SEED EXPERTS USED D FF SH VEC TROUTER TGATE TUP TDOWN TSHARED [compact]    (types as in GGUF; VEC 0/1) */
+ * usage: any_ref OUT SEED EXPERTS USED D FF SH VEC TROUTER TGATE TUP TDOWN TSHARED [compact]    (types as in GGUF; VEC 0/1). OWN=n in the environment: rows of the gates and ups from n on are zeros */
 #define main loader_main
 #include "sc3_quasar_main.c"
 #undef main
@@ -12,11 +12,12 @@ static double sig(double x) { return 1 / (1 + exp(-x)); }
 #else
 #define ACT(x) sig(x)
 #endif
+static uint64_t zero_from = ~0ull;
 struct mat { sc3_tensor_t t; uint8_t *q; place p; };
 static uint64_t row_bytes(uint32_t ty, uint64_t K) { switch (ty) { case 2: case 20: return K/32*18; case 3: return K/32*20; case 6: return K/32*22; case 10: return K/256*84; case 18: return K/256*98; case 22: return K/256*82; case 0: return K*4; case 1: case 30: return K*2; case 8: return K/32*34; case 11: return K/256*110; case 12: return K/256*144; case 13: return K/256*176; case 14: return K/256*210; case 21: return K/256*110; case 23: return K/256*136; default: printf("type %u\n", ty); exit(1); } }
 static struct mat make(const char *name, uint32_t ty, uint64_t R, uint64_t K, float scale) {
     struct mat m; memset(&m, 0, sizeof m); snprintf(m.t.name, sizeof m.t.name, "blk.0.%s.weight", name); m.t.type_id = ty; m.t.ndims = 2; m.t.dims[0] = K; m.t.dims[1] = R; m.t.nbytes = R * row_bytes(ty, K);
-    float *w = malloc(R * K * 4); for (uint64_t i = 0; i < R * K; i++) w[i] = gauss() * scale; m.q = calloc(1, m.t.nbytes);
+    float *w = malloc(R * K * 4); for (uint64_t i = 0; i < R * K; i++) w[i] = gauss() * scale; if (zero_from < R) memset(w + zero_from * K, 0, (R - zero_from) * K * 4); m.q = calloc(1, m.t.nbytes);
     const uint64_t rb = row_bytes(ty, K);
     #pragma omp parallel for schedule(dynamic, 16)
     for (uint64_t r = 0; r < R; r++) { const float *s = w + r * K; uint8_t *d = m.q + r * rb;
@@ -35,15 +36,16 @@ static void put(FILE *f, const struct mat *m) { uint8_t *b = malloc(m->p.bytes);
 int main(int ac, char **av) {
     if (ac < 14) return 2; const uint32_t v[12] = { atoi(av[2]), atoi(av[3]), atoi(av[4]), atoi(av[5]), atoi(av[6]), atoi(av[7]), atoi(av[8]), atoi(av[9]), atoi(av[10]), atoi(av[11]), atoi(av[12]), atoi(av[13]) };
     const uint32_t N = v[1], T = v[2], D = v[3], FF = v[4], SH = v[5], VEC = v[6]; S = v[0] * 2654435761u | 1u; g_compact = ac > 14 && !strcmp(av[14], "compact"); g_with = 753; g_wtype = 8; iq3xs_init_impl(512); iq3xs_init_impl(256); iq2xs_init_impl(GGML_TYPE_IQ2_S);
+    const char *oe = getenv("OWN"); const uint32_t own = oe ? (uint32_t)atoi(oe) : 0u;
     static struct mat e[33][3]; struct mat ro = make("ffn_gate_inp", v[7], N, D, 0.05f); const float sc = 0.03f;
     float *x = calloc(D, 4), *gv = calloc(D, 4); double xd[8192], lg[512], pr[512], mx = -1e300, sum = 0, sel = 0, w[32]; uint32_t id[32]; for (uint32_t i = 0; i < D; i++) { xd[i] = x[i] = gauss() * 0.4f; gv[i] = gauss() * 0.05f; }
     mul(&ro, 0, xd, lg); for (uint32_t i = 0; i < N; i++) mx = fmax(mx, lg[i]); for (uint32_t i = 0; i < N; i++) sum += pr[i] = exp(lg[i] - mx);
     for (uint32_t k = 0; k < T; k++) { int b = -1; for (uint32_t i = 0; i < N; i++) { int u = 0; for (uint32_t q = 0; q < k; q++) u |= id[q] == i; if (!u && (b < 0 || pr[i] > pr[b])) b = (int)i; } id[k] = (uint32_t)b; w[k] = pr[b] / sum; sel += w[k]; }
-    for (uint32_t k = 0; k < T; k++) { e[k][0] = make("ffn_gate_exps", v[8], FF, D, sc); e[k][1] = make("ffn_up_exps", v[9], FF, D, sc); e[k][2] = make("ffn_down_exps", v[10], D, FF, sc); }
+    for (uint32_t k = 0; k < T; k++) { if (own) zero_from = own; e[k][0] = make("ffn_gate_exps", v[8], FF, D, sc); e[k][1] = make("ffn_up_exps", v[9], FF, D, sc); zero_from = ~0ull; e[k][2] = make("ffn_down_exps", v[10], D, FF, sc); }
     if (SH) { e[T][0] = make("ffn_gate_shexp", v[11], SH, D, sc); e[T][1] = make("ffn_up_shexp", v[11], SH, D, sc); e[T][2] = make("ffn_down_shexp", v[11], D, SH, sc); }
     double *ref = calloc(D, 8), *ex = calloc(D, 8), *dn = calloc(D, 8), dot = 0; for (uint32_t i = 0; i < D; i++) dot += (double)gv[i] * xd[i];
     for (uint32_t k = 0; k < T + !!SH; k++) for (int r = 0; r < 2; r++) { double *o = r ? ref : ex; ffn(e[k], k < T ? FF : SH, r, xd, dn); for (uint32_t i = 0; i < D; i++) o[i] += dn[i] * (k < T ? w[k] / sel : VEC ? sig(dot) : 1.0); }
-    FILE *f = fopen(av[1], "wb"); uint32_t h[64] = { N, T, D, FF, SH, VEC }; h[6] = ro.p.layout; h[13] = ro.p.bytes; for (int k = 0; k < 3; k++) { h[7+k] = e[0][k].p.layout; h[14+k] = e[0][k].p.bytes; if (SH) { h[10+k] = e[T][k].p.layout; h[17+k] = e[T][k].p.bytes; } } memcpy(h + 24, id, 4 * T);
+    FILE *f = fopen(av[1], "wb"); uint32_t h[64] = { N, T, D, FF, SH, VEC }; h[6] = ro.p.layout; h[13] = ro.p.bytes; for (int k = 0; k < 3; k++) { h[7+k] = e[0][k].p.layout; h[14+k] = e[0][k].p.bytes; if (SH) { h[10+k] = e[T][k].p.layout; h[17+k] = e[T][k].p.bytes; } } memcpy(h + 24, id, 4 * T); h[56] = own;
     fwrite(h, 4, 64, f); fwrite(x, 4, D, f); fwrite(gv, 4, D, f); fwrite(ref, 8, D, f); fwrite(ex, 8, D, f); put(f, &ro); for (uint32_t k = 0; k < T + !!SH; k++) for (int q = 0; q < 3; q++) put(f, &e[k][q]);
     fclose(f); double n = 0, d = 0; for (uint32_t i = 0; i < D; i++) { n += (ref[i]-ex[i])*(ref[i]-ex[i]); d += ex[i]*ex[i]; }
     printf("modes"); for (int k = 6; k < 13; k++) printf(" %u", h[k]); printf(", input rounding costs %.1e\n", sqrt(n / d)); return 0; }

@@ -15,14 +15,14 @@
 asm(".section .rodata\n.p2align 12\n.globl kase\nkase:\n.incbin \"" CASE "\"\n.previous\n"); extern const uint8_t kase[];
 unsigned long long qurt_timer_timetick_to_us(unsigned long long t) { return 0; } unsigned long long qurt_timer_get_ticks(void) { return 0; }
 int qurt_hvx_lock(qurt_hvx_mode_t m) { return 0; } int qurt_hvx_unlock(void) { return 0; }
-static uint8_t vt[VTCM + 256] A, rm[8][32768] A; static float x[8192] A, lg[512 + 32] A, mo[8192 + 32] A, sv[8192] A, gv[8192] A; static dma_ring *R[8]; static struct sc3_moea J; static unsigned long long stub, cyc[32];
+static uint8_t vt[VTCM + 256] A, rm[8][32768] A; static float x[8192] A, lg[512 + 32] A, mo[8192 + 32] A, sv[8192] A, gv[8192] A; static dma_ring *R[8]; static struct sc3_moea J; static unsigned long long stub, moved, cyc[32];
 static struct { uint8_t *d; const uint8_t *s; uint32_t n; } P[8][256]; static uint32_t cpd[8];
 static int finish(int i);
 static int rid(dma_ring *r) { for (int i = 0; i < 8; i++) if (R[i] == r) return i; printf("FAIL unknown ring\n"); exit(3); }
 static void cp(uint8_t *d, const uint8_t *s, uint32_t n) { if (((uintptr_t)d & 127) || d < vt || d + n > vt + VTCM) { printf("FAIL transfer %p %u\n", d, (unsigned)n); exit(4); } for (uint32_t i = 0; i < n; i += 128) if (n - i >= 128) *(HVX_Vector *)(d + i) = s ? *(const HVX_UVector *)(s + i) : Q6_Vb_vsplat_R(0x6E); else for (uint32_t k = i; k < n; k++) d[k] = s ? s[k] : 0x6E; }
 /* a queued transfer fills its target with junk; the data arrives when the code waits for it */
 bool sim_push(dma_ring *r, dma_addr_t d, dma_addr_t s, size_t n) { uint64_t t = hexagon_sim_read_pcycles(); if (((r->push_idx + 1) & r->idx_mask) == r->pop_idx) return false; const int i = rid(r), k = (int)r->push_idx;
-    P[i][k].d = (uint8_t *)(uintptr_t)d; P[i][k].s = (const uint8_t *)(uintptr_t)s; P[i][k].n = n; r->desc[k].done = 0; cp(P[i][k].d, 0, n); r->push_idx = (r->push_idx + 1) & r->idx_mask;
+    P[i][k].d = (uint8_t *)(uintptr_t)d; P[i][k].s = (const uint8_t *)(uintptr_t)s; P[i][k].n = n; moved += n; r->desc[k].done = 0; cp(P[i][k].d, 0, n); r->push_idx = (r->push_idx + 1) & r->idx_mask;
 #ifdef EAGER
     finish(i);
 #endif
@@ -44,7 +44,33 @@ static __attribute__((noinline)) void co_entry(void) { const int t = cur; corc[t
 static int together(int up) { for (int i = 0; i < 8; i++) codone[i] = begun[i] = 0; static volatile int up_, k_; up_ = up;
     for (left_ = 8; left_;) for (k_ = 0; k_ < 8; k_++) { t_ = up_ ? k_ : 7 - k_; if (codone[t_]) continue; if (!setjmp(mj)) { cur = t_; if (begun[t_]) longjmp(cj[t_], 1); begun[t_] = 1; uint8_t *sp = costk[t_] + sizeof costk[t_] - 256; asm volatile("{ r29 = %0; r30 = #0 }\n jumpr %1\n" :: "r"(sp), "r"(co_entry)); __builtin_unreachable(); } if (codone[t_]) left_--; }
     cur = -1; for (int i = 0; i < 8; i++) if (R[i]->push_idx != R[i]->pop_idx) { printf("FAIL in one go: transfers left\n"); return -99; } for (int i = 0; i < 8; i++) if (corc[i]) return corc[i]; return 0; }
-static int in_one(int up) { memset(vt, 0xA5, VTCM); memset(mo, 0xA5, sizeof mo); sc3_moea_all(&J); return together(up); } /* after block(): experts and weights are chosen */
+static int fill = 0xA5; static int in_one(int up) { memset(vt, fill, VTCM); memset(mo, 0xA5, sizeof mo); sc3_moea_all(&J); return together(up); } /* after block(): experts and weights are chosen */
+#endif
+#ifdef SC3_STEPS
+/* the choice of experts as the beginning of the same hand-off, inputs in halves which the threads widen, and rows of padding that nobody loads. After block(): J has the experts it must come to */
+static float xw[8192] A, xr[8192] A, sc[SC3_MOEA_SCORES(1024u)] A, base[8192] A; static __fp16 xh[8192] A; static int picks, refuse;
+static int pick(void *u) { const uint32_t *h = u; static uint32_t id[32]; static float w[32], s[512], scr[512]; picks++; if (refuse) return -97; memcpy(s, sc, h[0] * 4u); const int rc = sc3_moe_route_row(s, h[0], h[1], id, w, scr); if (rc) return rc;
+    for (uint32_t k = 0; k < h[1]; k++) { if (id[k] != h[24 + k]) return -98; J.wgt[k] = w[k]; J.gate[k] = (uintptr_t)ex[k][0]; J.up[k] = (uintptr_t)ex[k][1]; J.down[k] = (uintptr_t)ex[k][2]; } return 0; }
+static void forget(void) { memset(J.wgt, 0xEE, sizeof J.wgt); memset(J.gate, 0xEE, sizeof J.gate); memset(J.up, 0xEE, sizeof J.up); memset(J.down, 0xEE, sizeof J.down); memset(xw, 0xA5, sizeof xw); memset(xr, 0xA5, sizeof xr); memset(sc, 0xA5, sizeof sc); picks = 0; }
+static int choice_test(const uint32_t *h) { static struct sc3_moea keep; static float two[8192] A, lone[512 + 32] A; int bad = 0, rc; const uint32_t D = h[2], n = h[0], mode = J.z.mode[SC3_MOEA_ROUTER]; memcpy(&keep, &J, sizeof J);
+    if (h[56]) for (int up = 0; up < 2; up++) { fill = 0xFF; /* what nobody writes is not even a number */ unsigned long long m = moved; if ((rc = in_one(up)) != 0) bad++; const unsigned long long all = moved - m; memcpy(base, mo, D * 4); m = moved; J.own = h[56]; if ((rc = in_one(up)) != 0) bad++; J.own = 0; /* the same bytes, and less to load */
+        const unsigned long long less = (unsigned long long)(h[3] - h[56]) / 32u * h[1] * (D / 32u) * (sc3_qk_tile_bytes(J.z.mode[SC3_MOEA_GATE]) + sc3_qk_tile_bytes(J.z.mode[SC3_MOEA_UP])); if (memcmp(base, mo, D * 4) || all - (moved - m) != less) { printf("FAIL padding: %s, %llu bytes less, not %llu\n", memcmp(base, mo, D * 4) ? "other numbers" : "same numbers", all - (moved - m), less); bad++; } fill = 0xA5; }
+    for (uint32_t i = 0; i < D; i++) { xh[i] = (__fp16)x[i]; xw[i] = (float)xh[i]; } J.x = xw; if (in_one(0)) bad++; memcpy(base, mo, D * 4); J.xh = xh;
+    for (int up = 0; up < 2; up++) { memset(xw, 0xA5, sizeof xw); if ((rc = in_one(up)) != 0 || memcmp(base, mo, D * 4)) { printf("FAIL x in halves: rc %d\n", rc); bad++; } }
+    J.ch.w = J.router; J.ch.mode = mode; J.ch.n = n; J.ch.scores = sc; J.ch.u = (void *)(uintptr_t)h; const int p = sc3_moea_choice_plan(&J), may = n % 32u == 0u && mode != 701u && mode != 702u;
+    if ((p == 0) != may) { printf("FAIL choice: plan %d for %u scores in mode %u\n", p, (unsigned)n, (unsigned)mode); bad++; }
+    if (!p) { const uint32_t cut = J.ch.cut; { struct sc3_moea b;
+#define NEVER(what) do { memcpy(&b, &J, sizeof b); what; if (sc3_moea_choice_plan(&b) != -77) { printf("FAIL choice: plan takes %s\n", #what); bad++; } } while (0)
+          NEVER(b.ch.n = 0); NEVER(b.ch.n = 48); NEVER(b.ch.n = 2048); NEVER(b.ch.mode = 701); NEVER(b.ch.mode = 999); NEVER(b.m.slot_t = 4096); }
+        { struct sc3_qk_job q; memset(&q, 0, sizeof q); q.vtcm = vt; q.w = J.router; q.x = xw; q.out = lone; q.mode = mode; q.R = n; q.K = D; for (int t = 0; t < 8; t++) if (sc3_qk_start(&q, R[t], t)) bad++; for (int t = 0; t < 8; t++) if (sc3_qk_finish(&q, R[t], t)) bad++; } /* its scores on their own */
+        memcpy(sc, lone, n * 4u); if (pick((void *)(uintptr_t)h) || in_one(0)) { printf("FAIL choice: the expected result\n"); bad++; } memcpy(base, mo, D * 4); /* what comes of exactly these scores */
+        J.ch.pick = pick; for (int own = 0; own < 2; own++) for (int up = 0; up < 2; up++) { forget(); J.ch.xh = own ? xh : NULL; J.ch.x = own ? xr : xw; rc = in_one(up); /* an input of its own, or the one the experts read */
+            double a = 0, d = 0, e = 0, top = 0; for (uint32_t i = 0; i < D; i++) { a += (mo[i] - (double)base[i]) * (mo[i] - (double)base[i]); d += (double)base[i] * base[i]; } for (uint32_t i = 0; i < n; i++) { e = fmax(e, fabs(sc[i] - (double)lone[i])); top = fmax(top, fabs(lone[i])); }
+            if (own || up) { if (memcmp(two, mo, D * 4)) { printf("FAIL choice: another thread order, other numbers\n"); bad++; } } else memcpy(two, mo, D * 4);
+            if (rc || picks != 1 || !(cut > 1u ? sqrt(a / d) < 1e-5 : !a) || !(e <= (cut > 1u ? 2e-6 * top : 0))) { printf("FAIL choice: rc %d, chosen %d times, result off by %.1e, scores by %.1e of %.1e\n", rc, picks, sqrt(a / d), e, top); bad++; }
+            if (!own && !up) printf("choice: %u scores, strips in %u pieces, scores off by %.1e, result by %.1e\n", (unsigned)n, (unsigned)cut, e / top, sqrt(a / d)); }
+        for (int up = 0; up < 2; up++) { forget(); refuse = 1; rc = in_one(up); refuse = 0; if (rc != -97 || picks != 1) { printf("FAIL choice that fails: rc %d\n", rc); bad++; } forget(); ((uint16_t *)xh)[D - 3] = 0x7E00; rc = in_one(up); xh[D - 3] = (__fp16)x[D - 3]; if (rc != -55 || picks) { printf("FAIL choice, not finite: rc %d\n", rc); bad++; } } }
+    memcpy(&J, &keep, sizeof J); return bad; }
 #endif
 #ifdef SC3_STEPS
 /* sc3_mats: gates and ups of the first experts and the router's strips times x, against sc3_qk_start and _finish matrix by matrix: the same bytes */
@@ -86,6 +112,7 @@ int main(void) { const uint32_t *h = (const uint32_t *)kase; const uint32_t D = 
     printf("rc %d/%d error vs reference %.2e, vs exact math %.2e, other thread order %s, slots %u x %u\n", rc, rc2, a, b, memcmp(sv, mo, D * 4) ? "DIFFERS" : "same", (unsigned)J.m.depth, (unsigned)J.m.slot); if (rc || rc2 || !(a < 3e-3) || memcmp(sv, mo, D * 4)) bad++;
 #ifdef SC3_STEPS
     if (!h[4]) for (int up = 0; up < 2; up++) { const int r1 = in_one(up); if (r1 || memcmp(sv, mo, D * 4)) { printf("FAIL in one go: rc %d, order %d\n", r1, up); bad++; } x[7] = INFINITY; const int r2 = in_one(up); x[7] = ((const float *)(kase + 256))[7]; if (r2 != -55) { printf("FAIL in one go, not finite: rc %d\n", r2); bad++; } }
+    if (!h[4]) bad += choice_test(h);
     if (!h[4]) bad += mats_test(h);
 #endif
     uint32_t junk; memset(&junk, 0xA5, 4); if (memcmp(mo + D, &junk, 4)) { printf("FAIL wrote past the result\n"); bad++; } for (int i = 0; i < 256; i++) if (vt[VTCM + i] != 0x5A) { printf("FAIL wrote past the map\n"); bad++; break; }

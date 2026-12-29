@@ -983,6 +983,8 @@ _Static_assert(sizeof(struct sc3_rsp) == 256, "sc3_rsp must be 256 B");
 #define SC3_STEPS_RANGE
 #define SC3_STEPS_OR(run) run
 #define SC3_STEPS_BATCH
+#define SC3_STEPS_LEAN
+#define SC3_STEPS_BEGAN
 #define SC3_STEPS_PER(h) 2u
 #define SC3_STEPS_INIT
 #define SC3_STEPS_BLK

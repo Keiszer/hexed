@@ -30,7 +30,7 @@ enum { SC3_STEP_GDN = 1, SC3_STEP_FA, SC3_STEP_MOE, SC3_STEP_SUM, SC3_STEP_DENSE
 #define SC3_STEP_EPS_OUT(n) ((uint32_t)(n) << 8) /* norm_out has the epsilon 10^-n, n 1 to 12; 0: that of eps_bits */
 /* ticks of a batch request spent in feed-forward layers of one token, u32 each at SC3_PP_USE_OFF: choosing experts, before the stream, its phases (inputs, gate and up, products, down), after it, how many layers;
  * from 8 on in attention layers of one token: input matrices, before the threads, norms and turning, storing, pieces of the cache, joining, output matrix, how many layers;
- * 16: of the choice of experts, the norm and the matrix */
+ * 16: of the choice of experts, the matrix */
 #define SC3_STEPS_TIMES   33u /* 17: of 12, how long a thread waited for data; 18: between two steps; of steps with an input from the host 19: the gate matrix, 20: the product, 21: the down matrix, 22: how many; 23 to 32: head_t */
 #define SC3_STEP_NO_NORM  0xFFFFFFFFu
 struct sc3_steps_tab { uint16_t at, n; }; /* rows from 128 at in arena 0 on */
@@ -39,7 +39,9 @@ struct sc3_steps_head { uint32_t magic, width; uint16_t n_steps, used; struct sc
 static inline int sc3_steps_tab_ok(struct sc3_steps_tab t, uint32_t row) { return !t.n || (t.at * 128u >= sizeof(struct sc3_header) && t.at * 128u + (uint64_t)t.n * row <= 131072u); }
 /* act (gate x) times up x, then down. The three as hdr->desc[] indices: F x width twice, width x F */
 /* up_desc SC3_STEP_NO_NORM: in its place stand numbers that every token brings along for this layer: in_row of them a token for all layers, this one's from in_at on (SC3_STEP_IN) */
-struct sc3_dense_layer { uint32_t gate_desc, up_desc, down_desc, act, in_row, in_at, reserved[2]; };
+struct sc3_dense_layer { uint32_t gate_desc, up_desc, down_desc, act, in_row, in_at, own /* sc3_steps_own_ok */, reserved; };
+/* rows of gate and up that are more than padding: a width that is no multiple of 256 is filled up with rows of zeros, and nobody needs to load those. 0: none are */
+static inline int sc3_steps_own_ok(uint32_t own, uint32_t F) { return !own || (own % 64u == 0u && own < F && F - own < 256u); }
 /* SC3_STEP_IN, only as the first record: makes those numbers while the residual is still the embedding. index: a matrix in_row x width; its result, normalized F numbers at a time (norm_out: F, not a place; eps_bits), times
  * the weights at norm_in (f32[F]), is added to what the host has put there for every token: f16[M][in_row] at SC3_STEPS_IN_OFF, room that is only used with several streams. Flags: SC3_STEP_ADD, nothing of it reaches the residual */
 #define SC3_STEPS_IN_OFF(h, cap) (SC3_PP_RES_OFF(h, cap) + (uint64_t)(cap) * 16384u)
@@ -68,7 +70,7 @@ _Static_assert(sizeof(struct sc3_gdnx_layer) == 64, "table of GDN layers of any 
 /* n experts, each a dense layer of the same size; a token uses `used` of them (sc3_exp_route.h). Router: n x width; the others: n slices, one every stride_* bytes from the matrix's place on; bias: f32[n], or SC3_STEP_NO_NORM */
 /* without a router (SC3_STEP_NO_NORM): n parts of one wide dense layer, n of them used, gating 0; every token takes all, each with weight 1 */
 #define SC3_EXP_PART 6144u /* the most a part may be wide: gate x and up x of all tokens, their results and sums have to fit the batch area */
-struct sc3_exp_layer { uint32_t router_desc, gate_desc, up_desc, down_desc, n, used, gating, act, w_arena, bias_off, stride_gate, stride_up, stride_down, router_norm /* 0: the router reads what the experts read; else weights f32[width] in w_arena: it reads the residual, normalized with them */, scale_off /* 0: none; else f32[n] in w_arena: what an expert gives is multiplied by its factor */, reserved; };
+struct sc3_exp_layer { uint32_t router_desc, gate_desc, up_desc, down_desc, n, used, gating, act, w_arena, bias_off, stride_gate, stride_up, stride_down, router_norm /* 0: the router reads what the experts read; else weights f32[width] in w_arena: it reads the residual, normalized with them */, scale_off /* 0: none; else f32[n] in w_arena: what an expert gives is multiplied by its factor */, own /* as in struct sc3_dense_layer, of every expert; 0 for parts */; };
 _Static_assert(sizeof(struct sc3_exp_layer) == 64, "table of experts");
 #define SC3_EXP_MAX_F 4096u
 struct sc3_step {
@@ -156,12 +158,12 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
             if (i != (int)n - 1 || waits || !(h->ma_flags & SC3_MA_FLAG_HEAD) || p->flags || p->scale_bits || p->norm_out != SC3_STEP_NO_NORM || h->head_site || h->head_desc >= h->n_desc || h->desc[h->head_desc].K != W || h->desc[h->head_desc].R != h->vocab) return e + 13;
             return 0; }
         if (p->kind == SC3_STEP_DENSE) { const struct sc3_dense_layer *g = (const struct sc3_dense_layer *)SC3_STEPS_TAB(w0, q->dense) + p->index; in = g->gate_desc; out = g->down_desc;
-            if ((g->act != SC3_ACT_SILU && g->act != SC3_ACT_GELU) || g->reserved[0] || g->reserved[1] || in >= h->n_desc || out >= h->n_desc) return e + 8; const int given = g->up_desc == SC3_STEP_NO_NORM; if (!given && (g->up_desc >= h->n_desc || g->in_row || g->in_at)) return e + 8;
-            const uint32_t F = h->desc[in].R; if (F < 256u || F % 256u || F > SC3_DENSE_MAX || (!given && (h->desc[g->up_desc].R != F || h->desc[g->up_desc].K != W)) || h->desc[out].K != F) return e + 8;
+            if ((g->act != SC3_ACT_SILU && g->act != SC3_ACT_GELU) || g->reserved || in >= h->n_desc || out >= h->n_desc) return e + 8; const int given = g->up_desc == SC3_STEP_NO_NORM; if (!given && (g->up_desc >= h->n_desc || g->in_row || g->in_at)) return e + 8;
+            const uint32_t F = h->desc[in].R; if ((given && g->own) || !sc3_steps_own_ok(g->own, F) || F < 256u || F % 256u || F > SC3_DENSE_MAX || (!given && (h->desc[g->up_desc].R != F || h->desc[g->up_desc].K != W)) || h->desc[out].K != F) return e + 8;
             if (given && (s[1].kind != SC3_STEP_IN || s[1].norm_out != F || h->desc[s[1].index].R != g->in_row || g->in_at % F || g->in_at >= g->in_row)) return e + 8; }
         if (p->kind == SC3_STEP_EXP) { const struct sc3_exp_layer *g = (const struct sc3_exp_layer *)SC3_STEPS_TAB(w0, q->exp) + p->index; const int parts = g->router_desc == SC3_STEP_NO_NORM; in = parts ? g->gate_desc : g->router_desc; out = g->down_desc;
-            if ((g->act != SC3_ACT_SILU && g->act != SC3_ACT_GELU) || g->reserved || in >= h->n_desc || out >= h->n_desc || g->gate_desc >= h->n_desc || g->up_desc >= h->n_desc) return e + 8;
-            const uint32_t F = h->desc[g->gate_desc].R; if (F < 256u || F % 256u || F > (parts ? SC3_EXP_PART : SC3_EXP_MAX_F) || h->desc[g->gate_desc].K != W || h->desc[g->up_desc].R != F || h->desc[g->up_desc].K != W || h->desc[out].K != F || h->desc[out].R != W) return e + 8;
+            if ((g->act != SC3_ACT_SILU && g->act != SC3_ACT_GELU) || in >= h->n_desc || out >= h->n_desc || g->gate_desc >= h->n_desc || g->up_desc >= h->n_desc) return e + 8;
+            const uint32_t F = h->desc[g->gate_desc].R; if ((parts && g->own) || !sc3_steps_own_ok(g->own, F) || F < 256u || F % 256u || F > (parts ? SC3_EXP_PART : SC3_EXP_MAX_F) || h->desc[g->gate_desc].K != W || h->desc[g->up_desc].R != F || h->desc[g->up_desc].K != W || h->desc[out].K != F || h->desc[out].R != W) return e + 8;
             if (parts) { if (g->n < 2u || g->n > 32u || g->used != g->n || g->gating || g->bias_off != SC3_STEP_NO_NORM) return e + 16; }
             else if (!g->n || g->n > 1024u || g->n % 32u || h->desc[in].R != g->n || !g->used || g->used > 32u || g->used > g->n || (g->gating != 1u && g->gating != 2u)) return e + 16;
             if (g->bias_off != SC3_STEP_NO_NORM && (g->w_arena >= n_w || kind[g->w_arena] != SC3_ARENA_KIND_W_NORMAL || (g->bias_off & 127u) || (g->w_arena == 0u && g->bias_off < 131072u) || g->bias_off + g->n * 4ull > size[g->w_arena])) return e + 17;
@@ -216,7 +218,7 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
 #define SC3_STEPS_K256(K)    || (SC3_STEPS_ON(hdr) && (K) % 256u == 0u)
 #define SC3_STEPS_ROUTER_EXT(i, d, ext) if (sc3_steps_router(hdr, c->w_base, (i))) ext = ((uint64_t)(d)->R + 31ull) / 32ull * (uint64_t)((d)->K / 32u) * sc3_tile_bytes(mode); else
 #define SC3_STEPS_SKIP       if (SC3_STEPS_ON(hdr)) ; else
-#define SC3_STEPS_CTX        struct sc3_ppn ppn; struct sc3_ppc ppc; struct sc3_ppt ppt; struct sc3_moea ffn; struct sc3_mats mats; struct sc3_ppd ppd; uint32_t steps_half, steps_kind, steps_t[SC3_STEPS_TIMES], head_t[10] /* the output matrix of the last token: each thread's ticks, then its address */; /* K of a batch request: a bit for every SC3_STEP_* whose matrices are multiplied in halves, not in integers; the step at work */
+#define SC3_STEPS_CTX        struct sc3_ppn ppn; struct sc3_ppc ppc; struct sc3_ppt ppt; struct sc3_moea ffn; struct sc3_mats mats; struct sc3_ppd ppd; uint32_t steps_half, steps_kind, steps_t[SC3_STEPS_TIMES], head_t[10] /* the output matrix of the last token: each thread's ticks, then its address */; /* K of a batch request: a bit for every SC3_STEP_* whose matrices are multiplied in halves, not in integers; bit 20, for tests: experts are chosen in a step of its own, and padding is loaded; the step at work */
 /* the output matrix: its address (sess_gemv_qk_add) and each thread's ticks (sc3_qk_share) */
 #define SC3_STEPS_HEAD_JOB   if (top) { c->head_t[8] = (uint32_t)c->qk_job.w; c->head_t[9] = (uint32_t)(c->qk_job.w >> 32); }
 #define SC3_STEPS_HEAD_T0    const uint64_t head_t0 = HAP_perf_get_qtimer_count();
@@ -232,6 +234,9 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
 #define SC3_STEPS_RANGE      if (SC3_STEPS_ON(hdr)) return sc3_steps_range(c, first, n, pos);
 #define SC3_STEPS_OR(run)    SC3_STEPS_ON(c->hdr) ? sc3_steps_run(c, first, n, pos, at) : run
 #define SC3_STEPS_BATCH      if (SC3_STEPS_ON(c->hdr)) sc3_steps_batch(c, &req, &rsp); else
+/* sc3_steps_batch has emptied the cache at its end, and behind it only the answer and counters of this context are written: not once more after the request's time was taken. Bit 19 of K: once more, to compare */
+#define SC3_STEPS_LEAN       || (req.op == SC3_OP_QWEN4_CHAIN_BATCH && SC3_STEPS_ON(c->hdr) && !(req.K >> 19 & 1u))
+#define SC3_STEPS_BEGAN      if (c->hdr && SC3_STEPS_ON(c->hdr)) rsp.reserved[7] = t0; /* when the request began, on the counter the processor reads as cntvct_el0; with dsp_ticks, when it ended */
 #define SC3_STEPS_PER(h)     (SC3_STEPS_ON(h) ? 1u : 2u)
 #define SC3_STEPS_INIT       if (SC3_STEPS_ON(hdr)) { const int sw_ = sc3_steps_check(hdr, c->w_base, c->arena_size, c->arena_kind, n_w); if (sw_) { *arena_rc = 9000u + (uint32_t)sw_; SC3_INIT_FAIL(SC3_STAGE_DESC); } } else
 #endif

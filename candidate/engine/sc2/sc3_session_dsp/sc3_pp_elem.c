@@ -99,7 +99,7 @@ int sc3_ppc_reset(struct sc3_ppc *o) {
         if (w > SC3_PPC_ADD || (w == SC3_PPC_ADD && (!o->taps || (uintptr_t)o->taps & 127u)) || !o->M || o->M > 8192u || o->W < 128u || o->W % 128u || o->W > SC3_PPC_MAX_W || (a && (!o->a || !o->list)) || (b && !o->b) || (w != SC3_PPC_TAKE && w != SC3_PPC_ADD && !o->sum) || (w == SC3_PPC_GIVE && !o->wgt) || (((uintptr_t)o->a | (uintptr_t)o->b | (uintptr_t)o->sum) & 127u)) return -77;
         atomic_store(&o->next, 0u); return 0; }
     if (!o->M || o->M > 8192u || o->W < 128u || o->W % 128u || !o->a || !o->b || !o->vtcm || (((uintptr_t)o->vtcm | (uintptr_t)o->a | (uintptr_t)o->b | (uintptr_t)o->taps | (uintptr_t)o->state) & 127u)) return -77;
-    if (o->what == SC3_PPC_GATED) { if (o->vtcm_size < 4096u || o->W > 65536u || o->act > SC3_PPC_GELU) return -77; gate_table(o->vtcm + SC3_PPC_TAB); }
+    if (o->what == SC3_PPC_GATED) { if (o->vtcm_size < 4096u || o->W > 65536u || o->act > SC3_PPC_GELU || o->from % 64u || o->from > o->W) return -77; gate_table(o->vtcm + SC3_PPC_TAB); }
     else if ((o->what != SC3_PPC_CONV && (o->what != SC3_PPC_MOVE || o->M != 1u)) || o->len < 2u || o->len > SC3_PPC_MAX_L || o->W > SC3_PPC_MAX_W || o->vtcm_size < SC3_PPC_VTCM(o->W) || !o->taps || !o->state) return -77;
     atomic_store(&o->next, 0u); return 0;
 }
@@ -110,7 +110,7 @@ int sc3_ppc_poll(struct sc3_ppc *o, uint32_t tid) {
     const uint32_t conv = o->what == SC3_PPC_CONV, B = conv ? SC3_PPC_BLOCK : 2u, t0 = B * atomic_fetch_add_explicit(&o->next, 1u, memory_order_relaxed), n = o->W / 64u; if (t0 >= o->M) return 2;
     const uint32_t m = le(B, o->M - t0);
     if (!conv) { for (uint32_t k = 0; k < m; k++) { const size_t at = (size_t)(t0 + k) * o->W; if (k + 1u < m) { l2f(o->a + at + o->W, 128u, 128u, n); l2f(o->b + at + o->W, 128u, 128u, n); }
-            (o->act == SC3_PPC_GELU ? gated_gelu : gated)((HVX_Vector *)(o->b + at), (const HVX_Vector *)(o->a + at), (const HVX_Vector *)(o->vtcm + SC3_PPC_TAB), n); } return 1; }
+            (o->act == SC3_PPC_GELU ? gated_gelu : gated)((HVX_Vector *)(o->b + at), (const HVX_Vector *)(o->a + at), (const HVX_Vector *)(o->vtcm + SC3_PPC_TAB), o->from ? (o->from + 127u) / 128u * 2u : n); if (o->from) memset(o->b + at + o->from, 0, (o->W - o->from) * 2u); } return 1; }
     HVX_Vector *const d = (HVX_Vector *)(o->vtcm + SC3_PPC_ROWS(o->W, tid)); const uint32_t back = o->len - 1u;
     for (uint32_t k = 0; k < back + m; k++) { const uint32_t nx = t0 + k + 1u - back; if (t0 + k + 1u >= back && k + 1u < back + m) l2f(o->a + (size_t)nx * 3u * o->W, 128u, 128u, 3u * n); row_of(o, (int32_t)(t0 + k) - (int32_t)back, d + (size_t)k * 2u * n); }
     for (uint32_t k = 0; k < m; k++) filter((HVX_Vector *)(o->b + (size_t)(t0 + k) * o->W), d + (size_t)k * 2u * n, (const HVX_Vector *)o->taps, (const HVX_Vector *)(o->a + (size_t)(t0 + k) * 3u * o->W) + n, o->len, n);

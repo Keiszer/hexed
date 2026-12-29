@@ -19,7 +19,7 @@
 #include "sc3_gguf_set.h"
 #define CHUNK 1024u /* rows per job of a large matrix, a multiple of 32 */
 #define MAX_T 64
-static struct { struct sc3_gset set; sc3_gguf_t g; uint8_t *map; double s, in; } Q; /* g and map: those of set */
+static struct { struct sc3_gset set; sc3_gguf_t g; uint8_t *map; double s, in; uint8_t *half; /* a flag a tensor, or NULL */ } Q; /* g and map: those of set */
 struct job { const sc3_tensor_t *t; place p; const uint8_t *src; uint8_t *dst; };
 static struct { struct job *j; uint32_t n; atomic_uint next; _Atomic(const sc3_tensor_t *) bad; } W;
 static int no(char *err, size_t cap, const char *n, const char *why) { snprintf(err, cap, "%s: %s", n, why); return -1; }
@@ -34,7 +34,18 @@ void sc3_ql_pad(int (*of)(const char *, uint32_t *, uint32_t *)) { g_pad = of; }
 static int (*g_halves)(const char *), g_scales;
 void sc3_ql_halves(int (*of)(const char *)) { g_halves = of; }
 void sc3_ql_scales(int on) { g_scales = on; }
+static int (*g_as_half)(const char *);
+void sc3_ql_as_half(int (*of)(const char *)) { g_as_half = of; }
 #define PADDED 0xFFFFFFFFu /* instead of a number of parts */
+#define HALVED 0xFFFFFFFEu
+static float number(const sc3_tensor_t *t, const uint8_t *src, uint64_t i) { uint32_t u; float f; if (t->type_id == 30) { uint16_t h; memcpy(&h, src + i * 2u, 2); u = (uint32_t)h << 16; } else memcpy(&u, src + i * 4u, 4); memcpy(&f, &u, 4); return f; }
+/* F32 or BF16, and nothing of it becomes infinite as a half */
+static int fits_half(const sc3_tensor_t *t, const uint8_t *src) {
+    if ((t->type_id != 0 && t->type_id != 30) || t->ndims != 2 || t->dims[0] % 256u || !engine_has(700)) return 0;
+    for (uint64_t i = 0; i < t->elems; i++) if (!(fabsf(number(t, src, i)) < 65520.0f)) return 0;
+    return 1;
+}
+static uint8_t *halved(const uint8_t *src, const sc3_tensor_t *t) { ggml_fp16_t *d = malloc(t->elems * 2u); if (d) for (uint64_t i = 0; i < t->elems; i++) d[i] = GGML_COMPUTE_FP32_TO_FP16(number(t, src, i)); return (uint8_t *)d; }
 static place padded_place(const sc3_tensor_t *t, uint32_t R, uint32_t K) {
     place p = place_of(t), bad = p; bad.layout = L_BAD; const uint64_t r0 = t->ndims > 1 ? t->dims[1] : 1u, k0 = t->dims[0], n = t->ndims > 2 ? t->dims[2] : 1u, row = t->nbytes / (r0 * n);
     if (t->ndims < 2 || t->ndims > 3 || R < r0 || K < k0 || (K - k0) % 32u || row * (K - k0) % k0 || !(t->type_id <= 3u || (t->type_id >= 6u && t->type_id <= 8u) || (t->type_id >= 10u && t->type_id <= 14u) || t->type_id == 30u)) return bad;
@@ -49,6 +60,7 @@ static uint8_t *padded(const uint8_t *src, const sc3_tensor_t *t, const place *p
 /* the place of a tensor, cut into parts by its inputs where the caller asks for it; every part must begin on a block of the format */
 static place place_cut(const sc3_tensor_t *t, uint32_t *parts) {
     uint32_t R, K; if (g_pad && g_pad(t->name, &R, &K)) { *parts = PADDED; return padded_place(t, R, K); }
+    if (Q.half && Q.half[t - Q.g.tensors]) { sc3_tensor_t c = *t; c.type_id = 1; c.nbytes = c.elems * 2u; *parts = HALVED; return place_of(&c); }
     const place whole = place_of(t); const uint32_t n = g_parts ? g_parts(t->name) : 0u; *parts = 1; if (n < 2u || whole.layout == L_HOST || whole.layout == L_BAD) return whole;
     sc3_tensor_t c = *t; place bad = whole; bad.layout = L_BAD; if (whole.n != 1u || whole.K % (256u * n) || whole.native % (whole.R * n)) return bad;
     c.dims[0] = whole.K / n; c.dims[2] = n; c.ndims = 3; const place p = place_of(&c); if (p.layout != whole.layout) return bad;
@@ -76,6 +88,7 @@ int sc3_ql_open(const char *gguf, int compact, char *err, size_t cap) {
         if (l >= sizeof ((struct sc3_ql_ent *)0)->name) return no(err, cap, t->name, "name too long");
         if (t->file_offset > Q.g.file_size || t->nbytes > Q.g.file_size - t->file_offset) return no(err, cap, t->name, "the file is cut short");
         if ((!g_scales && l > 6 && !strcmp(t->name + l - 6, ".scale")) || ((t->type_id == 40 || t->type_id == 43) && t->ndims > 1)) return no(err, cap, t->name, "NVFP4 and F8_E4M3 weight scales are not supported for Qwen4 yet"); }
+    if (g_as_half) { if (!(Q.half = calloc(Q.g.n_tensors, 1u))) return no(err, cap, "loader", "out of memory"); for (uint64_t i = 0; i < Q.g.n_tensors; i++) { const sc3_tensor_t *t = Q.g.tensors + i; Q.half[i] = (uint8_t)(g_as_half(t->name) && fits_half(t, Q.map + t->file_offset)); } }
     find_f16b(&Q.g, Q.map); return 0;
 }
 int sc3_ql_list(int lo, int hi, struct sc3_ql_ent *o, int max, char *err, size_t cap) {
@@ -117,7 +130,7 @@ int sc3_ql_fill(int n, const char *const *name, uint8_t *const *dst, int nt, cha
     W.j = malloc(room * sizeof *W.j); W.n = 0; uint8_t **own = calloc((size_t)n + 1u, sizeof *own); if (!W.j || !own) { free(W.j); free(own); free(t); return no(err, cap, "loader", "out of memory"); }
     for (int i = 0; i < n; i++) { uint32_t cuts; const place p = place_cut(t[i], &cuts); const uint8_t *src = Q.map + t[i]->file_offset; Q.in += (double)t[i]->nbytes; uint32_t hd, rot;
         if (g_pairs && g_pairs(name[i], &hd, &rot)) { if (!(own[i] = unpaired(src, &p, hd, rot))) { const char *z = t[i]->name; for (int k = 0; k < i; k++) free(own[k]); free(own); free(W.j); free(t); return no(err, cap, z, "its rows cannot be put in the order of the positions"); } src = own[i]; }
-        else if (cuts > 1u) { if (!(own[i] = cuts == PADDED ? padded(src, t[i], &p) : cut(src, &p))) { const char *z = t[i]->name; for (int k = 0; k < i; k++) free(own[k]); free(own); free(W.j); free(t); return no(err, cap, z, "out of memory"); } src = own[i]; }
+        else if (cuts > 1u) { if (!(own[i] = cuts == PADDED ? padded(src, t[i], &p) : cuts == HALVED ? halved(src, t[i]) : cut(src, &p))) { const char *z = t[i]->name; for (int k = 0; k < i; k++) free(own[k]); free(own); free(W.j); free(t); return no(err, cap, z, "out of memory"); } src = own[i]; }
         if (p.n > 1 || p.R <= CHUNK || p.layout == L_RAW || p.layout == L_HC || p.layout == 510) for (uint64_t e = 0; e < p.n; e++) W.j[W.n++] = (struct job){ t[i], p, src + e * p.native, dst[i] + e * p.bytes };
         else { const uint64_t row = p.native / p.R, strip = p.bytes / ((p.R + 31u) / 32u); for (uint64_t r = 0; r < p.R; r += CHUNK) { place q = p; q.R = p.R - r < CHUNK ? p.R - r : CHUNK; q.native = q.R * row; q.bytes = (q.R + 31u) / 32u * strip; W.j[W.n++] = (struct job){ t[i], q, src + r * row, dst[i] + r / 32u * strip }; } } }
     atomic_store(&W.next, 0); atomic_store(&W.bad, NULL); pthread_t th[MAX_T]; int k = 0; if (nt > MAX_T) nt = MAX_T; while (k < nt - 1 && !pthread_create(th + k, NULL, worker, NULL)) k++; worker(NULL); while (k) pthread_join(th[--k], NULL);
@@ -139,4 +152,4 @@ int sc3_ql_two(uint8_t *dst, const char *a, const char *b, uint32_t *mode) {
     memcpy(q, Q.map + t[0]->file_offset, t[0]->nbytes); memcpy(q + t[0]->nbytes, Q.map + t[1]->file_offset, t[1]->nbytes); const int bad = bad_scale(c.type_id, q, c.nbytes) || pack_slice(&p, q, dst); free(q); return bad ? -1 : (int)p.bytes;
 }
 void sc3_ql_times(double *s, double *in) { *s = Q.s; *in = Q.in; }
-void sc3_ql_close(void) { sc3_gset_close(&Q.set); memset(&Q, 0, sizeof Q); }
+void sc3_ql_close(void) { free(Q.half); sc3_gset_close(&Q.set); memset(&Q, 0, sizeof Q); }
