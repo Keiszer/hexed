@@ -33,14 +33,16 @@ static __attribute__((noinline)) uint32_t narrow(HVX_Vector *restrict x, const H
 }
 static int token(const struct sc3_ppn *o, uint32_t t, uint32_t tid) {
     const uint32_t n = o->W / 32u; const size_t at = (size_t)t * o->W; HVX_Vector *const r = (HVX_Vector *)(o->res + at), *const held = o->held ? (HVX_Vector *)(o->held + at) : NULL, *v = (HVX_Vector *)(o->vtcm + tid * SC3_PPN_ROW_B); float ss = -1.0f, c;
+    if (o->what & SC3_PPN_KEEP) v = held; /* made where it stays: memcpy() out of VTCM reads 8 bytes at a time, about 50 ns each */
     if (o->what) {
         if (o->y) c = widen(v, (const HVX_Vector *)(o->y + at), n); else c = squares(v = held, n);
         if ((c = inv_of(c, o->W, o->eps_out)) == 0.0f) return -55;
         if (o->g_out) times_gamma(v, v, (const HVX_Vector *)o->g_out, c, n);
-        if (o->what & SC3_PPN_KEEP) memcpy(held, v, o->W * 4u); else if (o->what & SC3_PPN_MORE) plus(held, v, n);
+        if (o->what & SC3_PPN_MORE) plus(held, v, n);
         if (o->what & SC3_PPN_HELD) plus(v, held, n);
         if (o->what & SC3_PPN_ADD) ss = add_scaled(r, v, o->scale != 0.0f ? o->scale : 1.0f, n);
     }
+    if (!o->x && !(o->what & SC3_PPN_ADD)) return 1; /* the residual is as it was */
     if (ss < 0.0f) ss = squares(r, n); /* also when it is not a number: then the next line sees it */
     if ((c = inv_of(ss, o->W, o->eps_in)) == 0.0f) return -55;
     return o->x && narrow((HVX_Vector *)(o->x + at), r, (const HVX_Vector *)o->g_in, c, n) >= 0x7C00u ? -55 : 1; /* the matrix unit does not hand infinities on */
@@ -61,8 +63,10 @@ int sc3_ppn_poll(struct sc3_ppn *o, uint32_t tid) {
     int rc = atomic_load_explicit(&o->err, memory_order_acquire); if (rc) return rc;
     if (tid >= SC3_PPN_HVX) return 2;
     const uint32_t t = 2u * atomic_fetch_add_explicit(&o->next, 1u, memory_order_relaxed); if (t >= o->M) return 2;
-    const uint32_t m = le(2u, o->M - t), b = o->W * 4u; const size_t at = (size_t)t * o->W;
-    l2f(o->res + at, 128u, 128u, m * b / 128u); if (o->what && o->y) l2f(o->y + at, 128u, 128u, m * b / 256u); else if (o->M == 1u) sc3_ppn_near(o->g_in, o->W); /* a norm on its own: nobody has asked for its weights */
+    const uint32_t m = le(2u, o->M - t), b = o->W * 4u, w = o->what, reads_res = o->x || w & SC3_PPN_ADD; const size_t at = (size_t)t * o->W;
+    if (reads_res) l2f(o->res + at, 128u, 128u, m * b / 128u);
+    if (w && o->y) l2f(o->y + at, 128u, 128u, m * b / 256u); else if (!w && o->M == 1u) sc3_ppn_near(o->g_in, o->W); /* a norm on its own: nobody has asked for its weights */
+    if (w && !(reads_res && o->y)) l2f(o->held + at, 128u, 128u, m * b / 128u); /* a sum, or a branch before one. Never a third request in a row */
     for (uint32_t k = 0; k < m; k++) if ((rc = token(o, t + k, tid)) < 0) { sc3_ppn_fail(o, rc); return rc; }
     return 1;
 }

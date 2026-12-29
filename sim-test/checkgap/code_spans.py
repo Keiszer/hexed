@@ -2,6 +2,8 @@
 With the cache of the build only the lists that are in it: none without SC3_PP_SMALL, no one_ lists (single tokens) without SC3_QK_SWITCH, too."""
 import os,re,sys
 sys.argv=[sys.argv[0]]+sys.argv[1:]; H=os.path.dirname(os.path.abspath(__file__)); src=open(H+'/../../candidate/engine/sc2/sc3_session_dsp/sc3_pp_code.inc').read()
+old=len(sys.argv)>2 and re.search(r'^DSP_VERSION:\w+=v(\d+)$',open(sys.argv[2]).read(),re.M); old=bool(old) and int(old[1])<81
+src,by=re.subn(r'SC3_BY\((\d+), (\d+)\)',lambda m:m[1+old],src); assert by and not re.search(r'SC3_BY\(\d',src) # the places of the library's chip; without a cache v81's
 at={}; k=None
 for l in open(sys.argv[1],errors='replace'):
     m=re.match(r'([0-9a-f]+) <(\w+)>:',l)

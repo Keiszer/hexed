@@ -9,7 +9,7 @@ static uint32_t map_rc(uint32_t i) { const struct sc3_arena *t = (void *)(B[0] +
 int engine_iface_session_add_arenas(remote_handle64 h, uint32_t first, uint32_t n, uint32_t f0, uint64 z0, uint32_t f1, uint64 z1, uint32_t f2, uint64 z2, uint32_t f3, uint64 z3, uint32_t f4, uint64 z4, uint32_t f5, uint64 z5, uint32_t f6, uint64 z6, uint32_t f7, uint64 z7, int32_t *stage, uint32_t *arc, uint64 *va) {
     const uint64_t slots[8] = { z0, z1, z2, z3, z4, z5, z6, z7 }; const uint32_t fds[8] = { f0, f1, f2, f3, f4, f5, f6, f7 }; const struct sc3_arena *t = (void *)(B[0] + H->ma_arena_table_off); *va = 0; *stage = SC3_STAGE_SIZE;
     if (mc.n_mapped >= mtot) { *arc = 9102; return 0; } if (!n || n > 8) { *arc = 9104; return 0; } if (first != mc.n_mapped) { *arc = 9105; return 0; }
-    for (uint32_t k = 0; k < n; k++) { const uint32_t i = first + k; if (i >= mtot) { *arc = 9106; return 0; } if ((int)fds[k] != fd_at(i) || slots[k] != t[i].size || slots[k] != Z[i]) { *arc = 9107 + i; return 0; } if ((*arc = map_rc(i))) { *stage = SC3_STAGE_MAP; return 0; } mc.arena_base[i] = B[i]; mc.n_mapped++; }
+    for (uint32_t k = 0; k < n; k++) { const uint32_t i = first + k; if (i >= mtot) { *arc = 9106; return 0; } if (!place(i, (int)fds[k]) || slots[k] != t[i].size || slots[k] != Z[i]) { *arc = 9107 + i; return 0; } if ((*arc = map_rc(i))) { *stage = SC3_STAGE_MAP; return 0; } mc.arena_base[i] = B[i]; mc.n_mapped++; }
     if (mc.n_mapped < mtot) { *stage = SC3_STAGE_INCOMPLETE; return 0; }
     mc.s_base = mc.s_bases[0] = B[mtot - 1]; const int32_t st = sc3_ma_stage48(&mc, H->s_size, arc); *stage = st ? st : SC3_STAGE_OK; return 0; }
 int engine_iface_session_init_ma(remote_handle64 h, uint64 qid, uint32_t nth, uint32_t f0, uint64 z0, uint32_t f1, uint64 z1, uint32_t f2, uint64 z2,
@@ -18,7 +18,8 @@ int engine_iface_session_init_ma(remote_handle64 h, uint64 qid, uint32_t nth, ui
     
 #define c mc
     const uint64_t slots[8] = { z0, z1, z2, z3, z4, z5, z6, z7 }; const uint32_t fds[8] = { f0, f1, f2, f3, f4, f5, f6, f7 }; int32_t st = SC3_STAGE_OK; uint32_t ar = 0, nw = 0;
-    H = (struct sc3_header *)B[0]; while (nw < 8 && slots[nw]) nw++;
+    while (nw < 8 && slots[nw]) nw++; for (uint32_t i = 0; i < nw; i++) if (!place(i, (int)fds[i])) { printf("MOCK_CHECK_FAIL arena %u\n", i); *stage = 46; return 0; }
+    H = (struct sc3_header *)B[0];
     for (uint32_t i = 0; i < nw; i++) if ((int)fds[i] != fd_at(i) || slots[i] != Z[i]) { printf("MOCK_CHECK_FAIL arena %u\n", i); *stage = 46; return 0; }
     const uint32_t nslot = nw; nw = H->ma_n_weight_arenas; const int whole = nw <= 8; if (nslot != (whole ? nw : 8) || (int)nw + 1 != nb) { printf("MOCK_CHECK_FAIL slots\n"); *stage = 46; return 0; }
     for (uint32_t i = 0; i < nslot; i++) if ((*arc = map_rc(i))) { *stage = SC3_STAGE_MAP; return 0; }

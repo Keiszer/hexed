@@ -1,0 +1,28 @@
+/* align_test.c [PART]: sc3_heap_2mb.h on this computer's real memory, no NPU: two processes ask at the same time for the areas of a QUASAR session, 1/PART of their size (default 4). It checks from the kernel's counts that areas
+ * begin on 2 MB, that a shifted one is seen as shifted, that the lock keeps the processes apart, and that all memory comes back. MODE=0: the order and the crowd of before, for the time it takes. TELL=1: every area. SCARCE=MB: so much of the large blocks is taken beforehand; LEND=0: process 0 holds none for what process 1 reads with every token (its area 0), as before 2026-12-28 19:30.
+ * gcc -O2 -w -Icandidate/engine/sc2 -o t cli/quasar/test/align_test.c && ./t 4
+ * At full size (./t 1, 18 GB) on 2026-12-28: 13.5 GB free in large blocks, 15.9 GB wanted, 27 of 32 areas in place; "SOME AREAS NOT IN PLACE" is then no fault */
+#include "sc3_heap_2mb.h"
+#include <sys/wait.h>
+static int ask(uint64_t n) { struct dma_heap_allocation_data a = { .len = n, .fd_flags = O_RDWR | O_CLOEXEC }; const int h = open(H2_HEAP, O_RDONLY | O_CLOEXEC); if (h < 0) return -1; const int r = ioctl(h, DMA_HEAP_IOCTL_ALLOC, &a); close(h); return r ? -1 : (int)a.fd; }
+int main(int c, char **v) {
+    const int part = c > 1 ? atoi(v[1]) : 4, mode = getenv("MODE") ? atoi(getenv("MODE")) : 1, tell = getenv("TELL") != NULL; const struct h2_free a = h2_free(); uint64_t m0 = h2_avail(); setvbuf(stdout, NULL, _IOLBF, 0);
+    printf("free before: %.2f GB in blocks of 2 MB and more, %ld loose pieces of 1 MB, %.1f GB available\n", (double)a.large * 2.097152e-3, a.loose, (double)m0 / 1e9);
+    /* MB of a session: weights without experts, 15 areas of experts; then tables, states, work area */
+    const int mb[] = { 901, 432, 420, 432, 432, 436, 468, 444, 444, 456, 456, 444, 444, 456, 456, 448, 1, 701, 303 }; enum { N = sizeof mb / sizeof *mb, HOT = 16 };
+    const int scarce = getenv("SCARCE") ? atoi(getenv("SCARCE")) : 0, lend = !getenv("LEND") || atoi(getenv("LEND")); if (scarce) { h2.heap = open(H2_HEAP, O_RDONLY | O_CLOEXEC); if (!h2_take(scarce)) { printf("nothing taken beforehand\n"); return 2; } close(h2.heap); h2.heap = -1; h2.n = 0; usleep(100000); m0 = h2_avail(); const struct h2_free s = h2_free(); printf("scarce: %.2f GB left in large blocks, %ld loose pieces\n", (double)s.large * 2.097152e-3, s.loose); }
+    uint64_t all = 0; for (int i = 0; i < N; i++) all += 2ull * ((uint64_t)mb[i] / part) << 20; if (all + (3ull << 30) > m0) { printf("NOT TESTED: %.1f GB wanted\n", (double)all / 1e9); return 2; }
+    int done[2], keep[2]; if (pipe(done) || pipe(keep)) return 1; const double t0 = h2_now(); int bad = 0; for (int p = 0; p < 2; p++) if (!fork()) { close(keep[1]);
+        int fd[N], lent = 0, first = 0, held = 0, on = 0, whole = 0, odd = 0; const double t = h2_now(); if (mode && !h2_lock()) { printf("no lock\n"); _exit(1); } const double t1 = h2_now(); uint64_t hot = 0; for (int i = 0; i < HOT; i++) hot += ((uint64_t)mb[i] / part) << 20;
+        for (int k = 0; k < N; k++) { const int i = mode ? k : k < 3 ? (int[]){ 16, 0, 17 }[k] : k < 18 ? k - 2 : 18; uint64_t n = ((uint64_t)mb[i] / part + (mb[i] < part)) << 20; if (i && i < HOT) n = n / 2097152u * 2097152u; const int much = mode && i < HOT; int ok = 0; if (k == HOT) { held = h2.n; if (lent) h2_only(lent - 1); else h2_release(); } if (mode && lend && !p && k == 1 && !(lent = h2_take(mb[0] / part + 1) ? h2.n : 0)) printf("nothing held for process 1\n");
+            if (much) { ok = h2_align(hot); hot -= n; if (ok && mode == 2) ok = h2_take(1); } const struct h2_free x = h2_free(); fd[k] = ask(n); if (fd[k] < 0) { printf("no memory\n"); _exit(1); } const struct h2_free y = h2_free();
+            if (much) { on += ok; if (!i) first = ok; const long cut = x.large - y.large, l = y.loose - x.loose; /* begins on 2 MB: only whole blocks go. Shifted: first the loose half, at the end a new one, so one block less or a loose piece more */
+                const long want = (long)(n >> 21); const int half = (int)(n >> 20 & 1u), clean = (cut == want && l == (mode == 1 ? half : -half)) || (half && mode == 1 && cut == want + 1 && l == 1); whole += ok && clean; odd += i && ok && !clean;
+                if (tell) printf("%d area %2d %4llu MB ok %d: blocks of 2 MB %ld of %ld, loose %+ld\n", p, i, (unsigned long long)n >> 20, ok, cut, want, l); } }
+        if (mode) { h2_unlock(); printf("process %d: area 0 %s; %d of %d areas in place, %d of them seen in the counts, %d disturbed; waited %.2f s, asked for %.2f s, %d held\n", p, first ? "in place" : "NOT in place", on, HOT, whole, odd, t1 - t, h2_now() - t1, held); } else printf("process %d: %.2f s\n", p, h2_now() - t);
+        { char x = 0; (void)!write(done[1], &x, 1); (void)!read(keep[0], &x, 1); } /* both hold their memory until both have it, as two sessions do: else the second gets the blocks of the first (17:54, 2026-12-28) */
+        for (int k = 0; k < N; k++) close(fd[k]); _exit(mode && on < HOT ? 3 : 0); }
+    close(done[1]); { char x; for (int p = 0; p < 2; p++) if (read(done[0], &x, 1) != 1) break; } const double t1 = h2_now(); const struct h2_free b = h2_free(); printf("free with both in place: %.2f GB in blocks of 2 MB and more, %ld loose pieces, %.1f GB available\n", (double)b.large * 2.097152e-3, b.loose, (double)h2_avail() / 1e9); close(keep[1]);
+    int st; while (wait(&st) > 0) bad |= WEXITSTATUS(st); usleep(300000); const uint64_t m1 = h2_avail(); const int lost = m1 + (300u << 20) < m0;
+    printf("both in %.2f s; %.1f GB available after%s\n%s\n", t1 - t0, (double)m1 / 1e9, lost ? ": MEMORY LOST" : "", lost || bad == 1 ? "FAIL" : bad ? "SOME AREAS NOT IN PLACE" : "PASS"); return lost || bad;
+}

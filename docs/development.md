@@ -497,6 +497,43 @@ created and its memory is mapped. **Which of these it was, if any, is not proven
 - `hexed` passes its environment on to the engine, so the variables work there, too. The clocks of the NPU while loading: `--load-power-mode`.
 - Tests: `sim-test/load/rate.sh OUT MODEL` (four planted faults), `lean-check.sh` with `VARIANTS=start`, whose trace `start_trace.py` checks, and the faults `start-*` of `lean-mutants.sh`. Not run with an NPU.
 
+## Areas of weights and the work area on 2 MB (`QUASAR_ALIGN`, `QUASAR_ALIGN_WORK`, on)
+
+The NPU's address translation takes 2 MB at once only where physical and device address both lie on 2 MB, else 4 KB at a time. The heap hands out pieces of 1 MB at most, so a single odd piece shifts everything asked for after it. Proven with another model (Muse-Glimmer-30B, 2026-12-28, within one load): shifted areas were read at 93 to 95 GB/s, the others at 114 to 121, and writing fell from 9.8 to 7.4 tokens/s. Small models lost nothing.
+
+`sc3_heap_2mb.h`, used by `sc3_quasar_dev_main.c`:
+
+- The areas every token reads (weights, experts, drafter, two stages) are asked for first, each on a new block of 2 MB; loose pieces of 1 MB are held meanwhile. Then those go back, and states and work area use them up, so the plan's memory does not grow.
+- One process at a time (`flock` on `/dev/dma_heap/system`), since the kernel's counts in `/proc/buddyinfo` are the whole system's.
+- When no block of 2 MB is left, or memory is short, the area is taken as it comes. Only speed depends on it, never a result.
+
+| Setting | Effect |
+|---|---|
+| `QUASAR_ALIGN=1` | the default from v81 on: all weights, what every token reads before the experts |
+| `QUASAR_ALIGN=2` | a test: every such area is shifted by 1 MB on purpose |
+| `QUASAR_ALIGN=3` | the default before v81: only what every token reads (matrices, drafter, small matrix of the output layer); the experts take what is left |
+| `QUASAR_ALIGN=4` | a test: as 3, shifted by 1 MB on purpose |
+| `0` | as before: by number, all processes at once |
+| `QUASAR_ALIGN_WORK=1`, `2`, `0` | the same for the work area both processes share: on 2 MB (the default), shifted for a test, or as it comes. Other models read prompts 0.7 to 2.3 % faster with it (one load each) |
+
+Where large blocks are short, 1 used to give them all to the session that loads first; now it holds some for what every token reads in the next one. With 3 every session gets its share: the sessions load one after the other, so each holds large blocks for those still to come (`later_mats`) until it has loaded; while it still reads the model's file, the file cache would take them.
+
+Measured on v79 (AYN Odin 3, 4 GB of 12.8 GB free in large blocks, 27 hours after its start; 2026-12-28, 592 single tokens, 32k context, three pairs of starts, same text): 38.38 to 38.47 ms a token on the NPU with 3, 38.97 to 39.63 with 0. After 9,348 tokens 39.1 against 40.3 (one pair); checks of drafted tokens 0.5 to 1.4 ms faster at each size. With 1 in one start each: 33.27 against 33.38 ms while reading a prompt one token at a time, since the session that came third lost what the first one gained.
+
+The work area on v79 (the same Odin, IQ2_XXS, 9,348 tokens read, 200 written, three pairs of starts): reading 7.19 to 7.21 s with it on 2 MB, 7.28 to 7.33 s as it comes (1.5 % faster); writing the same (38.9 to 39.1 against 38.9 to 39.2 ms a token on the NPU).
+
+QUASAR IQ3_S on the X2 (2026-12-28, one load each, the same bytes in all four; 27 of 32 areas in place):
+
+| | As it comes | All aligned | Weights aligned, work area shifted | All shifted |
+|---|---|---|---|---|
+| Reading 24,576 tokens in batches of 4,096 | 2,227 tokens/s | 2,282 tokens/s | 2,236 tokens/s | 2,214 tokens/s |
+| Check of 5 tokens, median | 44.75 ms | 44.56 ms | 44.53 ms | 45.14 ms |
+| Single token, median | 24.60 ms | 24.66 ms | 24.56 ms | 24.90 ms |
+
+So the gain is in reading (2.4 %, in each of the six batches), and most of it comes from the work area. Single tokens gain nothing against memory as it came that day, but are 0.3 ms faster than with everything shifted.
+
+Each session's log says how many areas are in place: `ALIGN 1: 16 of 16 areas of weights begin on 2 MB, ...`. Test on this computer's real memory, without the NPU: `cli/quasar/test/align_test.c` (its head says how). NPU: `rehearsal/round.sh`, parts `o b s w` (off, the defaults, all shifted, work area alone shifted).
+
 ## Early requests to the second session (`QUASAR_EARLY`, on)
 
 The model lies in two NPU sessions that take turns. Session 1 used to get its request only after session 0 had answered; now the program sends it while session 0 is still at work, and the engine starts it the moment the fast memory is free.

@@ -37,6 +37,7 @@ static int first_blk, n_blk, NL; static int n_ar; /* weight arenas, the header a
 /* Extended memory: the DSP maps only whole multiples of 2 MiB (anything else: stage 44, arena_rc 1001 + area; first seen in Q1-4).
  * Up to 512 MiB each (project limit), through domain nsp1000 as in every run that worked. More than 8 areas: session_add_arenas takes the rest, S last. */
 #include "sc3_quasar_areas.h"
+#include "sc3_heap_2mb.h"
 #define EXT_MAX 536870912ull
 #define EXT_UNIT 2097152ull
 enum { AR_MAX = 33 }; static int st_ar, n_st = 1, st_of[QL_MAX]; /* saved state: the first of n_st areas, and the area of each layer (a layer is never split) */
@@ -81,7 +82,7 @@ static int s_fd = -1; static uint32_t s_voc;
 /* quasar_gen's he_start.h; NULL: nothing. at_step: what is about to happen; touch: a new area, instead of memset; read_pace: bytes read from another file; before_open: not 0: stop */
 static void (*at_step)(const char *what, int k, uint64_t bytes); static void (*touch)(uint8_t *p, uint64_t n, int zero); static void (*read_pace)(uint64_t bytes); static int (*before_open)(void);
 #define STEP(what, k, n) do { if (at_step) at_step(what, k, n); } while (0)
-static int (*room_for)(uint64_t bytes); /* quasar_gen: is there memory for the next area? Not 0: no, and it has said so */
+static uint64_t later_mats; /* quasar_gen: bytes that the sessions still to come read with every token */ static int (*room_for)(uint64_t bytes); /* quasar_gen: is there memory for the next area? Not 0: no, and it has said so */
 #ifndef RAW_ACT /* steps_gen: by its own matrices */
 #define RAW_ACT ((uint32_t)align128(262144ull + 8ull)) /* BF16 and F32 inputs stage 4096 bytes per 32 */
 #endif
@@ -193,14 +194,38 @@ static int qsetup(const char *so, const char *pack, int cap_test) {
 #ifdef SC3_DFLASH2
     if (df2 && df2_own < 0 && !df2_tail) S.sz[3] += SC3_DF2_AREA;
 #endif
-    for (int i = 0; i <= n_ar; i++) { uint8_t **q = i < n_ar ? ar + i : S.b + 3; const uint64_t n = i < n_ar ? asz[i] : S.sz[3];
-        if (i == n_ar && s_fd >= 0) { *q = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, s_fd, 0); if (*q == MAP_FAILED) { fprintf(stderr, "the shared work area cannot be mapped\n"); return 1; } remote_register_buf(*q, (int)n, s_fd); break; } /* new, so all zero; as rpcmem_alloc does it */
-        if (room_for && room_for(n)) return 1;
-        STEP("allocate area", i, n); *q = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, (int)n); if (!*q) { fprintf(stderr, "rpcmem_alloc %d (%llu bytes) failed\n", i, (unsigned long long)n); return 1; } 
+    /* QUASAR_ALIGN: 1, the default from v81 on (NPU 2026-12-28): all weights begin on 2 MB (sc3_heap_2mb.h) and are asked for first, one process at a time; what every token reads before the experts, and while those are asked for, large blocks are held for what every token reads in the process that comes next. 2: a test, all of them shifted by 1 MB. 3, the default before v81 (NPU 2026-12-28): only the matrices, the drafter and the small matrix of the output layer, not the experts, since a token reads few of those, and large blocks are short; 4: the same, shifted. 0: as ever, by number */
+    int ord[AR_MAX + 1], n_hot = 0, two = 0; { const char *e = getenv("QUASAR_ALIGN"); two = !ext ? 0 : e ? atoi(e) : far_ok ? 1 : 3; if (two < 1 || two > 4) two = 0; } const int mats = two > 2; if (mats) two -= 2;
 #ifdef MOCK_QUASAR
-        if (getenv("MOCK_NOFILL") && n > 1u << 26) continue; /* the CPU stand-in: large new areas are empty pages, and writing zeros would take the memory for them */
+#define NOFILL(n) (getenv("MOCK_NOFILL") && (n) > 1u << 26) /* the CPU stand-in: large new areas are empty pages, and writing zeros would take the memory for them */
+#else
+#define NOFILL(n) 0
 #endif
-        { const int zero = !(cap_test && i && i < st_ar) && !(AR_EXPERTS(i) && i < n_ar); if (touch) touch(*q, n, zero); else if (zero) memset(*q, 0, n); } }
+#define ZERO(i) do { uint8_t *const q_ = (i) < n_ar ? ar[i] : S.b[3]; const uint64_t n_ = (i) < n_ar ? asz[i] : S.sz[3]; const int zero = !(cap_test && (i) && (i) < st_ar) && !(AR_EXPERTS(i) && (i) < n_ar); if (NOFILL(n_)) break; if (touch) touch(q_, n_, zero); else if (zero) memset(q_, 0, n_); } while (0)
+#ifdef SC3_DFLASH2
+#define DRAFTER(i) ((i) == df2_ar)
+#else
+#define DRAFTER(i) 0
+#endif
+#define ALWAYS(i) ((i) < n_ar && ((i) == 1 || (i) == ts_ar || DRAFTER(i)) && asz[i] >= EXT_UNIT)
+#define HOT(i) (ALWAYS(i) || (!mats && (i) < n_ar && AR_EXPERTS(i) && asz[i] >= EXT_UNIT))
+    int n_mat; { int k = 0; for (int i = 0; i <= n_ar; i++) if (two && ALWAYS(i)) ord[k++] = i; n_mat = k; for (int i = 0; i <= n_ar; i++) if (two && HOT(i) && !ALWAYS(i)) ord[k++] = i; n_hot = k; for (int i = 0; i <= n_ar; i++) if (!(two && HOT(i))) ord[k++] = i; }
+    const double t_ask = two ? h2_now() : 0; double t_have = t_ask; uint64_t hot = 0, whole = 0; int on2 = 0, held = 0, kept = 0, lent = 0; for (int k = 0; k < n_hot; k++) hot += asz[ord[k]]; const uint64_t hot_all = hot;
+    if (two) { STEP("wait until the other process has its memory", -1, 0); if (!h2_lock()) { printf("ALIGN %d: the heap is busy or missing, areas as they come\n", two); two = 0; } t_have = h2_now(); }
+    for (int k = 0; k <= n_ar; k++) { const int i = ord[k], much = two && k < n_hot; uint8_t **q = i < n_ar ? ar + i : S.b + 3; const uint64_t n = i < n_ar ? asz[i] : S.sz[3]; struct h2_free v = { 0, 0 };
+        if (i == n_ar && s_fd >= 0) { *q = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, s_fd, 0); if (*q == MAP_FAILED) { fprintf(stderr, "the shared work area cannot be mapped\n"); return 1; } remote_register_buf(*q, (int)n, s_fd); continue; } /* new, so all zero; as rpcmem_alloc does it */
+        if (two && !mats && k == n_mat && later_mats && h2_avail() > later_mats + hot + H2_KEEP) lent = h2_take((long)((later_mats + 1048575u) >> 20)) ? h2.n : 0; /* held until this process has asked for everything: else its states would use them up */
+        if (two && k == n_hot) { held = h2.n; if (mats && later_mats) kept = h2_keep_only(later_mats); else if (lent) h2_only(lent - 1); else h2_release(); } /* the rest uses up the loose pieces; large blocks for the sessions to come are held until this one has its experts */
+        if (room_for && room_for(n)) return 1;
+        if (much) { const int ok = h2_align(hot); on2 += ok && (two == 1 || h2_take(1)); hot -= n; v = h2_free(); }
+        STEP("allocate area", i, n); *q = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, (int)n); if (!*q) { fprintf(stderr, "rpcmem_alloc %d (%llu bytes) failed\n", i, (unsigned long long)n); return 1; }
+        if (much) { const long less = v.large - h2_free().large; const uint64_t cut = less > 0 ? (uint64_t)less * EXT_UNIT : 0u; whole += cut < n ? cut : n; }
+        if (!two || touch) ZERO(i); } /* aligned: after all have been asked for, since other processes wait for the heap; but a start at a set pace (he_start.h) takes and fills one area after the other */
+    if (two) { if (kept) h2_let_ask(); else h2_unlock(); /* kept: until this session has loaded (quasar_gen, h2_release()): while it reads the model's file, the file cache would take the blocks */ printf("ALIGN %d: %d of %d areas of weights %s, %.2f of %.2f GB cut from blocks of 2 MB and more; pieces held %d; %.2f GB kept for the parts to come: %s; waited %.2f s for the other process, asked for %.2f s\n", two, on2, n_hot, two == 1 ? "begin on 2 MB" : "are shifted by 1 MB on purpose", (double)whole / 1e9, (double)hot_all / 1e9, held, (double)later_mats / 1e9, kept || lent ? "yes" : "no", t_have - t_ask, h2_now() - t_have); }
+#undef HOT
+#undef ALWAYS
+    if (two && !touch) for (int i = 0; i <= n_ar; i++) if (i < n_ar || s_fd < 0) ZERO(i);
+#undef ZERO
 #ifdef SC3_DFLASH2
     if (df2_ar >= 0) { STEP("read the drafter into area", df2_ar, asz[df2_ar]); const int q = open(getenv("QUASAR_DFLASH"), O_RDONLY); uint64_t at = 0; ssize_t g; while (q >= 0 && at < asz[df2_ar] && (g = pread(q, ar[df2_ar] + at, asz[df2_ar] - at > 1u << 26 ? 1u << 26 : asz[df2_ar] - at, (off_t)at)) > 0) { at += (uint64_t)g; if (read_pace) read_pace((uint64_t)g); } if (q >= 0) close(q); if (at < 4096u) { printf("drafter: cannot read\n"); return 1; } memset(ar[df2_ar] + at, 0, asz[df2_ar] - at); { char why[200]; uint32_t mask; struct df2_head h; memcpy(&h, ar[df2_ar], sizeof h); /* the host has checked the file already (he_draft.h, dr_check) */ if (h.version != SC3_DF2_VERSION && !df2_fit(ar[df2_ar], at, h.vocab, 0, &mask, why, sizeof why)) { printf("drafter: %s\n", why); return 1; } } printf("DRAFTER %.1f MB in area %d\n", (double)at / 1e6, df2_ar); }
 #endif

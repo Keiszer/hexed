@@ -120,7 +120,7 @@ static struct shared {
     _Atomic uint32_t stop;
     _Atomic uint32_t full; uint32_t full_mb[2]; /* memory ran out while this part loaded; available, needed next */
     _Atomic uint64_t packed;    /* bytes of the weights that are in place */
-    uint32_t prof[MAX_S][1024][SC3_CHAIN_STAGES * SC3_PF_LAYERS + SC3_PF_SLOTS * SC3_PF_F]; double prof_us[MAX_S][1024]; uint32_t one_set; uint64_t one_did[2]; /* QUASAR_ONE: R of the token that runs, and what each session asked for */ /* --profile: ticks of every layer and stage, then the counters */
+    uint32_t prof[MAX_S][1024][SC3_CHAIN_STAGES * SC3_PF_LAYERS + SC3_PF_SLOTS * SC3_PF_F]; double prof_us[MAX_S][1024]; uint32_t one_set; uint64_t one_did[MAX_S]; /* QUASAR_ONE: R of the token that runs, and what each session asked for */ /* --profile: ticks of every layer and stage, then the counters */
     uint32_t pos, head, want, failed, n_prompt, longer, calm; /* calm: this check asks for SC3_FEW_CALM */ int32_t status; uint32_t aux, layer, top; double dsp[MAX_S], host[MAX_S]; float res[2][8192], scores[HE_VOCAB_MAX], prev[HE_VOCAB_MAX], high[HE_BLOCKS(HE_VOCAB_MAX)]; struct ts_was was; /* of scores. */ /* high: the highest of every 64 scores (he_row.h) */ uint32_t some; /* the 20 best scores of a row are enough for this answer (he_twostage.h) */ uint32_t n, pf, cut; /* pf: PF_* */
     struct { double sent, took, early; uint32_t how; } pk[MAX_S]; /* a session's last request, for the step log: us() when it was sent, us until its answer was seen, of that waiting for the session in front inside the engine; how: 1 the answer was there at wake-up, 2 it was watched for in vain and slept for */
     double done; /* when the last session had finished its part of a check */ _Atomic uint32_t soon[MAX_S]; uint32_t keep; double due[MAX_S]; uint64_t at[MAX_S]; /* early requests (early_on): keep is the count of the token that is on its way through the sessions, n, pos and head are set. Session k has sent its request for count soon[k] and expects to be done at due[k], which the session behind it reads, and its residual stays in the work area they share; at: where each session looks for it */
@@ -204,7 +204,7 @@ static int packet_fast(uint32_t op, uint32_t token, uint32_t pos, uint32_t flags
     if (!rc) { rc = AEE_EWOULDBLOCK; if (m > 0) { sleep_until(t0 + est_sleep(m)); for (late = 1; (rc = dspqueue_read_noblock(S.q, &fl, 0, &nb, NULL, sizeof *rsp, &len, (uint8_t *)rsp)) == AEE_EWOULDBLOCK && us() - t0 < pk_watch(m); late = 0) relax(); }
         pk_vain = rc == AEE_EWOULDBLOCK; if (pk_vain) rc = dspqueue_read(S.q, &fl, 0, &nb, NULL, sizeof *rsp, &len, (uint8_t *)rsp, 20000000u); }
     if (rc || len != sizeof *rsp) { printf("TRANSPORT_FAIL op=%u rc=%d\n", op, rc); lost(); }
-    if (op == SC3_OP_QWEN4_CHAIN && n == 1u) { one_note(q.R, rsp->reserved[3]); if (g_me < 2) sh->one_did[g_me] = rsp->reserved[3]; }
+    if (op == SC3_OP_QWEN4_CHAIN && n == 1u) { one_note(q.R, rsp->reserved[3]); sh->one_did[g_me] = rsp->reserved[3]; }
     last_host = us() - t0; pk_note(t0, last_host, early ? (double)rsp->reserved[1] / 19.2 : 0, late && est_sleep(m) > 0, pk_vain && m > 0); last_dsp = (double)rsp->dsp_ticks / 19.2; if (rsp->reserved[4] == SC3_EARLY_DID) early_knows = 1; if (rsp->reserved[5] == SC3_ROWS_DID) late_knows = 1;
     if (early) { early_took = (double)rsp->reserved[1] / 19.2; last_host -= early_took; last_dsp -= early_took; } /* that was the other session's time */
     if (rsp->status != SC3_ST_NOT_READY) { /* slept too long: the NPU's own time, which does not depend on when we woke up, instead of forgetting the estimate. Without one there is nothing to tell the next session, which then sends nothing ahead, and so on down the chain (8 Elite, four sessions: 336 of 600 requests sent ahead, now 597; 41.2 -> 40.7 ms a token) */
@@ -482,18 +482,22 @@ static int room_guard(uint64_t n) {
     if (!atomic_load(&sh->full)) { sh->full_mb[0] = (uint32_t)(a / 1000000u); sh->full_mb[1] = (uint32_t)((n + ROOM_FLOOR) / 1000000u); atomic_store(&sh->full, (uint32_t)g_me + 1u); }
     return 1;
 }
+static uint64_t mats_behind(void);
 static int session_open(const char *so, const char *pack) {
     at_step = hg_step; before_open = hg_before_open; if (hg.touch > 0) touch = hg_touch; if (hg.read > 0) { read_pace = hg_read; sc3_ql_rate(hg.read); } hg_step("ask the NPU's driver for a session, layers from", g_lo[g_me], 0);
     struct remote_rpc_effective_domain_id q = { .domain_name = (char *)(far_ok ? "nsp1000" : "cdsp"), .domain_name_len = far_ok ? 7 : 4, .session_id = 0 }; if (remote_session_control(FASTRPC_GET_EFFECTIVE_DOMAIN_ID, &q, sizeof q) || !q.effective_domain_id) { if (far_ok) { printf("no effective domain\n"); return 1; } q.effective_domain_id = CDSP_DOMAIN_ID; } /* drivers of older chips may not know the question */
-    dom = q.effective_domain_id; ext = 1; lean = 1; struct remote_rpc_control_unsigned_module um = { .domain = dom, .enable = 1 }; if (remote_session_control(DSPRPC_CONTROL_UNSIGNED_MODULE, &um, sizeof um)) { printf("unsigned module refused\n"); return 1; }
+    dom = q.effective_domain_id; ext = 1; lean = 1; later_mats = mats_behind(); struct remote_rpc_control_unsigned_module um = { .domain = dom, .enable = 1 }; if (remote_session_control(DSPRPC_CONTROL_UNSIGNED_MODULE, &um, sizeof um)) { printf("unsigned module refused\n"); return 1; }
     rpcmem_init(); const int rc = qsetup(so, pack, 0); if (!rc) pack_note(); if (g_planned) printf("PLANNED at most %.3f GB\n", (double)(g_planned + S.sz[3]) / 1e9); return rc;
 }
 /* One work area for all sessions, made before their processes part. Tokens and batches pass through the sessions one after the other, and the engine writes back and forgets
- * what it cached of the area before it answers. So the residual of a batch also stays where it is. From the heap that rpcmem_alloc uses, too. */
+ * what it cached of the area before it answers. So the residual of a batch also stays where it is. From the heap that rpcmem_alloc uses, too.
+ * QUASAR_ALIGN_WORK=1, the default (NPU 2026-12-28: reading 2 % faster on v81, 1.5 % on v79): it begins on 2 MB in physical memory (sc3_heap_2mb.h); 2: a test, shifted by 1 MB on purpose; 0: as it comes. The heap's lock is gone before the processes part. */
 #define HEAP "/dev/dma_heap/system"
 static int share_area(uint32_t voc) {
     const int h = open(HEAP, O_RDONLY | O_CLOEXEC); struct dma_heap_allocation_data a = { .len = s_bytes(voc), .fd_flags = O_RDWR | O_CLOEXEC }; if (h < 0) return 1;
-    const int bad = ioctl(h, DMA_HEAP_IOCTL_ALLOC, &a); close(h); if (bad) return 1;
+    const char *const e = getenv("QUASAR_ALIGN_WORK"); const int two = e ? atoi(e) : 1, may = (two == 1 || two == 2) && h2_lock(), ok = may && h2_align(a.len) && (two == 1 || h2_take(1));
+    const int bad = ioctl(h, DMA_HEAP_IOCTL_ALLOC, &a); close(h); if (may) h2_unlock(); if (bad) return 1;
+    if (e && two) fprintf(stderr, "ALIGN WORK %d: the work area of %.2f GB %s\n", two, (double)a.len / 1e9, !ok ? "is where it came" : two == 1 ? "begins on 2 MB" : "is shifted by 1 MB on purpose");
     s_fd = (int)a.fd; s_voc = voc; return 0;
 }
 #ifdef SC3_DF2_OWN
@@ -544,7 +548,7 @@ static void session_main(const char *so, const char *pack, const char *head) { /
     head_dir = last ? head : NULL; if (session_open(so, pack)) { fflush(stdout); _exit(1); }
     if (VOC > HE_VOCAB_MAX || picks_open(sh->n_prompt)) _exit(1);
     if (!last && hg_wait("rest after the start of this part, seconds:", hg.rest)) _exit(1);
-    hg_step("this part has started", -1, 0); say(&sh->up, (uint32_t)k + 1u); if (g_power_load >= 0) { if (await(&sh->up, (uint32_t)NS)) _exit(1); power_run(); } struct sc3_rsp r; struct he_est wait = { 0 }; uint8_t *b = S.b[3]; float *res = (float *)(b + SC3_HC_RES_OFF(H)), *res2 = (float *)(b + SC3_HC_TOK_OFF(H)); const float *lg = (const float *)(b + SC3_HEAD_LOGITS_OFF(H)), *lg2 = (const float *)(b + SC3_HEAD_TOK_OFF(H));
+    h2_release(); hg_step("this part has started", -1, 0); say(&sh->up, (uint32_t)k + 1u); if (g_power_load >= 0) { if (await(&sh->up, (uint32_t)NS)) _exit(1); power_run(); } struct sc3_rsp r; struct he_est wait = { 0 }; uint8_t *b = S.b[3]; float *res = (float *)(b + SC3_HC_RES_OFF(H)), *res2 = (float *)(b + SC3_HC_TOK_OFF(H)); const float *lg = (const float *)(b + SC3_HEAD_LOGITS_OFF(H)), *lg2 = (const float *)(b + SC3_HEAD_TOK_OFF(H));
     uint32_t n_early = 0, n_late = 0, n_first = 0, n_unsaid = 0; /* early requests that went through, and those that came too early; steps without one: the session in front was done before the time to send it, or had no estimate */ sh->at[k] = SC3_EARLY_OFF(H);
     for (uint32_t n = 1;; n++) {
         int soon = 0, soon_st = 0; const int w_ = early_may() && early_knows ? await_early(&sh->go[k], n, &wait) : await_soon(&sh->go[k], n, &wait);
@@ -723,6 +727,11 @@ static int split(int want, uint64_t hb, const uint64_t *lb, const uint64_t *nb, 
 /* ---- memory a model needs ---- */
 static struct { uint64_t hb, lb[N_LAYER], nb[N_LAYER], sb[N_LAYER], x[N_LAYER][4]; uint8_t nx[N_LAYER]; } sz; /* the output layer; per layer: weights, ordinary memory with its state, the state alone, the tensors of experts */
 static struct hp_model hpm;
+static uint64_t mats_behind(void) { /* bytes of the matrices that every token reads, of the sessions behind this one, in whole 2 MB: they load later */
+    uint64_t all = 0; for (int k = g_me + 1; k < NS; k++) { uint64_t z = k == NS - 1 ? sz.hb : 0; for (int b = g_lo[k]; b <= g_hi[k]; b++) z += sz.nb[b] - sz.sb[b]; all += (z / (2ull << 20) + 2u) * (2ull << 20); }
+    static const char *const with_head[] = { "QUASAR_TWO_STAGE", "QUASAR_DFLASH" }; for (int i = 0; i < 2 && g_me < NS - 1; i++) { struct stat st; const char *f = getenv(with_head[i]); if (f && *f && !stat(f, &st)) all += ((uint64_t)st.st_size / (2ull << 20) + 2u) * (2ull << 20); } /* both lie in the last session */
+    return all;
+}
 static int sizes(const char *model, int compact) { /* every tensor is checked and the memory added up before anything touches the DSP */
     static struct sc3_ql_ent q[1024]; char e[600]; if (sc3_ql_open(model, compact, e, sizeof e)) return refuse("--model: %s", e);
     const int hn = sc3_ql_list(-1, -1, q, 1024, e, sizeof e); if (hn < 0) return refuse("--model: %s", e); if (hn != 4) return refuse("--model: %d tensors in the output layer, expected 4", hn);
@@ -933,14 +942,15 @@ static int no_start(int k) { /* session k did not: its own reason if memory ran 
 /* QUASAR_ONE=FILE: code asked for ahead (SC3_ONE_CODE) against not, in one load; with QUASAR_ONE_BIT=65536 the experts' slots at 16 KB (SC3_ONE_EVEN) against not, both with code asked for ahead. The prompt goes in batches up to each place of QUASAR_ONE_AT; there the state is marked, and the next QUASAR_ONE_TOKENS tokens go in one at a time,
  * QUASAR_ONE_ROUNDS times from that same state. The bit changes from token to token, the other way round after every eight; rounds 0, 3, 4, 7 .. have one order, 1, 2, 5, 6 .. the other, so every token runs with and without it on
  * the same state. All rounds must give the same scores: compared by sums over all of a token's scores. FILE: 8 words ('ONE1', places, tokens, rounds, layers and stages of a session, 0, 0), then for each token u32 place, round,
- * position, set, u64 sum of the scores, u64 rsp.reserved[3] of both sessions, f64 us on the DSP of both, u32 ticks[2][layers][stages]. A script reads it. */
+ * position, set, u64 sum of the scores, u64 rsp.reserved[3] of both sessions, f64 us on the DSP of both, u32 ticks[2][layers][stages]. A script reads it.
+ * With more than two sessions the seventh word is their number and each token has that many of the last three. */
 static uint32_t one_num(const char *e, uint32_t d) { const char *v = getenv(e); return v ? (uint32_t)strtoul(v, NULL, 10) : d; }
 static int one_rounds(uint32_t *pos) {
     const uint32_t N = one_num("QUASAR_ONE_TOKENS", 448u), K = one_num("QUASAR_ONE_ROUNDS", 4u), nv = VOC, W = SC3_CHAIN_STAGES * SC3_PF_LAYERS; uint32_t at[4], places = 0; const uint32_t bit = one_num("QUASAR_ONE_BIT", SC3_ONE_CODE), with = bit | SC3_ONE_CODE, without = bit == SC3_ONE_CODE ? 0u : SC3_ONE_CODE; if (bit != SC3_ONE_CODE && bit != SC3_ONE_EVEN) return refuse("QUASAR_ONE_BIT: 32768 or 65536"); const char *e = getenv("QUASAR_ONE_AT"); if (!e) e = "1920,7872";
     while (*e && places < 4u) { char *z; at[places++] = (uint32_t)strtoul(e, &z, 10); if (z == e || (*z && *z != ',')) return refuse("QUASAR_ONE_AT: places with commas"); e = *z ? z + 1 : z; }
     uint32_t need = *pos; for (uint32_t p = 0; p < places; p++) { if (at[p] < need + 4u || at[p] % 16u) return refuse("QUASAR_ONE_AT: multiples of 16, behind the tokens of the place before"); need = at[p] + N; }
-    if (NS != 2 || !g_batch || !places || !N || N % 16u || N > 1024u || K < 2u || K % 2u || need > g_nids) return refuse("QUASAR_ONE needs two sessions, batches, tokens in sixteens up to 1,024, an even number of rounds and a text of %u tokens", need);
-    FILE *f = fopen(getenv("QUASAR_ONE"), "wbx"); uint64_t *sum = malloc((size_t)N * 8u); const uint32_t h[8] = { 0x31454E4Fu, places, N, K, SC3_PF_LAYERS, SC3_CHAIN_STAGES, 0, 0 }; int rc = !f || !sum || fwrite(h, 4, 8, f) != 8; uint32_t odd = 0;
+    if (!g_batch || !places || !N || N % 16u || N > 1024u || K < 2u || K % 2u || need > g_nids) return refuse("QUASAR_ONE needs batches, tokens in sixteens up to 1,024, an even number of rounds and a text of %u tokens", need);
+    FILE *f = fopen(getenv("QUASAR_ONE"), "wbx"); uint64_t *sum = malloc((size_t)N * 8u); const uint32_t h[8] = { 0x31454E4Fu, places, N, K, SC3_PF_LAYERS, SC3_CHAIN_STAGES, NS > 2 ? (uint32_t)NS : 0u, 0 }; int rc = !f || !sum || fwrite(h, 4, 8, f) != 8; uint32_t odd = 0;
     pre_end(); sh->want = 1u; /* the reader ahead cannot go back; all scores, not only the highest */
     for (uint32_t p = 0; !rc && p < places; p++) {
         while (!rc && !g_stop && *pos < at[p]) { uint32_t m = at[p] - *pos; if (m > g_batch) m = g_batch; if (batch_in(g_ids + *pos, m, *pos)) rc = 1; else *pos += m; }
@@ -949,10 +959,12 @@ static int one_rounds(uint32_t *pos) {
             hs->h.tokens = at[p]; if (k && (st = hs_run(HS_BACK)) != 0) { refuse("QUASAR_ONE: back to %u: %s", at[p], hs_why(st)); rc = 1; break; }
             last_three(win, g_ids, at[p]); const uint32_t turn = (k + 1u) >> 1 & 1u; uint32_t d = 0;
             for (uint32_t i = 0; !rc && i < N && !g_stop; i++) {
-                const uint32_t q = at[p] + i; sh->one_set = (i ^ i >> 3 ^ turn) & 1u ? with : without; sh->one_did[0] = sh->one_did[1] = 0u; if (tokens_in(g_ids + q, 1, q, 1)) { rc = 1; break; }
+                const uint32_t q = at[p] + i; sh->one_set = (i ^ i >> 3 ^ turn) & 1u ? with : without; memset(sh->one_did, 0, sizeof sh->one_did); if (tokens_in(g_ids + q, 1, q, 1)) { rc = 1; break; }
                 const uint64_t v = hs_sum(sh->scores, (size_t)nv * 4u, 0); if (!k) sum[i] = v; else d += sum[i] != v;
-                const uint32_t a[4] = { p, k, q, sh->one_set }; const uint64_t b[3] = { v, sh->one_did[0], sh->one_did[1] }; const double u[2] = { sh->prof_us[0][q % 1024u], sh->prof_us[1][q % 1024u] };
-                if (fwrite(a, 4, 4, f) != 4 || fwrite(b, 8, 3, f) != 3 || fwrite(u, 8, 2, f) != 2 || fwrite(sh->prof[0][q % 1024u], 4, W, f) != W || fwrite(sh->prof[1][q % 1024u], 4, W, f) != W) { refuse("QUASAR_ONE: disk full"); rc = 1; }
+                const uint32_t a[4] = { p, k, q, sh->one_set }; int bad = fwrite(a, 4, 4, f) != 4 || fwrite(&v, 8, 1, f) != 1 || fwrite(sh->one_did, 8, (size_t)NS, f) != (size_t)NS;
+                for (int j = 0; j < NS; j++) bad |= fwrite(&sh->prof_us[j][q % 1024u], 8, 1, f) != 1;
+                for (int j = 0; j < NS; j++) bad |= fwrite(sh->prof[j][q % 1024u], 4, W, f) != W;
+                if (bad) { refuse("QUASAR_ONE: disk full"); rc = 1; }
             }
             if (d) odd++;
             if (k && !rc && !g_stop) printf("ONE place %u round %u: %u of %u tokens with other scores than round 0\n", at[p], k, d, N);
@@ -1216,7 +1228,7 @@ int main(int argc, char **argv) {
     if (session_open(lib, pk[0]) || PL < 0) { const int why0 = no_start(0); g_armed = 0; pre_end(); return finish(why0); }
     if (picks_open(g_nids)) { fprintf(stderr, "quasar_gen: cannot create the picks file\n"); g_armed = 0; pre_end(); return finish(1); }
     if (hg_wait("rest after the start of this part, seconds:", hg.rest)) { g_armed = 0; pre_end(); return finish(130); }
-    hg_step("this part has started", -1, 0); sh->at[0] = SC3_EARLY_OFF(H); say(&sh->up, 1); if (await(&sh->up, (uint32_t)NS)) rc = no_start(1); else power_run();
+    h2_release(); hg_step("this part has started", -1, 0); sh->at[0] = SC3_EARLY_OFF(H); say(&sh->up, 1); if (await(&sh->up, (uint32_t)NS)) rc = no_start(1); else power_run();
     if (!rc) ea_start();
 #ifdef HEXED_ENGINE
     if (!rc) rc = hx_serve(nv);
