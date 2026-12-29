@@ -15,7 +15,7 @@ hexed is experimental. **Save your work before you use it.**
 ## What does not run
 
 - Snapdragon 8 Gen 2 and 8 Gen 3, Windows, Android.
-- Snapdragon X, first generation (Hexagon v73): only with an engine built from the source; packages hold none. Tried on one laptop with Quasar IQ3_S only, and without drafting. On that laptop the NPU opened at most 8 processes, and the system's `cdsprpcd` holds one of them (the SDK lists 11 for this chip), so the engine plans with 7 while it runs: up to 65,536 tokens of context with prompt batches of 4,096, 131,072 with 2,048. `hexed-room` stops it until hexed closes, then 8: 131,072 with batches of 4,096.
+- Snapdragon X, first generation (Hexagon v73): only with an engine built from the source; packages hold none. Tried on one laptop with Quasar IQ3_S only; drafting on short answers and one of 3,000 tokens. On that laptop the NPU opened at most 8 processes, and the system's `cdsprpcd` holds one of them (the SDK lists 11 for this chip), so the engine plans with 7 while it runs: up to 65,536 tokens of context with prompt batches of 4,096, 131,072 with 2,048. `hexed-room` stops it until hexed closes, then 8: 131,072 with batches of 4,096.
 - Other X2 chips than the one tested are untested.
 - On the X2, drafting with a drafter needs exactly two NPU sessions; with a model split over more, hexed writes without it. On the 8 Elite
   drafting is new and has had little testing.

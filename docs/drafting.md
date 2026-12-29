@@ -7,7 +7,7 @@ those it agrees with. Checking five tokens at once takes less than twice as long
 exactly the chance the main model gives it. All sampling settings of a request still count.
 
 Drafting is **off** unless a drafter is set. It works for one model so far: Quasar, on the Snapdragon X2 Elite and, new in `v0.1.0-pre.4` and
-little tested, on the [8 Elite](#snapdragon-8-elite).
+little tested, on the [8 Elite](#snapdragon-8-elite) and the [first-generation Snapdragon X](#snapdragon-x-first-generation).
 
 ## Models
 
@@ -116,6 +116,21 @@ needs a chance of at least 40 % to be kept, all further ones together at least 2
 
 Set it up as above; a 4-bit drafter is recommended (less memory, faster drafts). hexed splits the model over more NPU sessions there and drafts all the same.
 One figure so far, from a test build of pre.4's engine (IQ2_XXS, one coding prompt, one start): 44.7 tokens per second; without a drafter it writes 24.4.
+
+## Snapdragon X, first generation
+
+Only with an engine built from the source (`SC3_DSP=v73 SC3_QWEN4_QUASAR=1`). Set it up as above; the 4-bit drafter is as good there and drafts faster (5 instead of 8 ms).
+On a Lenovo Yoga Slim 7x (X1E80100, IQ3_S, temperature 0, 2026-12-29), tokens per second:
+
+| Text | Without a drafter | With the 4-bit drafter |
+|---|---|---|
+| Code, 200 tokens | 16.6 | 29.2 |
+| Explanation, 200 tokens | 16.5 | 22.3 |
+| Story, 200 tokens | 16.7 | 18.0 |
+| Maths, 200 tokens | 16.6 | 29.2 |
+| After a prompt of 3,947 tokens, 3,000 tokens | 15.7 (256 tokens) | 24.1 |
+
+A check of n tokens takes about 73 + 13 n ms there, a single token 63, so the limits of the X2 Elite fit (other limits, tried on the four texts, were within 4 % of them).
 
 ## Benchmarks
 

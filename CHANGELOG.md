@@ -2,6 +2,12 @@
 
 Earlier history is not published.
 
+## Unreleased
+
+- Quasar on the first-generation Snapdragon X (Hexagon v73), experimental: on a Lenovo Yoga Slim 7x with IQ3_S about 16 tokens per second, 24 with a drafter, and prompts at about 660 tokens per second. Only with an engine built from the source (`SC3_DSP=v73 SC3_QWEN4_QUASAR=1`). Its NPU gives the engine 7 sessions, 8 under `hexed-room`, which stops `cdsprpcd` until hexed closes: contexts up to 131,072 tokens with prompt batches of 4,096.
+- On v73 the fast IQ3 and IQ2 kernels (761, 762, 765 to 769) and integer prompt batches work, too: their hand-scheduled loops are built with packets split for v73's one vector shift a
+  packet, and v73's matrix unit, which keeps one bank of zero points instead of four, gets each bank right before it is used. With that, drafting works there.
+
 ## v0.1.0-pre.5.1
 
 - Repaired: after a change of the power profile, the threads that keep the chosen cores awake could lose their own
@@ -22,7 +28,6 @@ Earlier history is not published.
   all of them; `f16` is for reference. New setting `cache-rotation`.
 - Repaired: on the 8 Elite, Qwen3 1.7B with an `f16` cache did not start at 32,768 tokens.
 - A model's start token is put before a prompt once.
-- Quasar on the first-generation Snapdragon X (Hexagon v73), experimental: about 14 tokens per second with IQ3_S on a Lenovo Yoga Slim 7x. Only with an engine built from the source (`SC3_DSP=v73 SC3_QWEN4_QUASAR=1`). Its NPU gives the engine 7 sessions, 8 under `hexed-room`, which stops `cdsprpcd` until hexed closes: contexts up to 131,072 tokens with prompt batches of 4,096.
 
 ## v0.1.0-pre.4
 
