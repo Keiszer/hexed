@@ -41,7 +41,7 @@ fi
 #                                 library (SC3_UNIVERSAL=1), too; Qwen3 gives the same tokens at the same speed
 #                                 with them (2026-12-25-a1-q3uni-dev).
 #   SC3_DSP=v81|v79|v73           the DSP to build for (default v81: Snapdragon X2). v79: Snapdragon 8 Elite, v73: Snapdragon X, first
-#                                 generation. Not run on such devices yet, only in the simulator (docs/development.md).
+#                                 generation. v73 runs Quasar on a Yoga Slim 7x (docs/development.md).
 SC3_DSP=${SC3_DSP:-v81}
 case $SC3_DSP in
   v81|v79) ;;

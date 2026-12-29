@@ -1,4 +1,4 @@
-/* Times one weight matrix through the engine's own sc3_qk_start / sc3_qk_finish (sc3_quasar_kern.c, unchanged) on 8 threads.
+/* Times one weight matrix through the engine's own sc3_qk_start / sc3_qk_finish (sc3_quasar_kern.c, unchanged) on 8 threads (KB_THREADS=4, for v73: its eight shares in pairs on four).
  * Buffer: [weights][K floats x][R floats out], each part aligned to 4096. DSP setup is copied from m2_impl.c. */
 #include <AEEStdErr.h>
 #include <HAP_farf.h>
@@ -19,6 +19,9 @@ struct kb { int dummy; };
 AEEResult kb_iface_open(const char *uri, remote_handle64 *h) { (void)uri; struct kb *p = calloc(1, sizeof *p); if (!p) return AEE_ENOMEMORY; *h = (remote_handle64)p; return AEE_SUCCESS; }
 AEEResult kb_iface_close(remote_handle64 h) { free((void *)h); return AEE_SUCCESS; }
 static int m2_vtcm_release_cb(unsigned int rctx, void *state) { (void)rctx; (void)state; return 0; }
+#ifndef KB_THREADS
+#define KB_THREADS 8
+#endif
 static uint8_t stk[8][32768] __attribute__((aligned(128)));
 static struct sc3_qk_job J; static uint32_t passes, staged, windows; enum { MAXWIN = 128 }; static uint64_t W0[MAXWIN][8], W1[MAXWIN][8], PC[MAXWIN], PT[MAXWIN]; static _Atomic uint32_t arrived; static _Atomic int bad; static uint64_t S0[8], S1[8];
 #ifdef SC3_TWO_TOK /* mode bit 16: two tokens per pass; bit 17: one token, the second input. The second input and result follow the page of times. */
@@ -29,22 +32,30 @@ static int kb_finish(const struct sc3_qk_job *j, dma_ring *r, uint32_t t) { if (
 #define kb_start sc3_qk_start
 #define kb_finish sc3_qk_finish
 #endif
-static void meet(uint32_t n) { atomic_fetch_add(&arrived, 1); const uint64_t t = qurt_timer_get_ticks(); while (atomic_load(&arrived) < 8u * n && !atomic_load(&bad)) if (QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t) > 5000000ull) atomic_store(&bad, 77); }
+static void meet(uint32_t n) { atomic_fetch_add(&arrived, 1); const uint64_t t = qurt_timer_get_ticks(); while (atomic_load(&arrived) < (uint32_t)KB_THREADS * n && !atomic_load(&bad)) if (QURT_TIMER_TIMETICK_TO_US(qurt_timer_get_ticks() - t) > 5000000ull) atomic_store(&bad, 77); }
 static void work(void *arg) {
     const uint32_t t = (uint32_t)(uintptr_t)arg; uint32_t m = 0; void *mem = memalign(128, gg_ring_sizeof(256)); if (!mem) { atomic_store(&bad, 12); return; }
     qurt_hvx_lock(QURT_HVX_MODE_128B); dma_ring *r = gg_ring_init(mem, 256); struct sc3_qk_job j = J; j.reuse = 0;
     meet(++m); S0[t] = qurt_timer_get_ticks();
     for (uint32_t p = 0; p < staged && !atomic_load(&bad); p++) { /* staging the input every pass; the first one warms up */
+#if KB_THREADS < 8 /* the shares of a pair wait for their transfers one after the other: the input first, then the rows as in the windows */
+        for (uint32_t s = t; s < 8u; s += (uint32_t)KB_THREADS) { const int e = kb_start(&j, r, s); if (e) atomic_store(&bad, e); sc3_qk_cancel(&j, r); }
+        meet(++m); if (atomic_load(&bad)) break;
+        struct sc3_qk_job k = j; k.reuse = 1; for (uint32_t s = t; s < 8u; s += (uint32_t)KB_THREADS) { int e = kb_start(&k, r, s); if (!e) e = kb_finish(&k, r, s); if (e) atomic_store(&bad, e); }
+        meet(++m);
+#else
         int e = kb_start(&j, r, t); if (e) atomic_store(&bad, e); meet(++m); if (atomic_load(&bad)) break;
-        e = kb_finish(&j, r, t); if (e) atomic_store(&bad, e); meet(++m); if (p == 0) S0[t] = qurt_timer_get_ticks(); }
+        e = kb_finish(&j, r, t); if (e) atomic_store(&bad, e); meet(++m);
+#endif
+        if (p == 0) S0[t] = qurt_timer_get_ticks(); }
     S1[t] = qurt_timer_get_ticks(); j.reuse = 1;
     for (uint32_t w = 0; w < windows && !atomic_load(&bad); w++) { /* short windows, each with its own time and thread 0's cycle count: the clock can drop for a few ms at a time */
         meet(++m); const uint64_t c = t ? 0 : HAP_perf_get_pcycles(); W0[w][t] = qurt_timer_get_ticks();
-        for (uint32_t p = 0; p < passes && !atomic_load(&bad); p++) { int e = kb_start(&j, r, t); if (!e) e = kb_finish(&j, r, t); if (e) atomic_store(&bad, e); }
+        for (uint32_t p = 0; p < passes && !atomic_load(&bad); p++) { for (uint32_t s = t; s < 8u; s += (uint32_t)KB_THREADS) { int e = kb_start(&j, r, s); if (!e) e = kb_finish(&j, r, s); if (e) atomic_store(&bad, e); } }
         W1[w][t] = qurt_timer_get_ticks(); if (!t) { PC[w] = HAP_perf_get_pcycles() - c; PT[w] = W1[w][0] - W0[w][0]; } }
     qurt_hvx_unlock(); free(mem);
 }
-static uint64_t window(const uint64_t *a, const uint64_t *b) { uint64_t lo = ~0ull, hi = 0; for (int i = 0; i < 8; i++) { if (a[i] < lo) lo = a[i]; if (b[i] > hi) hi = b[i]; } return QURT_TIMER_TIMETICK_TO_US(hi - lo); }
+static uint64_t window(const uint64_t *a, const uint64_t *b) { uint64_t lo = ~0ull, hi = 0; for (int i = 0; i < KB_THREADS; i++) { if (a[i] < lo) lo = a[i]; if (b[i] > hi) hi = b[i]; } return QURT_TIMER_TIMETICK_TO_US(hi - lo); }
 /* arg0 = R, arg1 = K, arg2 = passes per window | staged passes << 16 | windows << 32. After the results, aligned to 4096: per window { us, cycles of thread 0, us of thread 0 }. out0 = us of all windows, out1 = us of staged-1 passes with staging, out2 = error */
 AEEResult kb_iface_test(remote_handle64 handle, uint32 mode, uint32 fd, uint64 size, uint64 arg0, uint64 arg1, uint64 arg2, uint64 *out0, uint64 *out1, uint64 *out2, int32 *stage) {
     struct kb *h = (struct kb *)handle; if (!h || !out0 || !out1 || !out2 || !stage) return AEE_EBADPARM; *out0 = *out1 = *out2 = 0; *stage = 0;
@@ -82,7 +93,7 @@ AEEResult kb_iface_test(remote_handle64 handle, uint32 mode, uint32 fd, uint64 s
 #endif
     qurt_mem_cache_clean((qurt_addr_t)(d + xo), (qurt_size_t)(oo - xo), QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
     atomic_store(&arrived, 0); atomic_store(&bad, 0); int prio = qurt_thread_get_priority(qurt_thread_get_id()), made = 0; if (prio < 1) prio = 1; if (prio > 254) prio = 254; qurt_thread_t id[8];
-    for (int i = 0; i < 8; i++) { qurt_thread_attr_t a; qurt_thread_attr_init(&a); qurt_thread_attr_set_stack_addr(&a, stk[i]); qurt_thread_attr_set_stack_size(&a, sizeof stk[i]); qurt_thread_attr_set_priority(&a, prio); qurt_thread_attr_set_name(&a, "kbench");
+    for (int i = 0; i < KB_THREADS; i++) { qurt_thread_attr_t a; qurt_thread_attr_init(&a); qurt_thread_attr_set_stack_addr(&a, stk[i]); qurt_thread_attr_set_stack_size(&a, sizeof stk[i]); qurt_thread_attr_set_priority(&a, prio); qurt_thread_attr_set_name(&a, "kbench");
         if (qurt_thread_create(&id[i], &a, work, (void *)(uintptr_t)i)) { atomic_store(&bad, 6); break; } made++; }
     for (int i = 0; i < made; i++) { int s; qurt_thread_join(id[i], &s); }
     qurt_mem_cache_clean((qurt_addr_t)(d + oo), (qurt_size_t)(((R + 31u) & ~31u) * 4u), QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
