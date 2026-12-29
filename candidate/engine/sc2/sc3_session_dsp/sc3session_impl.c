@@ -2224,7 +2224,11 @@ static int sc3_p3_pool_init(struct sc3_ctx *c) {
         for (uint32_t i = 0; i < 8u - threads; i++) on[with[i][1]] = on[with[i][0]];
         (void)sc3_moeo_by_work(threads < 8u && !(c->hdr && c->hdr->power_mode >> 24 & 1u) ? on : NULL);
         sc3_gdn_by_work(threads < 8u && !(c->hdr && c->hdr->power_mode >> 27 & 1u) ? on : NULL, threads);
-        sc3_qk_by_work(threads < 8u ? on : NULL); /* GDN and attention: bits 25 and 26 for equal shares */ }
+        sc3_qk_by_work(threads < 8u ? on : NULL); /* GDN and attention: bits 25 and 26 for equal shares */
+#ifdef SC3_PP_SMALL
+        sc3_moef_by_work(threads < 8u && !(c->hdr && c->hdr->power_mode >> 28 & 1u) ? on : NULL); /* the experts of a check; bit 28: eight equal shares, for comparisons */
+#endif
+    }
 #endif
 #endif
     for (uint32_t i = 0; i < SC3_P3_NWORKERS; i++) {

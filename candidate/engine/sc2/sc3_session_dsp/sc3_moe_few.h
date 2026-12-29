@@ -49,6 +49,9 @@ struct sc3_moef {
     /* results */
     uint32_t ids[SC3_MOEF_M][SC3_MOEP_TOPK]; float wgt[SC3_MOEF_M][SC3_MOEP_TOPK], g[SC3_MOEF_M];
     /* state */
+#ifdef SC3_TWINS
+    uint32_t cnt[8]; atomic_uint ended, sums; /* pieces of each share, of gate and up as of down (sc3_moe_few_deal.h); shares whose down is done; the next part of the sums */
+#endif
     uint32_t ne, expert[SC3_MOEF_NE]; uint8_t users[SC3_MOEF_NE], user[SC3_MOEF_NE][SC3_MOEF_M]; /* the distinct experts in loading order; for each the results it gives: token * 8 + rank */
     uint32_t tight, nx, at_x[7], slot_b, sh_b, shd_b, act_x_b, act_h_b, o_sh, o_x, o_xf, o_lg, o_r, o_h, o_gu, o_dn, o_shd, need; /* o_shd: the shared down that is multiplied directly */
     struct { _Alignas(128) uint32_t due; } cw[8]; /* the thread's part of carry has not been waited for */
@@ -59,6 +62,9 @@ struct sc3_moef {
     struct { _Alignas(128) uint32_t i, k, first, helped; } ut[8][2]; /* a thread in these steps: its next piece, its stored shares taken; 1: asked for the experts' first pieces, 1: took a strip of thread 7 */
 #endif
 };
+#ifdef SC3_TWINS
+void sc3_moef_by_work(const uint8_t *thread); /* which thread carries each share: the experts are dealt out evenly among the threads; NULL: eight equal shares. Only while nobody works */
+#endif
 int sc3_moef_ok(struct sc3_moef *o);      /* 1 if the formats and the number of tokens fit; lays out the map */
 void sc3_moef_reset(struct sc3_moef *o);  /* before the threads start */
 /* SC3_FEW_CODE: asks for the code of this layer's kernels, which has left the cache since they ran last (first pieces took 3 to 5 us longer then, NPU 2026-12-27: about 200 ns a line of 128 bytes).

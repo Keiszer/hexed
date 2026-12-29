@@ -36,13 +36,14 @@ static void sc3_twin_thread(void *arg) {
 }
 /* How many threads compute, the session's own included: as many as there are vector units, at most eight; the host may ask for fewer, for tests (bits 8 to 15 beside the power mode).
  * Tried and dropped: eight threads that hand six units round (2026-12-26): as fast for single tokens, slower for prompts, and a system call for every hand-over. */
-/* Writing takes fewer threads than reading prompts. Eight shares on six threads: two threads carry two, four carry one, and all wait for the two. On five nobody carries more, and one thread less asks for memory:
- * on an AYN Odin 3 Portal (v79, IQ2_XXS, 2026-12-27) a token took 43.9 instead of 45.9 ms on the NPU, but a prompt batch 1,363 instead of 1,311. So the pool is made anew when single tokens follow a batch, and the other way round.
- * one = 1: for tokens written one or two at a time, and for checks of drafts, up to 8 tokens. The host may ask, for tests: bits 8 to 15 beside the power mode for everything, bits 16 to 23 for single tokens (6: as many as for batches) */
+/* Eight shares on six threads: two threads carry two, four carry one. While all shares were equal, everybody waited for those two, and writing was faster on five threads (2026-12-27: 43.9 instead of 45.9 ms a token).
+ * Since the experts are dealt out by work, for single tokens and for checks of drafts (sc3_moe_few_deal.h), the sixth thread pays: on an AYN Odin 3 Portal (v79, IQ2_XXS, 32k context, 2026-12-28) a token takes 0.2 to 0.5 ms less
+ * on the NPU, a check of 2 tokens 46.1 instead of 47.7 ms, of 8 tokens 77.8 instead of 84.9. And the pool stays the same between prompts and writing.
+ * one = 1: for tokens written one or two at a time, and for checks of drafts, up to 8 tokens. The host may ask, for tests: bits 8 to 15 beside the power mode for everything, bits 16 to 23 for single tokens (5: the pool is made anew when single tokens follow a batch, and the other way round) */
 static uint32_t g_share_now; static int g_share_prio;
 static uint32_t sc3_share_threads(const struct sc3_ctx *c, int one) {
     uint32_t n = (uint32_t)(qurt_hvx_get_units() >> 8) & 0xFFu; if (!n || n > 8u) n = 8u; const uint32_t m = c->hdr ? c->hdr->power_mode : 0u, w = m >> 8 & 0xFFu, s = m >> 16 & 0xFFu;
-    if (one && s && s < n) return s; if (one && s) return n; if (w && w < n) return w; return one && n == 6u ? 5u : n; }
+    if (one && s && s < n) return s; if (one && s) return n; return w && w < n ? w : n; }
 static int sc3_p3_pool_init(struct sc3_ctx *c); static void sc3_p3_pool_stop(struct sc3_ctx *c);
 /* before a request, while nobody works. 0; else there is no pool any more and the session is over */
 static int sc3_share_fit(struct sc3_ctx *c, int one) { const uint32_t n = sc3_share_threads(c, one); if (n == g_share_now) return 0; sc3_p3_pool_stop(c); g_share_now = n; const int rc = sc3_p3_pool_init(c); if (rc) c->pool_created = 0u; /* nobody left to wait for at the end; every step refuses without a full pool */ return rc; }
