@@ -2,6 +2,12 @@
 
 Earlier history is not published.
 
+## v0.1.0-pre.5.1
+
+- Repaired: after a change of the power profile, the threads that keep the chosen cores awake could lose their own
+  cores.
+- `HEXED_CORES` also takes a list of cores, such as `3,4,5` or `6-9`.
+
 ## v0.1.0-pre.5
 
 - While it answers, the engine picks up to four processor cores of one kind and keeps them out of deep sleep

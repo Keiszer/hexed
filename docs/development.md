@@ -606,8 +606,9 @@ While it answers, the engine works on up to four processor cores of one kind, fo
 - **Which ones:** the fastest kind that has at least two cores the user (`taskset`) and the power profile allow; those that share a cache first. Cores of one kind are within 10 % of the best of them by the kernel's `cpu_capacity`, or by the highest clock where the capacities say nothing. Kinds are never mixed, and a single prime core above the others (many phone chips) is left out. On the X2 Elite: 4 of 12 fast cores, in Power Saver the 2 that it leaves.
 - **When:** asked again before every request, so a change of the power profile counts from the next answer on. Loading a model uses all cores. hexed's server itself is not bound.
 - **Each process that runs a part of the model has cores of its own** among them (two of four, one of two). It watches for its answer, and two that watch on one core wait for each other's time slice. Helper threads of a request may use all chosen cores (`cores_helper()`): one that starts later would otherwise begin on the core of the thread that waits for it.
+- **A list of cores** (`HEXED_CORES=3,4,5`, `6-9`, `3,6-7`; one particular core: `3-3`, because `3` alone means at most three) takes exactly these, even of two kinds. A core that does not exist, is switched off or is not allowed at the start (Power Saver, `taskset`) is an error before anything is loaded, with the cores that are allowed. When a listed core is taken away while hexed runs, the engine chooses by the rule above from the next answer on, says so in its log, and goes back to the list when all of them are allowed again. An engine that is started anew in the meantime counts as a start.
 - **Kept awake:** a thread on each chosen core asks for a wake-up every 0.8 ms, so the core stays in light sleep (1 us to wake up instead of 500). Only while a request is at work; 0.3 % of the core, no rights needed. What it costs in battery power is not measured.
-- **Settings:** `HEXED_CORES` is `auto`, `off`, or how many cores at most (1 also takes a single prime core); in the settings file under `env`. `HEXED_CORES_AWAKE=0` lets them sleep. `HEXED_CORES=turns` is for tests: free, chosen, chosen and awake, one request each.
+- **Settings:** `HEXED_CORES` is `auto`, `off`, how many cores at most (1 also takes a single prime core), or a list; in the settings file under `env`. `HEXED_CORES_AWAKE=0` lets them sleep. `HEXED_CORES=turns` is for tests: free, chosen, chosen and awake, one request each.
 
 Measured from outside (threads moved by `a script not published`, one load, 2026-12-29, X2 Elite, QUASAR IQ3_S, 4 GHz limit, plugged in, two answers each, all texts equal). Tokens/s:
 
@@ -636,9 +637,13 @@ Then the engine by itself (`HEXED_CORES=turns`, `TURNS=1 a script not published`
 | Power Saver, three programs of 40 % beside it | off | 48.1 (0.89) | 48.9 (0.51) | 49.2 (0.41) |
 | the same | on | 105.5 (0.95) | 106.5 (0.80) | 107.2 (0.65) |
 
-9,343 tokens read, two passes each: full speed 3.94 and 4.03 s free, 4.17 and 3.94 chosen, 4.18 and 4.03 awake (together with the first load no difference); Power Saver 4.01 and 4.02 free, 4.19 and 4.19 chosen, 4.04 and 4.04 awake. Not measured: on battery, the Snapdragon 8 Elite, models of the general loader.
+9,343 tokens read, two passes each: full speed 3.94 and 4.03 s free, 4.17 and 3.94 chosen, 4.18 and 4.03 awake (together with the first load no difference); Power Saver 4.01 and 4.02 free, 4.19 and 4.19 chosen, 4.04 and 4.04 awake. Not measured: on battery, the Snapdragon 8 Elite.
 
-Test: `cli/quasar/test/cores_test.c` (13 made-up processors, a real request with a child process, 8 planted errors).
+The column "awake" is not the whole of it: with `turns`, only the first awake request had the waking threads on one core each. The later ones left them on all chosen cores, because `hc_move()` binds every thread and they did not bind themselves again; so a chosen core may have slept deeply. Without `turns` this happened only after the allowed cores had changed while the engine ran (another power profile). Repaired on 2026-12-29, not measured again.
+
+Gemma 4 26B (general loader, two processes, q8_0, one load, performance profile, two answers each): 42.2 and 42.7 tokens/s free, 43.1 and 43.0 chosen, 43.2 and 42.4 awake, equal texts; 11,217 tokens read at 695, 712 and 708 tokens/s.
+
+Test: `cli/quasar/test/cores_test.c` (13 made-up processors, a real request with a child process, lists of cores with one taken away and given back, 12 planted errors).
 
 ## Models of the universal loader in hexed
 
