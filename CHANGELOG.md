@@ -2,17 +2,25 @@
 
 Earlier history is not published.
 
-## Not in a release yet
+## v0.1.0-pre.6
+
+The 8 Elite programs of this version have not been run on an 8 Elite as built.
 
 - Each model has a settings file of its own (`configs/models`), with the options you last gave it; `--config NAME` picks
   one. A new model starts with hexed's defaults: model settings in `config.json` only count for the model named there.
-  Run on the 8 Elite; this version has not been run on the X2 Elite's NPU.
-- Each engine process gets a processor core of its own, from the next slower kind if the fastest has too few. This
-  repairs the loss of about 1 % with drafting on the 8 Elite (in the releases so far, `HEXED_CORES=4-7` avoids it).
+- Drafters and two-stage files that lie beside the model are found by themselves; `hexed summon` keeps all sizes of a
+  model and its drafters in one folder.
+- A model's own draft layer is used by default where the file has one (`--draft-mtp`; X2 Elite, not Quasar), and
+  `--draft-text` works for more models than Quasar. Both help where the answer is predictable, and the wording can
+  differ from an answer without them.
 - Models with experts that do not fit in memory can read some from the SSD (`--expert-ram`; not Quasar), and
-  `hexed brew MODEL.gguf --repack` writes a copy that reads them faster.
-- The short output layer (`--two-stage`) works with all models whose width fits, not only Quasar, with `top-k` up to
-  128, and `hexed brew MODEL.gguf --two-stage` makes its file.
+  `hexed brew MODEL.gguf --repack` writes a copy that reads them faster, for the chip of the machine.
+- NemoChonk runs through `hexed` (X2 Elite). How fast depends on `--expert-ram`.
+- The short output layer (`--two-stage`) works with all models whose width fits, with `top-k` up to 128 or `min-p`
+  alone, and `hexed brew MODEL.gguf --two-stage` makes its file.
+- Qwen3.8-27B reads and writes faster; some of its steps now use 8-bit weights (`HEXED_BYTES=no` switches that off).
+- Each engine process gets a processor core of its own. This repairs a loss of about 1 % with drafting on the 8 Elite.
+- With `hexed here --no-sandbox`, Pi's temporary files go to the disk when memory is short.
 
 ## v0.1.0-pre.5.1
 

@@ -1,8 +1,8 @@
 # Models
 
 The aim is to run a wide variety of GGUF models. `hexed` runs Quasar with its own engine, and other models through the universal loader, if it has the rules for their
-architecture (for example Gemma 4, LFM2.5, LFM3, Muse-Glimmer, Qwen2.5, Qwen3, Qwen3.8). `hexed describe FILE` says
-whether a file runs, and why not. The other models run without drafting, one conversation at a time, and few of them
+architecture (for example Gemma 4, LFM2.5, LFM3, Muse-Glimmer, NemoChonk, Qwen2.5, Qwen3, Qwen3.8). `hexed describe FILE` says
+whether a file runs, and why not. The other models run one conversation at a time, and few of them
 have been run through `hexed` on an NPU.
 
 ## What runs today

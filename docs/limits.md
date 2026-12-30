@@ -18,8 +18,9 @@ hexed is experimental. **Save your work before you use it.**
 - Other X2 chips than the one tested are untested.
 - On the X2, drafting with a drafter needs exactly two NPU sessions; with a model split over more, hexed writes without it. On the 8 Elite
   drafting is new and has had little testing.
-- Models other than Quasar run without drafting, one conversation at a time, and few have been run through `hexed` on
-  an NPU. `hexed describe FILE` says whether a file runs ([models.md](models.md)).
+- Models other than Quasar run one conversation at a time, draft only with their own draft layer or the text
+  (X2 Elite), and few have been run through `hexed` on an NPU. Follow-up questions with a draft layer have not been run
+  on an NPU. `hexed describe FILE` says whether a file runs ([models.md](models.md)).
 - The NPU takes one request at a time.
 
 ## Features with a catch

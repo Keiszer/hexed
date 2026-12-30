@@ -88,8 +88,8 @@ Still in the container:
 
 ```sh
 cd ~
-curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.5.1/hexed-v0.1.0-pre.5.1-linux-arm64.tar.gz
-tar -xzf hexed-v0.1.0-pre.5.1-linux-arm64.tar.gz
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.6/hexed-v0.1.0-pre.6-linux-arm64.tar.gz
+tar -xzf hexed-v0.1.0-pre.6-linux-arm64.tar.gz
 ~/hexed/hexed-engine --npu
 ```
 

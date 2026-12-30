@@ -62,10 +62,10 @@ curl -fsSL https://raw.githubusercontent.com/Keiszer/hexed/main/install.sh | sh
 **Or step by step,** with a version of your choice:
 
 ```sh
-curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.5.1/hexed-v0.1.0-pre.5.1-linux-arm64.tar.gz
-curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.5.1/hexed-v0.1.0-pre.5.1-linux-arm64.tar.gz.sha256
-sha256sum -c hexed-v0.1.0-pre.5.1-linux-arm64.tar.gz.sha256
-tar -xzf hexed-v0.1.0-pre.5.1-linux-arm64.tar.gz -C ~
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.6/hexed-v0.1.0-pre.6-linux-arm64.tar.gz
+curl -fLO https://github.com/Keiszer/hexed/releases/download/v0.1.0-pre.6/hexed-v0.1.0-pre.6-linux-arm64.tar.gz.sha256
+sha256sum -c hexed-v0.1.0-pre.6-linux-arm64.tar.gz.sha256
+tar -xzf hexed-v0.1.0-pre.6-linux-arm64.tar.gz -C ~
 ```
 
 **Updating:** unpacking over an earlier version works, and your settings in `configs` stay. An old `~/hexed/libsc3session-v79.so` is no longer used and may be deleted.
