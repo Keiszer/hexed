@@ -27,9 +27,12 @@ static bool plain(const std::string & s, const char * extra) {
     for (unsigned char c : s) if (!isalnum(c) && !strchr(extra, c)) return false;
     return !s.empty();
 }
-void check_repo_name(const std::string & id) {
+static bool repo_name(const std::string & id) {
     const size_t k = id.find('/'); const std::string a = id.substr(0, k), b = k == std::string::npos ? "" : id.substr(k + 1);
-    if (k == std::string::npos || !plain(a, "._-") || !plain(b, "._-") || a[0] == '.' || b[0] == '.' || a[0] == '-' || b[0] == '-' || id.find("..") != std::string::npos || id.size() > 200) throw Refusal("--hf takes UPLOADER/MODEL, not " + printable(id));
+    return k != std::string::npos && plain(a, "._-") && plain(b, "._-") && a[0] != '.' && b[0] != '.' && a[0] != '-' && b[0] != '-' && id.find("..") == std::string::npos && id.size() <= 200;
+}
+void check_repo_name(const std::string & id) {
+    if (!repo_name(id)) throw Refusal("--hf takes UPLOADER/MODEL, not " + printable(id));
 }
 // A name from the repository becomes a path here: it may not lead anywhere else, nor hide.
 static bool safe_name(const std::string & n) {
@@ -188,6 +191,30 @@ static void pause_for(int tries) { const int ms = getenv("HEXED_TEST_HUB") ? 50 
 // worth another try: the line or the server, not the request
 static bool passing(long status, const std::string & error) { return status >= 500 || status == 429 || status == 408 || (!error.empty() && error != "stopped"); }
 
+// What the repository says it was made from. These names become folders, so they are checked like one that was typed.
+static void read_relations(const json & j, Repo & r) {
+    static const std::regex name("dflash|draft|eagle|medusa|dspark|dspine|(^|[-_./])mtp([-_.]|$)", std::regex::icase), kind("draft|eagle|medusa|dflash|dspark", std::regex::icase);
+    const auto text = [](const json & o, const char * k) { return o.is_object() && o.contains(k) && o[k].is_string() ? o[k].get<std::string>() : std::string(); };
+    r.own = text(j, "id"); if (!repo_name(r.own)) r.own = r.id;
+    bool speculative = false; if (j.contains("tags") && j["tags"].is_array()) for (const auto & t : j["tags"]) {
+        if (!t.is_string()) continue;
+        std::string s = t; if (s == "draft-model" || s == "drafter") r.drafter = true; if (s == "speculative-decoding") speculative = true;
+        if (s.compare(0, 11, "base_model:")) continue;
+        s.erase(0, 11); const size_t k = s.find(':'); const std::string id = k == std::string::npos ? s : s.substr(k + 1);
+        if (!repo_name(id) || (!r.base.empty() && (id != r.base || !r.relation.empty()))) continue; // of several the first counts
+        r.base = id; if (k != std::string::npos) r.relation = s.substr(0, k);
+    }
+    if (r.relation == "drafter" || (speculative && std::regex_search(r.own, name))) r.drafter = true;
+    if (j.contains("config") && j["config"].is_object() && j["config"].contains("architectures") && j["config"]["architectures"].is_array()) for (const auto & a : j["config"]["architectures"]) if (a.is_string() && std::regex_search(a.get<std::string>(), kind)) r.drafter = true;
+    if (j.contains("gguf") && std::regex_search(text(j["gguf"], "architecture"), kind)) r.drafter = true;
+}
+bool Hub::about(const std::string & id, Repo & r) {
+    if (!repo_name(id)) return false;
+    std::string t; Answer a; for (int n = 0; n < 2; n++) { t.clear(); a = get(base + "/api/models/" + id, 0, [&](const char * p, size_t k) { t.append(p, k); return t.size() < (16u << 20); }); if (a.status == 200 && a.error.empty()) break; if (n || !passing(a.status, a.error)) return false; pause_for(0); }
+    const json j = json::parse(t, nullptr, false); if (!j.is_object()) return false;
+    r = Repo(); r.id = id; read_relations(j, r); return true;
+}
+
 Repo Hub::look(const std::string & id, const std::string & revision) {
     check_repo_name(id); if (!plain(revision, "._-/") || revision.find("..") != std::string::npos || revision[0] == '/') throw Refusal("--revision takes a branch, a tag or a commit");
     Repo r; r.id = id; r.revision = revision; std::string text; Answer a; std::string rev = escaped(revision); for (size_t i; (i = rev.find('/')) != std::string::npos;) rev.replace(i, 1, "%2F");
@@ -195,6 +222,7 @@ Repo Hub::look(const std::string & id, const std::string & revision) {
     const json j = json::parse(text, nullptr, false); const auto bad = [&] { throw Refusal("Hugging Face answered with something that is not a list of files", ENGINE_FAILED); };
     if (!j.is_object() || !j.contains("sha") || !j["sha"].is_string() || !j.contains("siblings") || !j["siblings"].is_array()) bad();
     r.commit = j["sha"]; if (r.commit.size() != 40 || r.commit.find_first_not_of("0123456789abcdef") != std::string::npos) bad();
+    read_relations(j, r);
     r.gated = j.contains("gated") && !(j["gated"].is_boolean() && !j["gated"].get<bool>());
     for (const auto & s : j["siblings"]) {
         if (!s.is_object() || !s.contains("rfilename") || !s["rfilename"].is_string()) continue;
@@ -232,14 +260,14 @@ struct Bar { // one line that is written over on a terminal, else a line now and
     }
 };
 }
-static std::string part_name(const RepoFile & f) { return f.name + "." + (f.sha256.empty() ? f.git : f.sha256).substr(0, 12) + ".part"; } // files of two versions never meet
+static std::string part_name(const RepoFile & f) { return f.place() + "." + (f.sha256.empty() ? f.git : f.sha256).substr(0, 12) + ".part"; } // files of two versions never meet
 static bool read_into(int fd, uint64_t n, Digest & d, Bar * bar) {
     std::vector<char> b(4u << 20); uint64_t at = 0;
     while (at < n) { if (interrupted) throw Interrupted{}; const ssize_t k = pread(fd, b.data(), (size_t) std::min<uint64_t>(b.size(), n - at), (off_t) at); if (k < 0 && errno == EINTR) continue; if (k <= 0) return false; d.add(b.data(), (size_t) k); at += (uint64_t) k; if (bar) bar->show(at, "checking"); }
     return true;
 }
 uint64_t Hub::missing(const RepoFile & f, const std::string & folder) {
-    struct stat s; if (stat((folder + "/" + f.name).c_str(), &s) == 0) return 0;
+    struct stat s; if (stat((folder + "/" + f.place()).c_str(), &s) == 0) return 0;
     if (lstat((folder + "/" + part_name(f)).c_str(), &s) == 0 && S_ISREG(s.st_mode) && (uint64_t) s.st_size <= f.size) return f.size - (uint64_t) s.st_size;
     return f.size;
 }
@@ -247,10 +275,10 @@ uint64_t Hub::missing(const RepoFile & f, const std::string & folder) {
 Hub::Result Hub::fetch(const Repo & r, const RepoFile & f, const std::string & folder) {
     // folder by folder and never through a link, so that nothing outside can be written to
     Fd dir; dir.fd = open(folder.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC); if (dir.fd < 0) throw Refusal("cannot open the folder " + printable(folder) + ": " + strerror(errno));
-    std::string rest = f.name; for (size_t k; (k = rest.find('/')) != std::string::npos; rest = rest.substr(k + 1)) {
+    std::string rest = f.place(); for (size_t k; (k = rest.find('/')) != std::string::npos; rest = rest.substr(k + 1)) {
         const std::string d = rest.substr(0, k); if (mkdirat(dir.fd, d.c_str(), 0755) && errno != EEXIST) throw Refusal("cannot make the folder " + printable(d) + ": " + strerror(errno));
         const int n = openat(dir.fd, d.c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); if (n < 0) throw Refusal(printable(d) + " is a link or no folder; nothing is written there"); close(dir.fd); dir.fd = n; }
-    const std::string part = part_name(f).substr(f.name.size() - rest.size()), shown = printable(folder + "/" + f.name);
+    const std::string part = part_name(f).substr(f.place().size() - rest.size()), shown = printable(folder + "/" + f.place());
     Digest d(f); struct stat st;
     if (fstatat(dir.fd, rest.c_str(), &st, 0) == 0) {
         Fd have; have.fd = openat(dir.fd, rest.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK); Bar bar{ f.name, f.size, 0 };

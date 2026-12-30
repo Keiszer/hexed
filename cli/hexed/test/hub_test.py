@@ -8,7 +8,7 @@ def data(n, seed):
     o = b''.join(hashlib.sha256(f'{seed}{i}'.encode()).digest() for i in range(n//32+1)); return o[:n]
 class Hub:
     def __init__(s, files, **behave):
-        s.files, s.b, s.seen, s.cuts, s.lock = files, behave, [], dict(behave.get('cuts', {})), threading.Lock(); hub = s
+        s.files, s.b, s.seen, s.cuts, s.lock = files, behave, [], dict(behave.get('cuts', {})), threading.Lock(); hub = s; s.repos = behave.get('repos', {}); s.all = {**files, **{i+'/'+n: d for i, x in s.repos.items() for n, d in x.get('files', {}).items()}}
         class Main(BaseHTTPRequestHandler):
             protocol_version = 'HTTP/1.1'
             def log_message(q, *a): pass
@@ -18,25 +18,28 @@ class Hub:
                 with hub.lock: hub.seen.append(('hub', q.path, q.headers.get('Authorization'), q.headers.get('Range')))
                 if hub.b.get('error'): c, code = hub.b['error']; return q.say(c, b'{"error":"no"}', **({'X_Error_Code': code} if code else {}))
                 if hub.b.get('shaky', 0) > 0: hub.b['shaky'] -= 1; return q.say(503)
+                says = lambda id: {k: v for k, v in hub.repos.get(id, {}).items() if k != 'files'}
+                m = re.fullmatch(r'/api/models/([^/]+/[^/?]+)', q.path)
+                if m: return q.say(200, json.dumps({'id': m[1], **says(m[1])}).encode()) if m[1] in hub.repos else q.say(401, X_Error_Code='RepoNotFound')
                 m = re.fullmatch(r'/api/models/([^/]+/[^/]+)/revision/([^?]+)\?blobs=true', q.path)
                 if m:
                     if hub.b.get('junk'): return q.say(200, b'<html>')
                     if hub.b.get('private') and q.headers.get('Authorization') != 'Bearer '+TOKEN: return q.say(401, X_Error_Code='RepoNotFound')
                     sib = []
-                    for n, d in hub.files.items():
+                    for n, d in hub.repos.get(m[1], {}).get('files', hub.files).items():
                         big = n.endswith(('.gguf', '.safetensors')); size = hub.b.get('sizes', {}).get(n, len(d)); x = {'rfilename': n, 'size': size, 'blobId': hashlib.sha1(b'blob %d\0' % len(d)+d).hexdigest()}
                         if big: x['lfs'] = {'sha256': hub.b.get('sums', {}).get(n, hashlib.sha256(d).hexdigest()), 'size': size, 'pointerSize': 130}
                         sib.append(x)
-                    return q.say(200, json.dumps({'id': m[1], 'sha': COMMIT, 'gated': hub.b.get('gated', False), 'siblings': sib}).encode())
-                m = re.fullmatch(r'/[^/]+/[^/]+/resolve/'+COMMIT+'/(.+)', q.path)
-                if m and m[1] in hub.files: return q.say(302, b'moved', Location=hub.b.get('away') or f'http://127.0.0.1:{hub.cdn.server_port}/{m[1]}')
+                    return q.say(200, json.dumps({'id': m[1], 'sha': COMMIT, 'gated': hub.b.get('gated', False), 'siblings': sib, **says(m[1])}).encode())
+                m = re.fullmatch(r'/([^/]+/[^/]+)/resolve/'+COMMIT+'/(.+)', q.path); n = m and (m[1]+'/' if 'files' in hub.repos.get(m[1], {}) else '')+m[2]
+                if m and n in hub.all: return q.say(302, b'moved', Location=hub.b.get('away') or f'http://127.0.0.1:{hub.cdn.server_port}/{n}')
                 q.say(404, X_Error_Code='EntryNotFound')
         class Cdn(BaseHTTPRequestHandler):
             protocol_version = 'HTTP/1.1'
             def log_message(q, *a): pass
             def do_GET(q):
                 with hub.lock: hub.seen.append(('cdn', q.path, q.headers.get('Authorization'), q.headers.get('Range')))
-                n = q.path[1:]; d = hub.files[n]+hub.b.get('extra', b''); a = 0; r = q.headers.get('Range')
+                n = q.path[1:]; d = hub.all[n]+hub.b.get('extra', b''); a = 0; r = q.headers.get('Range')
                 if r and not hub.b.get('no_range'): a = int(r[6:-1])
                 if a and hub.b.get('wrong_range'): hub.b['wrong_range'] = False; a -= 1
                 if a > len(d): q.send_response(416); q.send_header('Content-Length', '0'); q.end_headers(); return
@@ -69,7 +72,7 @@ class Part:
 def names(p):
     h = p.hub(); r = p.run(h); p.check('the list', r[0] == 0 and all(x in r[1] for x in ('Q4_K_M', 'IQ3_S', '(3 parts)', 'INCOMPLETE', 'safetensors', 'beside the models')) and r[1].index('beside') < r[1].index('mmproj') and r[1].index('beside') < r[1].index('engram'), r); p.check('listing writes nothing', p.files(p.d) == []); p.check('both names', p.run(h, cmd='download')[1] == r[1])
     def dry(t): r = p.run(h, '--target', t, '--dry-run'); return r[0], [l.split()[-1] for l in r[1].splitlines()[1:-1]], r[2]
-    for t, want in (('Q4_K_M', ['M-Q4_K_M.gguf']), ('iq3_s', ['M-IQ3_S.gguf']), ('BF16', [f'BF16/M-BF16-0000{i}-of-00003.gguf' for i in (1, 2, 3)]), ('BF16/M-BF16-00002-of-00003.gguf', [f'BF16/M-BF16-0000{i}-of-00003.gguf' for i in (1, 2, 3)]), ('mmproj-M-F16.gguf', ['mmproj-M-F16.gguf']), ('other/M-Q6_K.gguf', ['other/M-Q6_K.gguf']), ('README.md', ['README.md']),
+    for t, want in (('Q4_K_M', ['M-Q4_K_M.gguf']), ('iq3_s', ['M-IQ3_S.gguf']), ('BF16', [f'M-BF16-0000{i}-of-00003.gguf' for i in (1, 2, 3)]), ('BF16/M-BF16-00002-of-00003.gguf', [f'M-BF16-0000{i}-of-00003.gguf' for i in (1, 2, 3)]), ('mmproj-M-F16.gguf', ['mmproj-M-F16.gguf']), ('other/M-Q6_K.gguf', ['other/M-Q6_K.gguf']), ('README.md', ['README.md']),
                     ('SafeTensors', ['model-00001-of-00002.safetensors', 'model-00002-of-00002.safetensors', 'config.json', 'tokenizer.json', 'model.safetensors.index.json'])): r = dry(t); p.check('target '+t, r[0] == 0 and r[1] == want, r)
     r = dry('model-00001-of-00002.safetensors'); p.check('a weights file by name brings what describes it', r[0] == 0 and sorted(r[1]) == ['config.json', 'model-00001-of-00002.safetensors', 'model-00002-of-00002.safetensors', 'model.safetensors.index.json', 'tokenizer.json'], r)
     q = p.hub({'my_dflash2.safetensors': b'x'*90, 'config.json': b'{"dflash_config": {}}', 'README.md': b'r'}); r = p.run(q, '--target', 'safetensors', '--out', p.d+'/dr'); p.check("a drafter's own repository", r[0] == 0 and p.files(p.d+'/dr') == ['config.json', 'hexed-origin.json', 'my_dflash2.safetensors'] and 'hexed brew '+p.d+'/dr/my_dflash2.safetensors --for' in r[1], r, p.files(p.d)); [os.unlink(p.d+'/dr/'+x) for x in os.listdir(p.d+'/dr')]; os.rmdir(p.d+'/dr')
@@ -123,9 +126,47 @@ def access(p):
     st = os.waitpid(pid, 0)[1]; p.check('asked for on the keyboard, unseen', st == 0 and TOKEN.encode() not in seen and sent(h) == ({'Bearer '+TOKEN}, {None}), st, seen)
     h = p.hub(private=True, slow=2000); q = subprocess.Popen([B+'/hexed', 'summon', '--hf', 'up/mod', '--hf-token', TOKEN, '--target', 'Q4_K_M', '--out', p.d+'/5'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=p.env(h)); time.sleep(.6); c = open(f'/proc/{q.pid}/cmdline').read(); q.kill(); q.communicate(); p.check('not visible to other programs', 'summon' in c and TOKEN not in c, c)
 
+def folders(p):
+    """One folder for a model: all its sizes, whoever made them, and the drafters for it, by what the repositories say and not by their names."""
+    b = lambda how, id: {'tags': ['gguf', 'base_model:'+id, f'base_model:{how}:{id}']}; DR = {'config.json': b'{"dflash_config": {}}'}; x = lambda c: data(600, c)
+    R = {'org/Big-35B': {'tags': ['x']}, 'a/Big-35B-GGUF': {**b('quantized', 'org/Big-35B'), 'files': {'Big-Q4_K_M.gguf': x('1'), 'Big-Q8_0.gguf': x('2'), 'BF16/Big-BF16-00001-of-00002.gguf': x('3'), 'BF16/Big-BF16-00002-of-00002.gguf': x('4'), 'README.md': b'a'}},
+         'b/other-name': {**b('quantized', 'a/Big-35B-GGUF'), 'files': {'Big-IQ3_S.gguf': x('5'), 'Big-Q4_K_M.gguf': x('6'), 'Big-Q8_0.gguf': x('2')}},
+         'me/Swiftlet': b('finetune', 'org/Big-35B'), 'q/Swiftlet-GGUF': {**b('quantized', 'me/Swiftlet'), 'files': {'Swiftlet-IQ3_S.gguf': x('7'), 'Swiftlet-IQ2_XXS.gguf': x('8')}},
+         'd/zebra': {**b('adapter', 'org/Big-35B'), 'config': {'architectures': ['DFlash2DraftModel']}, 'files': {**DR, 'model.safetensors': x('9')}}, 'e/yak': {'tags': ['draft-model', 'base_model:d/zebra', 'base_model:finetune:d/zebra'], 'files': {**DR, 'model.safetensors': x('10')}},
+         'g/gnu': {**b('quantized', 'd/zebra'), 'gguf': {'architecture': 'dflash'}, 'files': {'gnu-Q4_0.gguf': x('11')}}, 'h/lost': {'tags': ['drafter'], 'files': {**DR, 'model.safetensors': x('12')}}, 'i/hidden': {**b('drafter', 'secret/Model'), 'files': {**DR, 'model.safetensors': x('13')}},
+         'k/ring': {**b('quantized', 'k/ring2'), 'files': {'ring-Q4_0.gguf': x('14')}}, 'k/ring2': b('quantized', 'k/ring'), 'l/evil': {**b('quantized', '../../evil'), 'files': {'evil-Q4_0.gguf': x('15')}}, 'm/plain': {'files': {'plain-Q4_0.gguf': x('16')}},
+         'n/fast-mind': {'tags': ['speculative-decoding', 'base_model:org/Big-35B', 'base_model:finetune:org/Big-35B'], 'files': {'fast-Q4_0.gguf': x('17')}}, 'o/Swift2-GGUF': {**b('finetune', 'org/Big-35B'), 'files': {'Swift2-Q4_0.gguf': x('18')}}, 's/weights': {**b('quantized', 'org/Big-35B'), 'files': {'config.json': b'{}', 'model.safetensors': x('19')}}}
+    h = p.hub(repos=R); n = 0
+    def get(id, t, home, *a):
+        r = subprocess.run([B+'/hexed', 'summon', '--hf', id, '--target', t, *a], capture_output=True, text=True, stdin=subprocess.DEVNULL, env={**p.env(h), 'HOME': home}, timeout=60); return r.returncode, r.stdout, r.stderr
+    def home():
+        nonlocal n; n += 1; d = p.d+f'/home{n}'; os.makedirs(d); return d, d+'/.local/share/hexed/models/'
+    def is_(d, name, c): return os.path.exists(d+'/'+name) and open(d+'/'+name, 'rb').read() == x(c)
+    H, M = home(); big = M+'org/Big-35B'; r = get('a/Big-35B-GGUF', 'Q4_K_M', H); p.check('the folder is that of the model', r[0] == 0 and is_(big, 'Big-Q4_K_M.gguf', '1') and 'belongs to org/Big-35B' in r[1], r, p.files(M))
+    r = get('b/other-name', 'IQ3_S', H); p.check('another uploader, other names, over two steps', r[0] == 0 and is_(big, 'Big-IQ3_S.gguf', '5'), r, p.files(M)); r = get('a/Big-35B-GGUF', 'BF16', H); p.check('not in folders of the repository', r[0] == 0 and is_(big, 'Big-BF16-00001-of-00002.gguf', '3') and is_(big, 'Big-BF16-00002-of-00002.gguf', '4'), r, p.files(M))
+    k = len(h.seen); r = get('a/Big-35B-GGUF', 'BF16', H); p.check('and not twice', r[0] == 0 and 'there already' in r[1] and not any(y[0] == 'cdn' for y in h.seen[k:]), r)
+    r = get('b/other-name', 'Q4_K_M', H); p.check('the same name with other contents', r[0] == 0 and is_(big, 'Big-Q4_K_M.gguf', '1') and is_(big, 'b--other-name/Big-Q4_K_M.gguf', '6'), r, p.files(M)); r = get('b/other-name', 'Q4_K_M', H); p.check('that, too, not twice', r[0] == 0 and 'there already' in r[1], r)
+    k = len(h.seen); r = get('b/other-name', 'Q8_0', H); r = get('a/Big-35B-GGUF', 'Q8_0', H); p.check('the same file from two', r[0] == 0 and 'there already' in r[1] and is_(big, 'Big-Q8_0.gguf', '2') and sum(y[0] == 'cdn' for y in h.seen[k:]) == 1, r, p.files(M))
+    r = get('d/zebra', 'safetensors', H); p.check('a drafter by another name', r[0] == 0 and is_(big, 'd--zebra/model.safetensors', '9') and os.path.exists(big+'/d--zebra/config.json') and f'hexed brew {big}/d--zebra/model.safetensors --for MODEL.gguf' in r[1], r, p.files(M))
+    r = get('e/yak', 'safetensors', H); p.check('a second one, made from the first', r[0] == 0 and is_(big, 'e--yak/model.safetensors', '10') and is_(big, 'd--zebra/model.safetensors', '9'), r, p.files(M)); r = get('g/gnu', 'Q4_0', H); p.check('one as GGUF', r[0] == 0 and is_(big, 'gnu-Q4_0.gguf', '11') and 'which hexed cannot use' in r[1], r, p.files(M))
+    r = get('s/weights', 'safetensors', H); p.check('weights of another repository', r[0] == 0 and is_(big, 's--weights/model.safetensors', '19'), r, p.files(M)); p.check('one folder in all', [y for y in os.listdir(M)] == ['org'] and os.listdir(M+'org') == ['Big-35B'], p.files(M))
+    j = json.load(open(big+'/hexed-origin.json')); p.check('the note', j['model'] == 'org/Big-35B' and j['files']['b--other-name/Big-Q4_K_M.gguf'] | {'commit': 0, 'sha256': 0, 'size': 0} == {'repository': 'b/other-name', 'name': 'Big-Q4_K_M.gguf', 'commit': 0, 'sha256': 0, 'size': 0} and j['files']['d--zebra/config.json']['drafter'] is True and j['files']['d--zebra/config.json']['for'] == 'org/Big-35B', j)
+    H, M = home(); r = get('q/Swiftlet-GGUF', 'IQ3_S', H); p.check('a finetune has a folder of its own', r[0] == 0 and is_(M+'me/Swiftlet', 'Swiftlet-IQ3_S.gguf', '7'), r, p.files(M)); r = get('d/zebra', 'safetensors', H); s = M+'me/Swiftlet'
+    p.check('a drafter for what it was made from', r[0] == 0 and is_(s, 'd--zebra/model.safetensors', '9') and 'was made from that' in r[1] and f'--for {s}/Swiftlet-IQ3_S.gguf' in r[1], r, p.files(M)); r = get('q/Swiftlet-GGUF', 'IQ2_XXS', H); p.check('the next size beside both', r[0] == 0 and is_(s, 'Swiftlet-IQ2_XXS.gguf', '8') and json.load(open(s+'/hexed-origin.json'))['model'] == 'me/Swiftlet', r, p.files(M))
+    r = get('o/Swift2-GGUF', 'Q4_0', H); r2 = get('e/yak', 'safetensors', H); p.check('two models it could be for: neither', r2[0] == 0 and is_(M+'org/Big-35B', 'e--yak/model.safetensors', '10') and 'several of your models' in r2[1] and s in r2[1] and M+'o/Swift2-GGUF' in r2[1], r, r2); r = get('a/Big-35B-GGUF', 'Q4_K_M', H); p.check('the model after its drafter', r[0] == 0 and is_(M+'org/Big-35B', 'Big-Q4_K_M.gguf', '1'), r)
+    r = get('d/zebra', 'safetensors', H); p.check('what was fetched stays where it is', r[0] == 0 and 'there already' in r[1] and not os.path.exists(M+'org/Big-35B/d--zebra'), r)
+    H, M = home(); r = get('h/lost', 'safetensors', H); p.check('a drafter that does not say for what', r[0] == 0 and is_(M+'h/lost', 'model.safetensors', '12') and 'does not say for which model' in r[1], r, p.files(M)); r = get('i/hidden', 'safetensors', H); p.check('a model that cannot be asked', r[0] == 0 and is_(M+'secret/Model', 'i--hidden/model.safetensors', '13'), r, p.files(M))
+    r = get('k/ring', 'Q4_0', H); p.check('a ring ends', r[0] == 0 and is_(M+'k/ring2', 'ring-Q4_0.gguf', '14'), r, p.files(M)); r = get('l/evil', 'Q4_0', H); p.check('a name that leads elsewhere', r[0] == 0 and is_(M+'l/evil', 'evil-Q4_0.gguf', '15'), r, p.files(M)); r = get('m/plain', 'Q4_0', H); p.check('one that says nothing', r[0] == 0 and is_(M+'m/plain', 'plain-Q4_0.gguf', '16'), r)
+    r = get('n/fast-mind', 'Q4_0', H); p.check('a model that only mentions drafting', r[0] == 0 and is_(M+'n/fast-mind', 'fast-Q4_0.gguf', '17'), r, p.files(M))
+    H, M = home(); r = [subprocess.run([B+'/hexed', 'summon', '--hf', 'up/mod', '--target', t], capture_output=True, text=True, env={**p.env(h), 'HOME': H}, timeout=60) for t in ('other/M-Q6_K.gguf', 'M-Q6_K.gguf')]; p.check('one name twice in a repository', all(y.returncode == 0 for y in r) and p.same(M+'up/mod', 'other/M-Q6_K.gguf', 'M-Q6_K.gguf'), r, p.files(M))
+    o = p.d+'/own'; k = len(h.seen); r = get('a/Big-35B-GGUF', 'BF16', H, '--out', o); p.check('--out as before', r[0] == 0 and p.files(o) == ['BF16/Big-BF16-00001-of-00002.gguf', 'BF16/Big-BF16-00002-of-00002.gguf', 'hexed-origin.json'] and sum(y[1].startswith('/api') for y in h.seen[k:]) == 1, r, p.files(o))
+    H, M = home(); os.makedirs(M+'a/Big-35B-GGUF'); L = M+'a/Big-35B-GGUF'; open(L+'/Big-Q8_0.gguf', 'wb').write(x('2')); json.dump({'files': {'Big-Q8_0.gguf': {'repository': 'a/Big-35B-GGUF', 'sha256': hashlib.sha256(x('2')).hexdigest()}}}, open(L+'/hexed-origin.json', 'w'))
+    r = get('a/Big-35B-GGUF', 'Q4_K_M', H); r2 = get('b/other-name', 'IQ3_S', H); p.check('a folder from an earlier version goes on', r[0] == 0 == r2[0] and is_(L, 'Big-Q4_K_M.gguf', '1') and is_(L, 'Big-IQ3_S.gguf', '5'), r, r2, p.files(M))
+    os.makedirs(p.d+'/w'); H, M = home(); os.makedirs(big2 := M+'org/Big-35B'); os.symlink(p.d+'/w', big2+'/d--zebra'); r = get('d/zebra', 'safetensors', H); p.check('never through a link here either', r[0] == 2 and 'link' in r[2] and os.listdir(p.d+'/w') == [], r)
+
 def run(f):
     p = Part(f.__name__); t = time.time()
     try: f(p)
     except BaseException as e: import traceback; p.bad += 1; p.out.append(f'FAIL {p.name}: '+''.join(traceback.format_exception(e))[-1200:])
     [h.close() for h in p.hubs]; print('\n'.join(p.out[:10])+('\n' if p.out else '')+f'summon {p.name}: {p.done-p.bad} of {p.done} checks pass ({time.time()-t:.0f} s)', flush=True); return p.bad
-with ThreadPoolExecutor(4) as x: sys.exit(sum(x.map(run, (names, fetch, broken, access))) > 0)
+with ThreadPoolExecutor(5) as x: sys.exit(sum(x.map(run, (names, fetch, broken, access, folders))) > 0)

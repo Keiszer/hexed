@@ -25,6 +25,7 @@ int main(int c, char ** v) {
     const json o = json::parse(getenv("HEXED_FAKE") ? getenv("HEXED_FAKE") : "{}"); printf("fake engine, key in the environment: %s\n", getenv("HEXED_API_KEY") ? "YES" : "no"); fflush(stdout);
     const double load = o.value("load_ms", 0.0); for (uint32_t i = 0; i < 10; i++) { const hx_loading l = { i, 10 }; hx_send(fd, HX_LOADING, 0, &l, sizeof l, nullptr, 0); nap(load / 10); }
     if (o.contains("load_note")) { const std::string t = o["load_note"]; hx_send(fd, HX_NOTE, 0, t.data(), t.size(), nullptr, 0); } if (const char * f = getenv("HEXED_FAKE_ARGS")) if (FILE * w = fopen(f, "w")) { for (int i = 1; i < c; i++) fprintf(w, "%s\n", v[i]); fclose(w); }
+    if (o.contains("refuse")) for (int i = 1; i < c; i++) if (o["refuse"] == v[i]) { const std::string t = "not enough free memory"; hx_send(fd, HX_FAILED, 0, t.data(), t.size(), nullptr, 0); return 2; }
     if (o.contains("load_fail")) { const std::string t = o["load_fail"]; hx_send(fd, HX_FAILED, 0, t.data(), t.size(), nullptr, 0); return 2; } if (o.contains("load_die")) abort();
     char err[300]; he_vocab * voc = he_vocab_open(model.c_str(), err, sizeof err); if (!voc) { hx_send(fd, HX_FAILED, 0, err, strlen(err), nullptr, 0); return 2; }
     slots.resize(n); const hx_ready r = { HX_VERSION, (uint32_t) he_vocab_size(voc), ctx, n, 512, o.value("aside", 0u) }; hx_send(fd, HX_READY, 0, &r, sizeof r, nullptr, 0);

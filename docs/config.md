@@ -89,7 +89,7 @@ How the machine works while hexed runs.
 | Flag | In the config file | Default | Values | Meaning |
 |---|---|---|---|---|
 | `-b, -ub, --ubatch-size` | `ubatch-size` | `4096` | 0 to 16384 | prompt tokens read together, an even number from 4; 0 reads one at a time. A size you set is used or refused, with what would fit; without one hexed takes the largest that fits and says so |
-| `--two-stage` | `two-stage` |  |  | small matrix of the output layer (.ts), made for exactly one model file: scores only the tokens that can matter, about 1 ms less for every token written. hexed brew --two-stage makes it. Used when top-k, plus the window of a repetition penalty, is 128 or less |
+| `--two-stage` | `two-stage` |  |  | small matrix of the output layer (.ts), made for exactly one model file: scores only the tokens that can matter, about 1 ms less for every token written. hexed brew --two-stage makes it. Not set: the one that lies beside the model, if there is one; "": none. Used when top-k, plus the window of a repetition penalty, is 128 or less |
 | `--power-mode` | `power-mode` | `"burst"` | burst, high_performance, sustained_high_performance, balanced, low_balanced, high_power_saver, power_saver, low_power_saver | clock and voltage of the DSP; also the variable `HOST_ENGINE_POWER_MODE` |
 | `--load-power-mode` | `load-power-mode` |  | burst, high_performance, sustained_high_performance, balanced, low_balanced, high_power_saver, power_saver, low_power_saver | the same while the model loads, for example low_power_saver against heat; otherwise power-mode counts there, too |
 | `--ssd-awake` | `ssd-awake` | `10` | 0 to 86400 | seconds the SSD stays awake after an answer, or always, or off; needs the helper |
@@ -100,7 +100,7 @@ Faster writing by guessing ahead: [drafting.md](drafting.md).
 
 | Flag | In the config file | Default | Values | Meaning |
 |---|---|---|---|---|
-| `-md, --model-draft` | `model-draft` |  |  | drafter's file (.df2, with its .books beside it): a small second model guesses tokens, the model checks them; faster for most texts, the same probabilities |
+| `-md, --model-draft` | `model-draft` |  |  | drafter's file (.df2, with its .books beside it): a small second model guesses tokens, the model checks them; faster for most texts, the same probabilities. Not set: the one that lies beside the model, if there is one; "": none |
 | `--draft-text` | `draft-text` | `false` |  | guess from the conversation itself: text that comes again is written faster; needs no second model, and is always on with one |
 | `--draft-max` | `draft-max` | `5` | 0 to 7 | most tokens guessed at a time; 0: no drafting |
 

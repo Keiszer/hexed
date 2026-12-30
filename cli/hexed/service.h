@@ -42,6 +42,7 @@ class Service {
   public:
     struct Options {
         std::vector<std::string> command;          // the engine program and its arguments
+        std::vector<std::string> without;          // the same without the files that were only found beside the model: tried once if the engine refuses to start with them
         std::map<std::string, std::string> env;
         size_t queue = 8, conversations = 2;
         double forget_after = 300, turn = 300;     // seconds

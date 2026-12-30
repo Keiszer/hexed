@@ -96,6 +96,7 @@ bool Service::launch() {
         if (poll(&p, 1, 200) <= 0) continue;
         hx_head h; if (hx_read(fd, &h, sizeof h) || h.bytes > HX_MOST_BYTES) return true; // gone: counted by the caller
         std::string b(h.bytes, 0); if (h.bytes && hx_read(fd, &b[0], b.size())) return true;
+        if (h.type == HX_FAILED && !opt.without.empty()) { log.line("starting without the files found beside the model: " + printable(b, 500), true); opt.command.swap(opt.without); opt.without.clear(); end_engine(false); return launch(); }
         if (h.type == HX_FAILED) { log.line("engine: " + b); set(BROKEN, b); return false; } // its own reason: trying again would not help
         if (h.type == HX_LOADING && b.size() == sizeof(hx_loading)) { hx_loading l; memcpy(&l, b.data(), sizeof l); const std::lock_guard<std::mutex> hold(lock); live.loaded = l.done; live.load_total = l.total; }
         if (h.type == HX_NOTE) log.line("note: " + printable(b, 500), true);
@@ -103,7 +104,7 @@ bool Service::launch() {
             hx_ready r; memcpy(&r, b.data(), sizeof r);
             if (r.version != HX_VERSION || !r.context || !r.slots) { set(BROKEN, "the engine program belongs to another version of hexed"); return false; }
             { const std::lock_guard<std::mutex> hold(lock); info = r; live.phase = "idle"; slots.assign(std::min<size_t>(std::max<size_t>(1, opt.conversations), r.slots), Slot()); }
-            log.line("engine ready: context " + std::to_string(r.context) + ", " + std::to_string(r.slots) + " conversations"); set(READY); return true;
+            opt.without.clear(); log.line("engine ready: context " + std::to_string(r.context) + ", " + std::to_string(r.slots) + " conversations"); set(READY); return true;
         }
     }
 }

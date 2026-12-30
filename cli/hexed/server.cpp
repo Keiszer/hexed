@@ -220,7 +220,7 @@ int run_server(Command mode, const std::vector<std::string> & args) {
     if (general) ask_engine(mi, model, c.integer("ctx-size"), c.integer("ubatch-size")); // with the sizes it is to have
     if (!mi.run) throw Refusal("cannot run this model: " + printable(mi.why) + ". See: hexed describe " + printable(model), UNSUPPORTED);
     if (mode == HERE && c.integer("ctx-size") < 8192) throw Refusal("Pi needs a context of at least 8192 tokens, this is " + std::to_string(c.integer("ctx-size")));
-    const std::vector<std::string> command = engine_command(c, mi.run);
+    const std::vector<std::string> command = engine_command(c, mi.run); std::vector<std::string> without; if (!c.beside.empty()) { Config x = c; for (const auto & n : x.beside) x.values.erase(n); without = engine_command(x, mi.run); }
     if (c.flag("no-auth") && (c.has("api-key") || c.has("api-key-file"))) throw Refusal("--no-auth and a key contradict each other");
     const std::string host = c.text("host"); in_addr v4; const bool loopback = host == "localhost" || host == "::1" || (inet_pton(AF_INET, host.c_str(), &v4) == 1 && (ntohl(v4.s_addr) >> 24) == 127);
 
@@ -246,7 +246,7 @@ int run_server(Command mode, const std::vector<std::string> & args) {
     HttpServer http(l); const int port = http.listen(host, (int) c.integer("port"));
     char ve[300] = ""; const std::unique_ptr<he_vocab, void (*)(he_vocab *)> vocab(he_vocab_open(model.c_str(), ve, sizeof ve), he_vocab_close); if (!vocab) throw Refusal("cannot read the vocabulary of " + printable(model) + ": " + printable(ve));
 
-    Service::Options so; so.command = command; so.env = c.env; so.queue = (size_t) limit("queue"); so.conversations = (size_t) limit("conversations"); so.forget_after = limit("conversation-timeout"); so.turn = limit("turn-minutes") * 60;
+    Service::Options so; so.command = command; so.without = without; so.env = c.env; so.queue = (size_t) limit("queue"); so.conversations = (size_t) limit("conversations"); so.forget_after = limit("conversation-timeout"); so.turn = limit("turn-minutes") * 60;
     { // the engine's library, only to name places in a crash report. With several in the folder the engine takes the one that fits the NPU and says which with --npu
         const std::string at = command[0].substr(0, command[0].rfind('/') + 1); std::vector<std::string> have; for (const char * v : { "81", "79", "73" }) for (const std::string & d : { std::string(), std::string("v") + v + "/" }) if (const std::string f = at + d + "libsc3session-v" + v + ".so"; access(f.c_str(), R_OK) == 0) have.push_back(f);
         if (have.size() == 1) so.library = have[0]; else if (have.size() > 1) so.library = engine_library(command[0], have);

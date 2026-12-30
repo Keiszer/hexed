@@ -128,15 +128,18 @@ def look4(name, out, old, d=None):
     return 100*(off/al)**.5, len(f.b)/len(g.b)
 M = D+'/main.gguf'; E, O = main_model(M); M2 = D+'/tied.gguf'; E2, O2 = main_model(M2, tied=True)
 def good(j):
-    name, d, main, e, o, parts = j; src = d.write(f'{D}/{name}', parts); r = brew(src, '--for', main, '--threads', 2, dump=f'{D}/{name}.dump'); check(name+': runs', r[0] == 0 and '"model-draft"' in r[1] and not os.path.exists(src+'.df2.part'), *r); return (name, *look(name, d, src, e, o, f'{D}/{name}.dump')) if r[0] == 0 else None
+    name, d, main, e, o, parts = j; src = d.write(f'{D}/{name}', parts); r = brew(src, '--for', main, '--threads', 2, dump=f'{D}/{name}.dump'); check(name+': runs', r[0] == 0 and '--model-draft' in r[1] and not os.path.exists(src+'.df2.part'), *r); return (name, *look(name, d, src, e, o, f'{D}/{name}.dump')) if r[0] == 0 else None
 odd = Drafter(); jobs = [('odd', odd, M, E, O, 1), ('causal', Drafter(layers=3, heads=4, kv=4, head=32, ff=96, group=8, taps=(1,), rank=64, topk=16, block=9, causal=True, window=0, kind='F32', seed=6), M, E, O, 3), ('tied', Drafter(layers=1, taps=(2, 1, 0), window=64, causal=True, kind='F16', seed=7), M2, E2, O2, 2)]
 t0 = time.time()
 with ThreadPoolExecutor(2) as x: res = [r for r in x.map(good, jobs) if r]
 for r in res: print('%s: calculated twice, at most %.1e apart; short output matrix loses %.2f %%; weights at most %.2f steps off'%(r[0], r[1], 100*r[2], r[3]))
+K = D+'/kept/org/Big'; odd.write(K+'/d--zebra') if os.makedirs(K) is None else 0; json.dump({'model': 'org/Big', 'files': {'d--zebra/model.safetensors': {'repository': 'd/zebra', 'drafter': True, 'for': 'org/Big'}}}, open(K+'/hexed-origin.json', 'w'))
+for y in ('/d--zebra', '/d--zebra/model.safetensors'): r = brew(K+y, '--for', M, '--dry-run'); check('as summon laid it: beside the model, '+y, r[0] == 0 and f'  {K}/zebra.df2: ' in r[1] and f'{K}/zebra.books' in r[1], *r)
+r = brew(K+'/d--zebra', '--for', M, '--dry-run', '--quant', 'Q4', '--out', D+'/there'); check('--out counts more', r[0] == 0 and D+'/there.df2' in r[1] and 'zebra.df2' not in r[1], *r)
 r = brew(D+'/odd', '--for', M, '--threads', 2, '--quant', 'Q4'); check('4 bits from the original weights', r[0] == 0 and 'with 4 bits the weights are off by' in r[1] and os.path.exists(D+'/odd-Q4.books'), *r)
 if r[0] == 0: print('4 bits from the original weights: off by %.1f %%, %.2f of the size'%look4('from weights', D+'/odd-Q4', D+'/odd', odd))
 for n in ('odd', 'causal'):
-    r = brew(f'{D}/{n}.df2', '--quant', 'q4', '--out', f'{D}/{n}-again', '--threads', 2); check(n+': 4 bits from 8', r[0] == 0 and '"model-draft"' in r[1], *r)
+    r = brew(f'{D}/{n}.df2', '--quant', 'q4', '--out', f'{D}/{n}-again', '--threads', 2); check(n+': 4 bits from 8', r[0] == 0 and '--model-draft' in r[1], *r)
     if r[0] == 0: print('%s: 4 bits from 8: off by %.1f %%, %.2f of the size'%(n, *look4(n+' from 8', f'{D}/{n}-again', f'{D}/{n}')))
 # ---- what the engine says to files of other sizes ----
 H = D+'/head'; c = subprocess.run(['gcc', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-o', H, os.path.dirname(os.path.abspath(__file__))+'/../../quasar/test/df2_head_test.c'], capture_output=True, text=True); check('the test of the header builds', c.returncode == 0, c.stderr)
