@@ -71,7 +71,7 @@ INL void sca_strips(const uint8_t *s, const uint8_t *const *act, uint32_t nb, ui
                     SCA_ALL(fs[k] = Q6_Vsf_vadd_VsfVsf(fs[k], v[h]))
 #undef SCA_ALL
                 }
-                HVX_Vector raw = D[b >> 1]; if (b & 1u) raw = Q6_V_vror_VR(raw, 64);
+                const HVX_Vector raw = Q6_V_vror_VR(D[b >> 1], (b & 1u) << 6); /* no branch: the compiler would move the products behind it and spill all their inputs */
                 const HVX_Vector d = fp16_sf(raw, lo16);
                 #pragma unroll
                 for (int k = 0; k < N; k++) acc[k] = Q6_Vsf_vadd_VsfVsf(acc[k], Q6_Vsf_vmpy_VsfVsf(fs[k], d));

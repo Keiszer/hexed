@@ -181,7 +181,7 @@ INL HVX_Vector fk_two_bit(const uint32_t m, const uint8_t *strip, const uint8_t 
         }
         const HVX_Vector ms = FMUL(SF(Q6_Vw_vaslacc_VwVwR(ml, Q6_Vw_vaslacc_VwVwR(mm, mh, 7), 7)), T[8]);
         if (m == 741u) c = Q6_Vsf_vsub_VsfVsf(FMUL(fs, fp16_sf(D[b], lo16)), FMUL(ms, fp16_sf(Q6_V_vror_VR(D[b], 64), lo16)));
-        else { HVX_Vector raw = D[b >> 1]; if (b & 1u) raw = Q6_V_vror_VR(raw, 64); c = FMUL(FADD(fs, ms), fp16_sf(raw, lo16)); }
+        else { HVX_Vector raw = Q6_V_vror_VR(D[b >> 1], (b & 1u) << 6); c = FMUL(FADD(fs, ms), fp16_sf(raw, lo16)); }
         acc = FADD(acc, c);
         W += 16; S += sv; A += av_of(m);
     }
@@ -198,7 +198,7 @@ INL HVX_Vector strip_747(const uint8_t *strip, const uint8_t *act, uint32_t nblk
     for (uint32_t b = 0; b < nblk; b++) {
         const HVX_Vector n0 = AND(S[b], m4), n1 = SHR(S[b], 4), L = OR(Q6_Vb_vadd_VbVb(n0, n0), one), H = OR(Q6_Vb_vadd_VbVb(n1, n1), one);
         const HVX_Vector F[4] = { AND(L, lowb), Q6_Vuh_vlsr_VuhR(L, 8), AND(H, lowb), Q6_Vuh_vlsr_VuhR(H, 8) };
-        HVX_Vector fs = zero, raw = D[b >> 1]; if (b & 1u) raw = Q6_V_vror_VR(raw, 64);
+        HVX_Vector fs = zero, raw = Q6_V_vror_VR(D[b >> 1], (b & 1u) << 6);
         #pragma unroll
         for (int t = 0; t < 8; t++) {
             const HVX_Vector *a = A + 8 * t, sg = W[2 * t + 1], q0 = lut256(W[2 * t], t0a, t0b), q1 = lut256(W[2 * t], t1a, t1b);

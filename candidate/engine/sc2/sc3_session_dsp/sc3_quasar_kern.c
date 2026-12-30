@@ -523,7 +523,7 @@ INL HVX_Vector strip_pk(const uint32_t m, const uint8_t *strip, const uint8_t *a
                 raw = D[b];
                 c = Q6_Vsf_vsub_VsfVsf(Q6_Vsf_vmpy_VsfVsf(is, fp16_sf(raw, lo16)), Q6_Vsf_vmpy_VsfVsf(Q6_Vsf_vmpy_VsfVsf(Q6_Vsf_equals_Vw(ms), X[0]), fp16_sf(Q6_V_vror_VR(raw, 64), lo16)));
             } else {
-                raw = D[b >> 1]; if (b & 1u) raw = Q6_V_vror_VR(raw, 64);
+                raw = Q6_V_vror_VR(D[b >> 1], (b & 1u) << 6);
                 c = Q6_Vsf_vmpy_VsfVsf(is, fp16_sf(raw, lo16));
             }
             acc = Q6_Vsf_vadd_VsfVsf(acc, c);
@@ -535,7 +535,7 @@ INL HVX_Vector strip_pk(const uint32_t m, const uint8_t *strip, const uint8_t *a
             c = Q6_Vsf_vsub_VsfVsf(Q6_Vsf_vmpy_VsfVsf(Q6_Vsf_equals_Vw(is), fp16_sf(raw, lo16)),
                                    Q6_Vsf_vmpy_VsfVsf(Q6_Vsf_equals_Vw(ms), fp16_sf(Q6_V_vror_VR(raw, 64), lo16)));
         } else {
-            raw = D[b >> 1]; if (b & 1u) raw = Q6_V_vror_VR(raw, 64);
+            raw = Q6_V_vror_VR(D[b >> 1], (b & 1u) << 6);
             c = Q6_Vsf_vmpy_VsfVsf(Q6_Vsf_equals_Vw(is), fp16_sf(raw, lo16));
         }
         acc = Q6_Vsf_vadd_VsfVsf(acc, Q6_Vsf_vmpy_VsfVsf(c, A[64u + xv_of(m)]));
@@ -660,7 +660,7 @@ INL HVX_Vector strip_753(const uint8_t *strip, const uint8_t *act, uint32_t nblk
         #pragma unroll(2)
         for (uint32_t t = 0; t < 8u; t++, W += 8) {
             const HVX_Vector *a = A + 8u * t;
-            HVX_Vector raw = D[4u * b + (t >> 1)]; if (t & 1u) raw = Q6_V_vror_VR(raw, 64);
+            HVX_Vector raw = Q6_V_vror_VR(D[4u * b + (t >> 1)], (t & 1u) << 6);
             HVX_Vector s0 = Q6_Vw_vrmpy_VbVb(W[0], a[0]), s1 = Q6_Vw_vrmpy_VbVb(W[1], a[1]);
             s0 = MAC(s0, W[2], a[2]); s1 = MAC(s1, W[3], a[3]);
             s0 = MAC(s0, W[4], a[4]); s1 = MAC(s1, W[5], a[5]);
