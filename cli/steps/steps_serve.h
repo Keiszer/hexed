@@ -5,7 +5,7 @@
  *              --model FILE --repack OUT.gguf       writes a repacked copy (steps_repack.h); for hexed brew
  *
  * One conversation. It goes on where it stands if the new prompt repeats all of it. Keys and values can be counted back to any earlier place, with a window only as far as the ring still holds what the
- * window needs there. The states of GDN and convolutions cannot: copies of them are kept (marks) after the first turn of the prompt, where the instructions and tools end, and shortly before the end of
+ * window needs there. The states of GDN and convolutions cannot: copies of them are kept (marks) after the first turn of the prompt, where the instructions and tools end (before the settings, if the template puts them there), and shortly before the end of
  * the last prompts. From the last fitting place on the prompt is read again. */
 static uint64_t mem_line(const char *what) { FILE *m = fopen("/proc/meminfo", "r"); char l[128]; uint64_t v = 0; const size_t n = strlen(what); while (m && fgets(l, sizeof l, m)) if (!strncmp(l, what, n)) v = strtoull(l + n, NULL, 10) << 10; if (m) fclose(m); return v; }
 #include "../quasar/he_room.h"
@@ -40,7 +40,7 @@ static void hx_options(int *ac, char ***av) {
     if (!model) DIE("no --model"); c &= ~31ll; if (c < 32 || c > 1048576) DIE("a context of %lld tokens: it has to be from 32 to 1048576", c); if (m < 0 || m > 8192) DIE("--batch: 1 to 8192"); if (!m) m = 4096; if (m > c) m = c;
     if (check) { static const int known[] = { 81, 79, 73 }; const ssize_t k = readlink("/proc/self/exe", lib, sizeof lib - 40); if (k <= 0) DIE("cannot find the folder of this program"); lib[k] = 0; char *b = strrchr(lib, '/') + 1; size_t i = 0; for (; i < 3u; i++) { snprintf(b, 40, "libsc3session-v%d.so", known[i]); if (!access(lib, R_OK)) break; } if (i == 3u) DIE("there is no NPU library beside this program"); }
     else { char why[400]; int v; if (dsp_library(NULL, 1, lib, &v, why, sizeof why)) DIE("%s", why); }
-    snprintf(ctx, sizeof ctx, "%lld", c); snprintf(most, sizeof most, "%lld", m); int k = 0; w[k++] = a[0]; w[k++] = lib; w[k++] = (char *)model; w[k++] = (char *)"--context"; w[k++] = ctx; w[k++] = (char *)"--batch"; w[k++] = most; if (parts) { w[k++] = (char *)"--parts"; w[k++] = (char *)parts; } for (int i = 0; i < 2; i++) if (kv[i]) { w[k++] = (char *)(i ? "--cache-type-v" : "--cache-type-k"); w[k++] = (char *)kv[i]; } if (turn) { w[k++] = (char *)"--cache-rotation"; w[k++] = (char *)turn; } if (cap) { w[k++] = (char *)"--expert-ram"; w[k++] = (char *)cap; } if (two) { w[k++] = (char *)"--two-stage"; w[k++] = (char *)two; } if (check) w[k++] = (char *)"--plan"; if (pack) { w[k++] = (char *)"--repack"; w[k++] = (char *)pack; } w[k] = NULL; *av = w; *ac = k; more_room = hx_more; told = hx_note;
+    snprintf(ctx, sizeof ctx, "%lld", c); snprintf(most, sizeof most, "%lld", m); int k = 0; w[k++] = a[0]; w[k++] = lib; w[k++] = (char *)model; w[k++] = (char *)"--context"; w[k++] = ctx; w[k++] = (char *)"--batch"; w[k++] = most; if (parts) { w[k++] = (char *)"--parts"; w[k++] = (char *)parts; } for (int i = 0; i < 2; i++) if (kv[i]) { w[k++] = (char *)(i ? "--cache-type-v" : "--cache-type-k"); w[k++] = (char *)kv[i]; } if (turn) { w[k++] = (char *)"--cache-rotation"; w[k++] = (char *)turn; } if (cap) { w[k++] = (char *)"--expert-ram"; w[k++] = (char *)cap; } if (two) { w[k++] = (char *)"--two-stage"; w[k++] = (char *)two; } if (check) w[k++] = (char *)"--plan"; if (pack) { w[k++] = (char *)"--repack"; w[k++] = (char *)pack; } w[k] = NULL; *av = w; *ac = k; g_question = check == 1; if (!check) more_room = hx_more; /* a question has no other program give up memory */ told = hx_note;
 }
 
 /* ---- loading ---- */
@@ -90,9 +90,22 @@ static int hx_turn_to(const uint32_t *p, uint32_t n) { /* as much of the prompt 
 static double hx_dsp; /* us of the NPU's own clock */
 static void hx_busy(uint64_t id, double *at, double *had) { const double now = us(); if (now - *at < 250e3) return; const struct hx_busy b = { (uint32_t)(hx_dsp - *had), (uint32_t)(now - *at) }; *at = now; *had = hx_dsp; (void)hx_out(HX_BUSY, id, &b, sizeof b, NULL, 0); }
 static int hx_feed(const uint32_t *t, uint32_t m, int need) { const int bad = batch(t, co.n, m, need); hx_dsp += last_dsp; if (bad) return 1; co.n += m; if (co.n > co.high) co.high = co.n; return 0; }
-static uint32_t hx_first(const uint32_t *p, uint32_t n) { /* where the first turn ends: the sign that begins a turn comes first or, after the sign that begins a text, second, and comes again there */
-    for (uint32_t s = 0; s < 2u && s < n; s++) for (uint32_t i = s + 1u; i < n; i++) if (p[i] == p[s]) { if (i >= HX_FIRST) return i; break; }
-    return 0; }
+static uint32_t hx_settings(void) { /* the sign some templates put before settings such as the thinking level, behind instructions and tools; 0: the model has none */
+    static uint32_t id; static int known; if (!known++) { static const char t[] = "[MODEL_SETTINGS]"; if (he_vocab_marker_at(v, t, sizeof t - 1u, &id) != sizeof t - 1u) id = 0;
+#ifdef HX_MOCK
+        id = HX_MOCK == 4 ? 0u : 901u;
+#endif
+    } return id; }
+static uint32_t hx_first(const uint32_t *p, uint32_t n) { /* where the first turn ends: the sign that begins a turn comes first or, after the sign that begins a text, second, and comes again there. If settings stand before that place, where they begin: with another level all before them is still the same */
+    uint32_t end = 0; for (uint32_t s = 0; s < 2u && s < n && !end; s++) for (uint32_t i = s + 1u; i < n; i++) if (p[i] == p[s]) { if (i >= HX_FIRST) end = i; break; }
+    const uint32_t id = hx_settings(); for (uint32_t i = HX_FIRST; id && i < (end ? end : n); i++) if (p[i] == id) return i;
+    return end; }
+/* where the time of a written token went, all of it: us of n tokens, on the processor's clock (all, layers, head, pick) and on the NPU's (npu, npu_head; its steps in t_kind). ssd: ms a token of the experts' time */
+struct hx_split { double all, layers, head, pick, npu, npu_head; };
+static void hx_split_say(const struct hx_split *w, uint32_t n, double ssd) {
+    if (!n) return; const double t = 1e3 * n; double steps = 0; printf("TOKEN %.1f ms: NPU %.1f (", w->all / t, (w->npu + w->npu_head) / t);
+    for (uint32_t k = 1; k < SC3_STEP_KINDS; k++) if (t_kind[k] > 0) { steps += t_kind[k]; printf("%s %.1f, ", kind_name(k), t_kind[k] / t); if (ssd > 0 && !strcmp(kind_name(k), "experts")) printf("of it waiting for the SSD %.1f, ", ssd); }
+    printf("between steps %.1f, output layer %.1f), handing over %.1f, choosing the token %.1f, the rest %.1f\n", (w->npu - steps) / t, w->npu_head / t, (w->layers + w->head - w->npu - w->npu_head) / t, w->pick / t, (w->all - w->layers - w->head - w->pick) / t); }
 /* 0, or 1 when the engine has failed */
 static int hx_generate(uint64_t id, const struct hx_generate *g, const uint32_t *p) {
     struct hx_done d = { .why = HX_ERROR, .prompt = g->tokens }; const uint32_t n = g->tokens; const double t0 = us(); double t1, b_at = t0, b_had = hx_dsp; int stop = 0, bad = 0;
@@ -109,17 +122,18 @@ static int hx_generate(uint64_t id, const struct hx_generate *g, const uint32_t 
         const struct hx_reading r = { d.reused, co.n, n, 0 }; (void)hx_out(HX_READING, id, &r, sizeof r, NULL, 0); hx_busy(id, &b_at, &b_had); }
     t1 = us(); d.read_ms = (t1 - t0) / 1e3; d.why = HX_CANCELLED; swap_say("reading", co.n - d.reused);
     void *z = g->temp > 0 || (g->repeat_last_n > 0 && (g->repeat_penalty != 1 || g->presence_penalty != 0)) ? hx_sampler_new(g, p) : NULL;
+    struct hx_split w = { 0 }; memset(t_kind, 0, sizeof t_kind);
     while (!stop) {
-        uint32_t top = 0; const float *s = scores(0, &top, z != NULL); if (!s) { bad = 1; break; } hx_dsp += head_dsp;
-        const int64_t t = z ? hx_sampler_pick(z, (float *)(uintptr_t)s, ml.vocab, row_high) : (int64_t)top; if (t < 0 || t >= (int64_t)ml.vocab || !isfinite(s[t])) { printf("unusable scores at position %u\n", co.n); bad = 1; break; }
+        const double a = us(); uint32_t top = 0; const float *s = scores(0, &top, z != NULL); if (!s) { bad = 1; break; } hx_dsp += head_dsp; w.npu_head += head_dsp; const double b = us(); w.head += b - a;
+        const int64_t t = z ? hx_sampler_pick(z, (float *)(uintptr_t)s, ml.vocab, row_high) : (int64_t)top; w.pick += us() - b; if (t < 0 || t >= (int64_t)ml.vocab || !isfinite(s[t])) { printf("unusable scores at position %u\n", co.n); bad = 1; break; }
         const uint32_t one = (uint32_t)t; if (he_vocab_is_eog(v, one)) { d.why = HX_END; break; }
         if (hx_out(HX_TOKENS, id, &one, 4, NULL, 0)) { hx.end = 1; break; }
         d.made++; if (z) hx_sampler_accept(z, one);
         if (d.made >= g->most || co.n >= g_ctx) { d.why = HX_LENGTH; break; }
         if (hx_stopped(id)) break;
-        co.ids[co.n] = one; head_after = 1; bad = hx_feed(&one, 1u, 2); head_after = 0; if (bad) break;
+        co.ids[co.n] = one; head_after = 1; bad = hx_feed(&one, 1u, 2); head_after = 0; if (bad) break; w.layers += last_host; w.npu += last_dsp;
         hx_busy(id, &b_at, &b_had); }
-    hx_sampler_free(z); d.answer_ms = (us() - t1) / 1e3; if (bad) d.why = HX_ERROR; swap_say("writing", d.made);
+    hx_sampler_free(z); w.all = us() - t1; d.answer_ms = w.all / 1e3; if (bad) d.why = HX_ERROR; hx_split_say(&w, d.made, swap_say("writing", d.made));
     printf("request %llu: prompt %u (kept %u) in %.1f ms, answer %u in %.1f ms, end %u\n", (unsigned long long)id, n, d.reused, d.read_ms, d.made, d.answer_ms, d.why); (void)hx_done(id, d, bad ? "the engine failed while answering" : NULL);
     if (!bad && lseek(1, 0, SEEK_CUR) > (4 << 20)) { fflush(stdout); if (!ftruncate(1, 0)) (void)lseek(1, 0, SEEK_SET); } /* a server runs for a long time */
     return bad;

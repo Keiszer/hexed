@@ -92,6 +92,25 @@ def box(p):
     if ONLINE: o = p.inside("curl -s -m 20 -o /dev/null -w '%{http_code}' https://example.com/", '--network-access', 'open'); p.check('the flag wins over the file', o == '200', o)
     p.conf(sites=['example.org']); o = p.inside("curl -s -m 6 https://pypi.org; curl -sv -m 6 https://pypi.org 2>&1 | grep -c ' 403 '; cat ~/.local/share/hexed/pi/hexed-notes.md"); p.check('an own list replaces ours', o.startswith('1') and 'example.org' in o and 'github' not in o, o); o = p.inside('cat ~/private.txt; id -u', '--no-sandbox'); p.check('without the sandbox', 'PRIVATE' in o, o)
 
+def temp(p): # little memory left and no sandbox: temporary files go to the disk
+    kind = lambda f: subprocess.run(['stat', '-f', '-c', '%T', f], capture_output=True, text=True).stdout.strip()
+    if kind('/tmp') != 'tmpfs' or kind('/var/tmp') == 'tmpfs': p.out.append('   temp: left out, /tmp does not lie in memory here'); return
+    def left(gb): f = f'{p.d}/mem{gb}'; open(f, 'w').write(f'MemTotal: 15262716 kB\nMemFree: 100 kB\nMemAvailable:   {int(gb*1e9/1024)} kB\n'); return f
+    ask = 'echo "T=${TMPDIR-none} M=${HEXED_MEMINFO-none}"'; NO = '--no-sandbox'
+    for name, want, opt, env in (('1 GB left', '/var/tmp', (NO,), dict(HEXED_MEMINFO=left(1))), ('just under 4 GB', '/var/tmp', (NO,), dict(HEXED_MEMINFO=left(3.99))), ('4 GB and more', 'none', (NO,), dict(HEXED_MEMINFO=left(4.01))),
+            ("the user's own TMPDIR", p.d, (NO,), dict(HEXED_MEMINFO=left(1), TMPDIR=p.d)), ('an empty TMPDIR', '/var/tmp', (NO,), dict(HEXED_MEMINFO=left(1), TMPDIR='')), ('memory unknown', 'none', (NO,), dict(HEXED_MEMINFO='/nowhere')), ('in the sandbox', 'none', (), dict(HEXED_MEMINFO=left(1)))):
+        o = p.inside(ask, *opt, **env); p.check(name, o.strip() == f'T={want} M=none', o)
+    p.conf(env={'TMPDIR': p.d+'/run'}); o = p.inside(ask, NO, HEXED_MEMINFO=left(1)); p.check('TMPDIR from the config file', o.strip() == f'T={p.d}/run M=none', o); p.conf()
+    for gb, want in ((1, True), (5, False)):
+        r = p.run(NO, '--', '-p', 'x', HEXED_MEMINFO=left(gb)); p.check(f'{gb} GB: told or not', ("temporary files go to /var/tmp" in r[1]+r[2]) == want, r)
+        p.open(NO, HEXED_MEMINFO=left(gb)); p.until('m • high', 20); e = []
+        for q in filter(str.isdigit, os.listdir('/proc')):
+            try:
+                x = open(f'/proc/{q}/environ', 'rb').read().split(b'\0')
+                if b'HOME='+p.home.encode() in x and os.path.basename(open(f'/proc/{q}/cmdline').read().split('\0')[0]) == 'pi': e.append(b'TMPDIR=/var/tmp' in x)
+            except OSError: pass
+        p.check(f'{gb} GB: Pi beside the sidebar', e and all(x == want for x in e), e, p.screen()); p.quit(); p.until('ENDED'); p.close()
+
 def settings(p): # what the agent can do to Pi's settings, to other chats and to other projects
     g = p.data+'/pi'; g = g if os.path.isdir(p.data) else p.home+'/.local/share/hexed/pi'; F = '~/.local/share/hexed/pi'
     o = p.inside(f"cd {F}; echo x > models.json; sed -i s/32768/131072/ models.json; rm -f models.json hexed-panel.ts keybindings.json hexed-notes.md; mv models.json m2; ln -sf /etc/passwd models.json; echo ---; grep -c 32768 models.json; ls")
@@ -253,7 +272,7 @@ def choose(p): # which of the user's own extensions hexed loads
     put(state, '{broken'); r = plain(); p.check('a broken file: all are on', r.returncode == 0 and 'off' not in r.stdout, r); p.conf(extensions=False); r = plain(); p.check('switched off in the config', r.returncode == 2 and 'switches off all' in r.stderr, r); p.open('--no-sidebar'); p.until('m • high', 20); p.keys('C-d'); t = p.until('Close the server'); p.check('then the menu has no entry', t and 'Extensions ...' not in t, t or p.screen()); p.keys('q'); p.until('ENDED'); p.close(); os.unlink(p.home+'/.config/hexed/config.json')
     shutil.rmtree(p.home+'/.pi'); r = plain(); p.check('without a Pi of your own', r.returncode == 0 and 'no extensions' in r.stdout, r); r = subprocess.run([B+'/hexed', 'familiars', 'x'], capture_output=True, text=True, env=p.env()); p.check('no options', r.returncode == 2, r)
 
-parts = {f.__name__: f for f in (start, box, settings, lend, window, watts, ends, menu, width, own, choose, *([plain] if os.environ.get('PLAIN_PI') else []))}; names = [x for x in os.environ.get('PARTS', '').split() if x] or list(parts)
+parts = {f.__name__: f for f in (start, box, temp, settings, lend, window, watts, ends, menu, width, own, choose, *([plain] if os.environ.get('PLAIN_PI') else []))}; names = [x for x in os.environ.get('PARTS', '').split() if x] or list(parts)
 def run(n):
     p = Part(n); t = time.time()
     try: parts[n](p)

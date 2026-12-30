@@ -12,6 +12,7 @@ def vocab(path):
             e = u('I'); n = u('Q'); v = [s() for _ in range(n)] if e == 8 else struct.unpack(f'<{n}{"BbHhIif?__Qqd"[e]}', f.read(n*W[e]))
         else: v = f.read(W[t])
         if k.startswith('tokenizer.'): r[k] = v
+    vocab.ends = [r['tokenizer.ggml.tokens'][struct.unpack('<I', r[k])[0]].decode() if k in r else '' for k in ('tokenizer.ggml.bos_token_id', 'tokenizer.ggml.eos_token_id')]
     return r['tokenizer.ggml.tokens'], r['tokenizer.ggml.token_type'], r.get('tokenizer.chat_template', b'').decode()
 def ask(tool, model, reqs, limit=100):
     r = subprocess.run([tool, model], input=''.join(json.dumps(q)+'\n' for q in reqs), capture_output=True, text=True, timeout=limit)

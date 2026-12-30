@@ -27,7 +27,7 @@ import time
 import traceback
 
 WT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-GGUF_PATH = os.path.expanduser("~/models/qwen3-1.7b/Qwen3-1.7B-Q4_0.gguf")
+GGUF_PATH = os.path.expanduser("~/models/Qwen/Qwen3-1.7B/Qwen3-1.7B-Q4_0.gguf")
 W12_DIR = os.path.join(WT_ROOT, "engine/logs/sc3-w12-reference")
 PHASE1_DIR = os.path.join(WT_ROOT, "engine/logs/sc3-repack/phase1/run1")
 PLAN_DIR = os.path.join(WT_ROOT, "engine/logs/sc3-repack/2026-12-18-session-s2/plan-s2-a2/plan")

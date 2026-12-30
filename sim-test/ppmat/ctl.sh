@@ -32,5 +32,5 @@ tail~2048~(total(o) + SC3_PPX_LAG) * NTASK) return 2;~total(o) * NTASK) return 2
 L
 wait); echo "$r"; [ $(grep -c ' caught' <<< "$r") = 19 ] || fail=1
 # too few sets of factors: seen with one chunk a pass; too few chunks' scales
-for k in "sets 1u 8u" "scales 3u 3u"; do set -- $k; gcc -std=gnu11 -O2 -w -pthread -DSC3_PPX_CTL "-DSC3_PPX_KF(p)=((p)&$2)" -DSC3_PPX_KEEP=$3 -I$H -I$P "-DSRC=\"$P/sc3_pp_mat.c\"" -o few-$1 $H/ctl.c; c=; for s in $(seq 1 30); do for a in "4096 2048 128 552" "4096 2048 12288 552"; do x=$(timeout 30 ./few-$1 $a $s || echo "FAIL ended"); grep -q FAIL <<< "$x" && { c="$(head -1 <<< "$x")"; break 2; }; done; done; [ -n "$c" ] && echo "few-$1 caught: $c" || { echo "few-$1 MISSED"; fail=1; }; done
+for k in "sets 1u 8u" "scales 3u 3u"; do set -- $k; gcc -std=gnu11 -O2 -w -pthread -DSC3_PPX_CTL "-DSC3_PPX_KF(p)=((p)&$2)" -DSC3_PPX_KEEP=$3 -I$H -I$P "-DSRC=\"$P/sc3_pp_mat.c\"" -o few-$1 $H/ctl.c || { echo "few-$1 DOES NOT BUILD"; fail=1; continue; }; c=; for s in $(seq 1 30); do for a in "4096 2048 128 552" "4096 2048 12288 552"; do x=$(timeout 30 ./few-$1 $a $s || echo "FAIL ended"); grep -q FAIL <<< "$x" && { c="$(head -1 <<< "$x")"; break 2; }; done; done; [ -n "$c" ] && echo "few-$1 caught: $c" || { echo "few-$1 MISSED"; fail=1; }; done
 [ $fail = 0 ] && echo "CONTROL TEST PASS" || { echo "CONTROL TEST FAIL"; exit 1; }

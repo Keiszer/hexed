@@ -1,6 +1,6 @@
 /* serve_mock.h: in place of the NPU, for serve_check.py. Included by steps_serve.h with -DHX_MOCK=fault. The highest score after a token is a hash of everything the real engine would look at there:
  * the rows of keys and values that lie in each cache now (rings with what was written over), and the states in area 2. So a conversation wrongly gone back in answers differently from one read anew.
- * Faults: 1 rings count back as far as they like, 2 states are taken for something that can be counted back, 3 states are copied back from the wrong copy. 0: none */
+ * Faults: 1 rings count back as far as they like, 2 states are taken for something that can be counted back, 3 states are copied back from the wrong copy, 4 the first mark lies behind the settings. 0: none */
 static struct { uint32_t ring, window; uint32_t *id; } mk[MS_MAX]; static int n_mk; static uint32_t mk_top, mk_pos;
 static uint64_t mk_mix(uint64_t h, uint64_t x) { h = (h ^ x) * 0xD6E8FEB86659FD93ull; return h ^ h >> 32; }
 static int mock_open(void) {

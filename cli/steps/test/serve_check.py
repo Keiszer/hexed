@@ -40,6 +40,12 @@ for r in range(60):
     if not cancel and dx[0] != 2 : bad += 1; print('odd end', dx)
     if kind == 'think': conv = conv+[START]+ids(R.randrange(1, 40))  # as templates do that leave the reasoning out: the answer is not repeated
     elif kind != 'same': conv = conv+x+[START]+ids(R.randrange(1, 300))
+# another thinking level: settings (901 in serve_mock's engine) behind the instructions come and go. States can only go back to a mark, which has to lie before them. Short turns: with a window LFM3 can go back 256 tokens
+states = ', states 1,' in open(D+'/'+os.path.basename(M)+'.log').read(); rest = [START]+ids(60); a.send(FORGET, 0, struct.pack('II', 0, 0))
+for r, level in enumerate((1, 0, 1, 1, 0)):
+    conv = [START]+HEAD+([901, 902, 903] if level else [])+rest; b.send(FORGET, 0, struct.pack('II', 0, 0)); x, dx, tx = a.ask(conv, 5); y, dy, ty = b.ask(conv, 5)
+    if x != y or tx or ty or (states and r and dx[2] < 1+len(HEAD)): bad += 1; print('DIFFERENT thinking level', r, 'kept', dx[2], x == y, tx, ty, flush=True)
+    rest = rest+x+[START]+ids(20)
 over, d, t = a.ask([5]*4096, 3); bad += d[0] != 4 or not t; full, d, _ = a.ask(ids(4090), 50); bad += d[0] != 2 or len(full) != 7; z, d, t = a.ask([2**31], 3); bad += d[0] != 4 or not t
 if len(full) != 7: print('DIFFERENT at the full context', len(full))
 for e in (a, b): e.send(QUIT, 0); bad += e.p.wait(20) != 0

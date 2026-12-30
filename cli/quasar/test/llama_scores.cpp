@@ -10,7 +10,7 @@
 #include <vector>
 int main(int c, char ** a) {
     if (c != 7) return 2;
-    llama_log_set([](ggml_log_level l, const char * t, void *) { if (l == GGML_LOG_LEVEL_ERROR) fputs(t, stderr); }, nullptr); llama_backend_init();
+    llama_log_set([](ggml_log_level l, const char * t, void *) { if (l == GGML_LOG_LEVEL_ERROR) fputs(t, stderr); }, nullptr); if (getenv("BACKENDS")) ggml_backend_load_all_from_path(getenv("BACKENDS")); /* the folder of an official package */ llama_backend_init();
     ggml_backend_dev_t none[1] = { nullptr }; auto mp = llama_model_default_params(); mp.n_gpu_layers = 0; mp.devices = none; if (getenv("PLAIN")) mp.use_extra_bufts = false; /* the unpacked kernels */
     llama_model_kv_override kv[2] = {}; if (getenv("TOP_K")) { snprintf(kv[0].key, sizeof kv[0].key, "qwen4exp.attention.indexer.top_k"); kv[0].tag = LLAMA_KV_OVERRIDE_TYPE_INT; kv[0].val_i64 = atoi(getenv("TOP_K")); mp.kv_overrides = kv; }
     const char * two[2] = { a[1], a[2] }; llama_model * m = llama_model_load_from_splits(two, strcmp(a[2], "-") ? 2 : 1, mp); if (!m) return 1;

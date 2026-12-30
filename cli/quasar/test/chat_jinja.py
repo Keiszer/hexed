@@ -3,7 +3,7 @@ import json, os, re, subprocess, sys, itertools
 import jinja2, jinja2.sandbox
 exec(open(os.path.dirname(os.path.abspath(__file__))+'/chat_safety.py').read().split('def vocab(')[1].join(['import struct\ndef vocab(', '']).split('def ask(')[0])
 def stop(m): raise jinja2.TemplateError(m)
-env = jinja2.sandbox.ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True, extensions=['jinja2.ext.loopcontrols']); env.filters['tojson'] = lambda x, **k: json.dumps(x, ensure_ascii=False, **k); env.globals['raise_exception'] = stop
+env = jinja2.sandbox.ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True, extensions=['jinja2.ext.loopcontrols']); env.filters['tojson'] = lambda x, **k: json.dumps(x, ensure_ascii=False, **k); env.globals['raise_exception'] = stop; env.globals['strftime_now'] = __import__('time').strftime
 tool = lambda n, d, p: {'type': 'function', 'function': {'name': n, 'description': d, 'parameters': {'type': 'object', 'properties': p, 'required': list(p)}}}
 tools = [tool('read', 'Reads "a" file\nüber <path> & more', {'path': {'type': 'string', 'enum': ['a', 'b/ç']}}), tool('calc', '', {'x': {'type': 'number', 'default': 1.5}, 'deep': {'type': 'object', 'properties': {'l': {'type': 'array', 'items': {'type': ['string', 'null']}}}}})]
 call = lambda n, a, i='1': {'id': i, 'type': 'function', 'function': {'name': n, 'arguments': a}}
@@ -16,7 +16,7 @@ for m in sys.argv[2:]:
     out = subprocess.run([sys.argv[1], m], input=''.join(json.dumps(r)+'\n' for r in reqs), capture_output=True, text=True, env={**os.environ, 'TEXT': '1'}).stdout.splitlines(); assert len(out) == len(reqs)
     for r, o in zip(reqs, out):
         n += 1; k = {'reasoning_effort': r['effort']} if 'effort' in r else {}; k.update({'enable_thinking': r['effort'] != 'off'} if 'effort' in r else {})
-        try: want = T.render(messages=r['messages'], tools=r.get('tools'), add_generation_prompt=True, bos_token='', eos_token='', **k)
+        try: want = T.render(messages=r['messages'], tools=r.get('tools'), add_generation_prompt=True, bos_token=vocab.ends[0], eos_token=vocab.ends[1], **k)
         except jinja2.TemplateError as x: want = None
         got = None if o.startswith('!') else json.loads(o)
         if got != want: bad += 1; print('FAIL', json.dumps(r)[:300], '\n  ours', repr(got)[-300:], '\n  Jinja', repr(want)[-300:])

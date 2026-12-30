@@ -99,7 +99,11 @@ int main(void) { const uint32_t *h = (const uint32_t *)kase; const uint32_t D = 
     for (int i = 0; i < 8; i++) R[i] = gg_ring_init(rm[i], 256); memcpy(x, p, D * 4); p += D * 4; memcpy(gv, p, D * 4); p += D * 4; const double *ref = (const double *)p, *exact = ref + D; p += D * 16;
 #define NEXT(n) (p = (const uint8_t *)(((uintptr_t)p + 127) & ~127ul), p += (n), p - (n))
     one = NEXT(h[13]); for (uint32_t k = 0; k < h[1] + (h[4] != 0); k++) for (int q = 0; q < 3; q++) ex[k][q] = NEXT(h[(k < h[1] ? 14 : 17) + q]);
-    struct sc3_moea_size z = { h[0], h[1], D, h[3], h[4], {0} }; memcpy(z.mode, h + 6, 28); J.z = z;
+    struct sc3_moea_size z = { h[0], h[1], D, h[3], h[4], {0} }; memcpy(z.mode, h + 6, 28);
+#ifdef BARE /* only ups: the gates are loaded nowhere */
+    for (uint32_t k = 0; k < h[1]; k++) ex[k][0] = ex[k][1]; z.mode[SC3_MOEA_GATE] = z.mode[SC3_MOEA_UP]; J.bare = 1u; J.act = 3u;
+#endif
+    J.z = z;
 #ifdef GELU
     J.act = 2;
 #endif

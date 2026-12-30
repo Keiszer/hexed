@@ -71,6 +71,9 @@ static int prepare(struct sc3_ppl *o, uint32_t p) {
         return 0; } /* the state step stored them by DMA */
     case SC3_PPL_STATE: { struct sc3_ppg *s = &o->u.st; s->vtcm = o->vtcm; s->M = o->M; s->heads = 32u; s->state = o->state; s->q = o->qkvz; s->k = o->qkvz + 2048u; s->v = o->qkvz + 4096u; s->z = o->qkvz + 8192u; s->qs = 12288u; s->near = o->near;
         s->beta = o->beta; s->d = o->d; s->norm = o->norm; s->eps = o->eps; s->out = o->gated; s->os = o->gs;
+#ifdef SC3_STEPS_MULTI
+        s->own = 0u; s->every = 0u; /* the matrix before it has left something there */
+#endif
 #ifdef SC3_PP_PROF
         s->pf = o->pf;
 #endif

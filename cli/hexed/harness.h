@@ -35,6 +35,8 @@ class Harness {
   public:
     Harness(Pi p, PiSetup s, std::string key, const Config & c, std::function<void(const std::string &)> log);
     const std::string & limits() const { return told; } // what Pi can reach, for people
+    // To be called when the model is loaded, before run(): without a sandbox, and if little memory is left, Pi's temporary files go to the disk. What was done, for people, or empty.
+    std::string spare_memory();
     ~Harness();
     // Starts Pi on this terminal and returns when it has ended: its exit code, or 128 + signal.
     // Has to run on a thread that lives as long as Pi does.

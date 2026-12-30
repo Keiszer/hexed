@@ -95,11 +95,21 @@ static inline uint8_t *act_h(const struct sc3_moea *j, uint32_t e) {
 struct piece { uint32_t mat, first, n; };      /* n 0: no more */
 struct walk { uint32_t mat, at, ph; };
 struct matrix { uint64_t w; uint32_t mode, R, K, e, up; };
-static uint32_t n_mats(const struct sc3_moea *j, uint32_t ph) { return (ph == SC3_MOEA_PH_GU ? 2u : 1u) * (j->z.topk + (j->z.SH ? 1u : 0u)); }
+#ifdef SC3_STEPS_MULTI
+#include "sc3_pp_relu2.h"
+#define PER_LAYER(j) ((j)->bare ? 1u : 2u) /* matrices before the product */
+static __attribute__((noinline)) void relu2(const float *up, float *out, uint32_t n) { for (uint32_t i = 0; i < n / 32u; i++) ((HVX_Vector *)out)[i] = sc3_relu2(((const HVX_Vector *)up)[i]); }
+#else
+#define PER_LAYER(j) 2u
+#endif
+static uint32_t n_mats(const struct sc3_moea *j, uint32_t ph) { return (ph == SC3_MOEA_PH_GU ? PER_LAYER(j) : 1u) * (j->z.topk + (j->z.SH ? 1u : 0u)); }
 static struct matrix mat_of(const struct sc3_moea *j, uint32_t ph, uint32_t i) {
     struct matrix a;
     const uint32_t gu = ph == SC3_MOEA_PH_GU;
     a.e = gu ? i >> 1 : i; a.up = gu ? i & 1u : 0u;
+#ifdef SC3_STEPS_MULTI
+    if (gu && j->bare) { a.e = i; a.up = 1u; }
+#endif
     const uint32_t sh = a.e == j->z.topk, ff = sh ? j->z.SH : j->z.FF;
     if (gu) {
         a.R = ff; a.K = j->z.D;
@@ -215,6 +225,9 @@ static int swiglu(struct sc3_moea *j) {
 #ifdef SC3_STEPS
         if (!sh && j->own && (b + 1u) * 256u > j->own) /* gate and up x of the padding */
             for (uint32_t i = j->own > b * 256u ? j->own : b * 256u; i < (b + 1u) * 256u; i += 32u) *(HVX_Vector *)(gu_of(j, e, 0) + i) = *(HVX_Vector *)(gu_of(j, e, 1) + i) = Q6_V_vzero();
+#ifdef SC3_STEPS_MULTI
+        if (j->bare) relu2(gu_of(j, e, 1) + b * 256u, hid, 256u); else
+#endif
         if (j->act == 2u) geglu(gu_of(j, e, 0) + b * 256u, gu_of(j, e, 1) + b * 256u, hid, 256u); else
 #endif
         elem_swiglu(gu_of(j, e, 0) + b * 256u, gu_of(j, e, 1) + b * 256u, hid, 256u);

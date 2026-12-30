@@ -15,11 +15,11 @@ hang() { ran=$((ran+1)); local n=$1 w=$2 x s; shift 2; x=$(TWINS_=8 timeout 400 
   for s in 1 2 3 4; do x=$(TWINS_=$w timeout 15 ${@//SEED/$s} 2>&1 | first); [[ $x == PASS* ]] || { say "planted $n: seen with $w threads (${x:-stopped}); right with eight"; return; }; done; say "planted $n: MISSED"; bad=1; }
 $CC -DSC3_PP_DMA_ONE=1 -DSC3_PPA_CTL -I$T/ppfa -I$P "-DSRC=\"$P/sc3_pp_fa.c\"" -o $O/fa $T/ppfa/ctl.c && $CC -DSC3_PP_DMA_ONE=1 -DSC3_PPA_CTL -DSC3_QWEN4_QSA_BLOCKS=1 -I$T/ppfa -I$P "-DSRC=\"$P/sc3_pp_fa.c\"" -o $O/fakv $T/ppfa/ctl.c && $CC -DSC3_PPL_CTL -I$T/ppgdn -I$P "-DSRC=\"$P/sc3_pp_gdn_layer.c\"" -o $O/gdn $T/ppgdn/ctl.c \
   && $CC -DSC3_PPH_CTL -DSC3_PP_INT=1 -I$T/pphc -I$P "-DSRC=\"$P/sc3_pp_hc.c\"" -o $O/hc $T/pphc/ctl.c && $CC -DSC3_PPX_CTL -I$T/ppmat -I$P "-DSRC=\"$P/sc3_pp_mat.c\"" -o $O/mat $T/ppmat/ctl.c || exit 1
-sed 's/#include "sc3_quasar_kern.h"//' $P/sc3_pp_moe.h > $O/pp_moe_h.h; python3 -B $T/ppmoe/extract.py $O/ctl_body.inc && $CC -DSC3_PP_INT=1 -I$O -o $O/moe $T/ppmoe/ctl.c || exit 1
+sed 's/#include "sc3_quasar_kern.h"//' $P/sc3_pp_moe.h > $O/pp_moe_h.h; python3 -B $T/ppmoe/extract.py $O/ctl_body.inc && $CC -DSC3_PP_INT=1 -I$O -I$P -o $O/moe $T/ppmoe/ctl.c || exit 1
 # the engine's own worker loop, sleep and share loops
 eng() { mkdir -p $O/$1; if [ $2 = gdn ]; then PART=gdn python3 -B $T/ppmoe/engine_extract.py $O/$1/engine_code.inc; else python3 -B $T/ppmoe/engine_extract.py $O/$1/engine_code.inc; fi || return 1; [ -z "$3" ] || { mv $O/$1/engine_code.inc $O/$1/was; plant $O/$1/was $O/$1/engine_code.inc "$3" "$4" || return 1; }
   local D="-DENGINE -DSC3_TWINS=1 -DSC3_PP_BATCH=1 -DSC3_TWO_TOK=1 -DSC3_MULTI_ARENA=1 -DSC3_QWEN4_LEAN_CACHE=1 -I$O/$1 -I$O -Icandidate/engine/sc2"
-  if [ $2 = moe ]; then $CC $D -DSC3_QWEN4_MOE=1 -I$T/ppmoe -o $O/$1/t $T/ppmoe/ctl.c; else $CC $D -DSC3_PPL_CTL -DSC3_QWEN4_GDN=1 -DSC3_QWEN4_GDN_OPT2=1 -I$T/ppgdn -I$P "-DSRC=\"$P/sc3_pp_gdn_layer.c\"" -o $O/$1/t $T/ppgdn/engine.c; fi; }
+  if [ $2 = moe ]; then $CC $D -DSC3_QWEN4_MOE=1 -I$T/ppmoe -I$P -o $O/$1/t $T/ppmoe/ctl.c; else $CC $D -DSC3_PPL_CTL -DSC3_QWEN4_GDN=1 -DSC3_QWEN4_GDN_OPT2=1 -I$T/ppgdn -I$P "-DSRC=\"$P/sc3_pp_gdn_layer.c\"" -o $O/$1/t $T/ppgdn/engine.c; fi; }
 if [[ ${PARTS:-all} == all ]]; then # PARTS=waits: only from the waits of 1, 2 and a few tokens on
 for a in "1 0" "33 7" "513 511" "2048 0" "300 0 f 4000"; do ok "attention $a" 60 $O/fa SEED $a; done; export KV=1; ok "attention, keys and values only" 60 $O/fakv SEED 1024 2047; unset KV; ok "GDN layer" 60 $O/gdn SEED
 for m in 1 33 512 2048; do ok "mix $m" 60 $O/hc SEED $m; ok "experts $m" 100 $O/moe $m 1 SEED; ok "matrix $m" 60 $O/mat $m 2048 12288 552 SEED; done

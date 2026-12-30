@@ -157,6 +157,7 @@ static std::vector<std::string> own_addresses() {
 // Whether the user named a batch size: with an option, in the config file or at the last start.
 static bool batch_asked(const Config & c) { return c.integer("ubatch-size") && c.values.at("ubatch-size").origin.compare(0, 8, "built-in") != 0; }
 
+static std::string expert_ram(const Config & c) { return c["expert-ram"].is_string() ? c.text("expert-ram") : c["expert-ram"].dump(); }
 static std::vector<std::string> engine_command(const Config & c, int family) {
     const std::string program = engine_program();
     if (access(program.c_str(), X_OK)) throw Refusal("this build has no engine program (" + printable(program) + ")", UNSUPPORTED);
@@ -181,7 +182,7 @@ static std::vector<std::string> engine_command(const Config & c, int family) {
     for (const char * k : { "cache-type-k", "cache-type-v" }) if (c.has(k) && c.text(k) != "q8_0") { a.push_back(std::string("--") + k); a.push_back(c.text(k)); }
     if (c.has("cache-rotation") && c.text("cache-rotation") == "off") { a.push_back("--cache-rotation"); a.push_back("off"); }
     if (c.has("load-power-mode")) { a.push_back("--load-power-mode"); a.push_back(c.text("load-power-mode")); }
-    if (c.has("expert-ram") && family == MI_STEPS) { a.push_back("--expert-ram"); a.push_back(c["expert-ram"].is_string() ? c.text("expert-ram") : c["expert-ram"].dump()); }
+    if (c.has("expert-ram") && family == MI_STEPS) { a.push_back("--expert-ram"); a.push_back(expert_ram(c)); }
     if (c.has("ram-headroom")) { a.push_back("--ram-headroom"); a.push_back(c["ram-headroom"].dump()); }
     return a;
 }
@@ -217,7 +218,7 @@ int run_server(Command mode, const std::vector<std::string> & args) {
     const std::string model = c.text("model"), name = mode == HERE ? "here" : "everywhere"; const ModelFile m = read_model_file(model);
     static struct model_info mi; char err[4400]; if (mi_read(model.c_str(), &mi, err, sizeof err)) throw Refusal(printable(err, 1000));
     const bool general = mi.run != MI_QWEN4; fit_to_model(c, m, general ? MI_STEPS : MI_QWEN4); complete_sampling(c, m, model);
-    if (general) ask_engine(mi, model, c.integer("ctx-size"), c.integer("ubatch-size")); // with the sizes it is to have
+    if (general) ask_engine(mi, model, c.integer("ctx-size"), c.integer("ubatch-size"), c.has("expert-ram") ? expert_ram(c) : "auto"); // with the sizes it is to have
     if (!mi.run) throw Refusal("cannot run this model: " + printable(mi.why) + ". See: hexed describe " + printable(model), UNSUPPORTED);
     if (mode == HERE && c.integer("ctx-size") < 8192) throw Refusal("Pi needs a context of at least 8192 tokens, this is " + std::to_string(c.integer("ctx-size")));
     const std::vector<std::string> command = engine_command(c, mi.run); std::vector<std::string> without; if (!c.beside.empty()) { Config x = c; for (const auto & n : x.beside) x.values.erase(n); without = engine_command(x, mi.run); }
@@ -303,6 +304,7 @@ int run_server(Command mode, const std::vector<std::string> & args) {
         }
         if (drawn) { fprintf(say, "\r\x1b[K"); fflush(say); }
         if (!harness || ending || service.state() != Service::READY) return;
+        if (const std::string t = harness->spare_memory(); !t.empty()) log.line(t, true);
         fprintf(say, "starting %s. %s\n", pi.version.c_str(), harness->limits().c_str()); fflush(say); mark_use(pi);
         log.quiet = true; try { pi_code = harness->run(); } catch (const Refusal & e) { pi_code = e.code; log.line(e.what()); }
         log.quiet = false; log.line("Pi ended with " + std::to_string(pi_code)); if (!ending) kill(getpid(), SIGTERM);
