@@ -62,7 +62,7 @@ static int run_help(const std::vector<std::string> & args) {
     if (*c->details) printf("\n%s\n", c->details);
     if (c->flags) {
         puts("\nOptions:");
-        printf("  %-32s %s\n", "--config FILE", "config file instead of the usual one");
+        printf("  %-32s %s\n", "--config NAME", "settings of a model, by their name in the folder \"models\" beside the config file; without it\n                                   those of the model given with -m, or those loaded last. With a path: that file alone,\n                                   instead of the config file and the settings of the model");
         for (const auto & s : settings()) if (s.commands & c->flags) {
             printf("  %-32s %s\n", (flags_of(s) + placeholder(s)).c_str(), s.help);
             std::string more;
@@ -144,9 +144,11 @@ static int run_config(const std::vector<std::string> & args) {
         }
         out.push_back(x);
     }
-    if (as_json) puts(json({ { "file", c.file.empty() ? json(nullptr) : json(c.file) }, { "command", mode == HERE ? "here" : "everywhere" }, { "settings", out }, { "server", c.server } }).dump(2, ' ', false, json::error_handler_t::replace).c_str());
+    if (as_json) puts(json({ { "file", c.file.empty() ? json(nullptr) : json(c.file) }, { "model_file", c.own.empty() ? json(nullptr) : json(models_folder() + "/" + c.own + ".json") }, { "command", mode == HERE ? "here" : "everywhere" }, { "settings", out }, { "server", c.server } }).dump(2, ' ', false, json::error_handler_t::replace).c_str());
     else {
-        printf("config file: %s\nfor: hexed %s\n\n", c.file.empty() ? "none, built-in values only" : printable(c.file).c_str(), mode == HERE ? "here" : "everywhere");
+        printf("config file: %s\n", c.file.empty() ? "none, built-in values only" : printable(c.file).c_str());
+        if (!c.own.empty()) { const std::string p = models_folder() + "/" + c.own + ".json"; printf("of the model: %s%s\n", printable(p).c_str(), access(p.c_str(), F_OK) ? " (made when it is loaded)" : ""); }
+        printf("for: hexed %s\n\n", mode == HERE ? "here" : "everywhere");
         for (const auto & x : out) {
             if (what == "list") { printf("%s\n    %s\n    value: %s, from: %s\n", x["flags"].get<std::string>().c_str(), x["help"].get<std::string>().c_str(), x["value"].is_null() ? "not set" : text_of(x["value"]).c_str(), printable(x["origin"].get<std::string>()).c_str()); if (!x["variable"].is_null()) printf("    variable: %s\n", x["variable"].get<std::string>().c_str()); if (!x["in_file"].get<bool>()) puts("    not allowed in the config file"); }
             else printf("%-20s %-28s %s\n", x["name"].get<std::string>().c_str(), text_of(x["value"]).c_str(), printable(x["origin"].get<std::string>()).c_str());
@@ -269,7 +271,7 @@ static std::vector<std::string> take_token(int argc, char ** argv) {
 
 int main(int argc, char ** argv) {
     try {
-        const int rc = hexed::run(take_token(argc, argv));
+        hexed::set_model_naming(hexed::settings_name); const int rc = hexed::run(take_token(argc, argv));
         return fflush(stdout) || ferror(stdout) ? hexed::ENGINE_FAILED : rc;
     } catch (const hexed::Refusal & e) {
         fflush(stdout); fprintf(stderr, "hexed: %s\n", e.what()); return e.code;

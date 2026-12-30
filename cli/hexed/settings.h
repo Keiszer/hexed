@@ -55,8 +55,10 @@ struct Config {
     std::vector<std::string> notes;         // to be told once at the start
     std::vector<std::string> rest;          // what followed "--"
     // For remembering a start (remember_start):
-    json typed = json::object(), last = json::object(), in_file = json::object(); // values given as flags; taken from the last start; standing in the config file
-    std::string named_file;                 // --config, or that of the last start
+    json typed = json::object(), last = json::object(), entry = json::object(); // values given as flags; noted by an older version at the last start; set for this model in the config file
+    std::vector<std::string> apart;         // which of the last ones stand there for this command only
+    std::string named_file;                 // a config file given by its path, now or at the last start: it stands alone and is never changed
+    std::string own, own_model;             // otherwise: the name of the model's own settings (models/NAME.json), which may not exist yet, and the model
 
     bool has(const std::string & name) const { return values.count(name) != 0; }
     const json & operator[](const std::string & name) const;
@@ -67,7 +69,8 @@ struct Config {
 };
 
 // Reads flags, the variables of this shell and the config file, checks everything, and says where each value came from.
-// Order, first wins: flag, shell variable, "env" of the file, "models" entry, the command's section, "args", built-in value.
+// What the config file sets for a model (its context, sampling, drafter ...) only counts for the model named there; every other one starts with what fits it.
+// Order, first wins: flag, shell variable, the model's own file, "env" of the config file, "models" entry there, the command's section, "args", built-in value.
 // positional_model: a word without a dash is taken as the model.
 Config read_config(Command command, const std::vector<std::string> & args, bool positional_model = false);
 // "predict" that nobody set is half of the context. Again after every change of "ctx-size".
@@ -79,14 +82,17 @@ const std::string & deployed_folder();
 std::string default_config_path();
 std::string state_file(const std::string & name); // what hexed remembers: beside the config of a deployed folder, otherwise in ~/.local/state/hexed
 // What a new config file says about the model, for both commands. engram: the model needs a table, or no model is known.
-struct Seed { std::string model, table; bool engram = true; long long context = 32768; };
+struct Seed { std::string model, table; bool engram = true; };
 std::string default_config_text(const Seed & seed = {});
 const std::vector<std::string> & usual_sites();
 // Writes the default file, never over an existing one. true: written.
 bool write_default_config(const std::string & path, const Seed & seed = {});
-// Notes what "here" or "everywhere" was started with; the next start without these options takes them from there. Nothing secret and nothing that opens
-// something is noted. The config file wins for whatever has been changed in it since.
-void remember_start(Command command, const Config & c);
+// Once the model is loaded: saves the options of this start in the model's own file, makes that if need be, and notes it as the one loaded last. Nothing secret
+// and nothing that opens something is saved. Remarks in the file stay. Gives a line to tell, or nothing.
+std::string remember_start(Command command, const Config & c);
+// The folder with a settings file for every model, and how a new one is named.
+std::string models_folder();
+void set_model_naming(std::string (*f)(const std::string & model));
 
 struct Limit { const char * name; double fallback, low, high; const char * help; };
 const std::vector<Limit> & server_limits();

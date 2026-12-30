@@ -443,7 +443,7 @@ void write_books(const Drafter & f, const std::string & to) { // the selector's 
 
 void how_to_use(const std::string & df, const std::string & model) {
     char full[PATH_MAX]; const std::string at = realpath(df.c_str(), full) ? full : df;
-    printf("hexed drafts with it once its config file (hexed config path) names it, under \"models\":\n  %s: { \"args\": { \"model-draft\": %s } }\n", printable(json(model).dump()).c_str(), printable(json(at).dump()).c_str()); puts("Whether its engine can draft with a drafter of this size, hexed says when it starts."); }
+    printf("hexed drafts with it once the settings of the model name it. Once is enough, it is saved there:\n  hexed here -m %s --model-draft %s\n", printable(json(model).dump()).c_str(), printable(json(at).dump()).c_str()); puts("Whether its engine can draft with a drafter of this size, hexed says when it starts."); }
 bool ends(const std::string & s, const char * e) { const size_t n = strlen(e); return s.size() > n && !strcasecmp(s.c_str() + s.size() - n, e); }
 
 // NAME.df2 with 8 bits a weight as one with 4. Nothing else is needed: all that a drafter is stands in its file. Rounding a second time adds little: a step of 8 bits is an eighteenth of one of 4.

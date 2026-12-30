@@ -9,6 +9,7 @@ D=("$B"/{he_chat,he_vocab,v-llama-vocab,v-unicode,v-unicode-data,j-json,j-unicod
 g++ -std=c++17 -O1 -w $X -Icli/quasar/vendor-jinja -Icli/quasar -Icli/vendor/include cli/quasar/test/chat_tool.cpp "${D[@]}" -o "$T/chat_tool" & g++ -std=c++17 -O1 -w $X -Icli/hexed -Icli/quasar/vendor-jinja cli/hexed/test/answer_test.cpp "$B/answer.o" "${D[@]}" -o "$T/answer_test" & wait
 g++ -std=c++17 -O1 -w $X -Icli/hexed -Icli/quasar/vendor-jinja cli/hexed/test/web_test.cpp "$B"/{sandbox,settings}.o -lpthread -o "$T/web_test" && run web "$T/web_test"
 [[ ${HERE:-0} == 1 ]] && run here python3 -B cli/hexed/test/here_test.py "$B" "$@"
+g++ -std=c++17 -O1 -w $X -Icli/hexed -isystem cli/quasar/vendor-jinja cli/hexed/test/text_test.cpp "$B/sandbox.o" -lpthread -o "$T/text_test" && run text "$T/text_test"
 g++ -std=c++17 -O2 $X cli/hexed/test/sha_test.cpp -o "$T/sha_test" && run sha python3 -B cli/hexed/test/sha_test.py "$T/sha_test"
 run summon python3 -B cli/hexed/test/hub_test.py "$B"
 [[ -z ${LLAMA_BUILD:-} || ! -x $B/hexed-brew ]] || run brew "$PYTHON" -B cli/hexed/test/brew_test.py "$B" "$LLAMA_BUILD/bin/llama-quantize" "$LLAMA/gguf-py" ${F16_MODEL:-}

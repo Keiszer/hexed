@@ -33,7 +33,7 @@ hexed itself never changes your own Pi in `~/.pi`, and does not use its chats an
 is not deployed as a folder), with `settings.json` and `keybindings.json`. You can edit them. In the
 sandbox Pi works with a copy, made anew at every start, so neither the model nor its commands can change them; only the theme and three
 display choices made in Pi are kept. The model's entry (`models.json`) is made from hexed's own settings: set the context with
-`"ctx-size"` in `configs/config.json`. Pi-Bolt's chats lie in `~/.local/share/hexed/pi/sessions`, plain Pi's in `.../pi-plain/sessions`. Every project has its own chats, home folder and
+`-c`, or `"ctx-size"` in the model's file in `configs/models` ([config.md](config.md#a-file-for-every-model)). Pi-Bolt's chats lie in `~/.local/share/hexed/pi/sessions`, plain Pi's in `.../pi-plain/sessions`. Every project has its own chats, home folder and
 `/tmp` in the sandbox and sees nothing of the others.
 
 ## The window

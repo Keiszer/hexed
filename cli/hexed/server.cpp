@@ -212,6 +212,7 @@ int run_server(Command mode, const std::vector<std::string> & args) {
     if (!c.has("model")) throw Refusal("no model to load.\n  Give one with -m FILE,\n  or set \"model\" in " + printable(c.file.empty() ? default_config_path() : c.file));
     Pi pi; if (mode == HERE) { pi = find_pi(c.text("tui")); check_pi_arguments(c.rest); if (c.harness.contains("args")) { std::vector<std::string> a; for (const auto & x : c.harness["args"]) a.push_back(x.get<std::string>()); check_pi_arguments(a); } }
     else if (!c.rest.empty()) throw Refusal("only \"hexed here\" takes options after --");
+    if (!c.typed.contains("model") && !c.own.empty() && access(c.text("model").c_str(), R_OK)) throw Refusal("cannot open the model " + printable(c.text("model")) + ", which the settings " + printable(c.own) + " name.\n  Give another with -m FILE or --config NAME");
     c.values["model"].value = first_part(c.text("model"));
     const std::string model = c.text("model"), name = mode == HERE ? "here" : "everywhere"; const ModelFile m = read_model_file(model);
     static struct model_info mi; char err[4400]; if (mi_read(model.c_str(), &mi, err, sizeof err)) throw Refusal(printable(err, 1000));
@@ -282,8 +283,8 @@ int run_server(Command mode, const std::vector<std::string> & args) {
     const auto t0 = Clock::now(); std::atomic<int> code{ OK }; std::atomic<bool> told{ false }; std::string reason; // written once by the engine's thread, read after it has ended
     service.on_state = [&] {
         const auto st = service.state();
-        if (st == Service::READY) { char b[120]; const bool again = told.exchange(true); if (!again) remember_start(mode, c); snprintf(b, sizeof b, again ? "ready again" : "ready in %.1f s", std::chrono::duration<double>(Clock::now() - t0).count());
-            const uint32_t n = service.batch(); const long long most = c.integer("ubatch-size"); std::string t = b; if (n && !again && n < most) t += ", prompt batches of " + std::to_string(n) + ": the largest that fit"; log.line(t, true); const std::string note = again ? "" : service.aside_note(); if (!note.empty()) log.line(note, true); }
+        if (st == Service::READY) { char b[120]; const bool again = told.exchange(true); const std::string saved = again ? "" : remember_start(mode, c); snprintf(b, sizeof b, again ? "ready again" : "ready in %.1f s", std::chrono::duration<double>(Clock::now() - t0).count());
+            const uint32_t n = service.batch(); const long long most = c.integer("ubatch-size"); std::string t = b; if (n && !again && n < most) t += ", prompt batches of " + std::to_string(n) + ": the largest that fit"; log.line(t, true); const std::string note = again ? "" : service.aside_note(); if (!note.empty()) log.line(note, true); if (!saved.empty()) log.line(saved, true); }
         if (st == Service::BROKEN) { reason = printable(service.trouble(), 1000); code = ENGINE_FAILED; kill(getpid(), SIGTERM); }
     };
     std::atomic<bool> ending{ false }; std::atomic<int> pi_code{ OK };

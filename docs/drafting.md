@@ -49,17 +49,19 @@ hexed needs two files with the same name in one folder. Neither is a GGUF:
 | `NAME.df2` | 402 MB | the drafter in 8 bits, laid out as the NPU's matrix unit reads it, with a smaller output matrix |
 | `NAME.books` | 254 MB | two tables with which the processor chooses among the guesses |
 
-hexed drafts only if its config file (`hexed config path`) names the drafter, for the model it belongs to. It never looks for one by itself:
+hexed drafts only if the settings of the model name the drafter. It never looks for one by itself. Name it once:
 
-```json
-"models": {
-  "Swift-Qwen4-35B-A3B-QUASAR-IQ3_S-00001-of-00002.gguf": {
-    "args": { "model-draft": "~/models/swift.df2", "draft-max": 5 }
-  }
-}
+```bash
+hexed here -m Swift-Qwen4-35B-A3B-QUASAR-IQ3_S-00001-of-00002.gguf --model-draft swift.df2
 ```
 
-`"model-draft": ""` means no drafting. For a single start, `--model-draft FILE` or `--draft-max 0` say otherwise; that is not remembered.
+That is saved in the model's own file, `configs/models/swift-qwen4-35b-a3b-quasar-iq3_s.json` ([config.md](config.md#a-file-for-every-model)), where you can also write it by hand:
+
+```json
+"args": { "model-draft": "~/models/swift.df2", "draft-max": 5 }
+```
+
+`"model-draft": ""` or `"draft-max": 0` there means no drafting. `--draft-max 0` is saved, too, like every option.
 
 The libraries in the release packages can draft, for both chips. If you build your own and the engine says "built without drafting", see the switches in [building.md](building.md#build).
 

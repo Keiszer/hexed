@@ -11,6 +11,7 @@ extern "C" {
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <regex>
 
 namespace hexed {
 
@@ -93,6 +94,7 @@ ModelFile read_model_file(const std::string & named) {
         read_value(r, type, d, s);
         if (k == "general.architecture") m.arch = s;
         else if (k == "general.name") m.name = s;
+        else if (k == "general.base_model.0.name") m.base = s;
         else if (k == "tokenizer.chat_template") m.has_template = !s.empty();
         else if (k.compare(0, 17, "general.sampling.") == 0) {
             const auto x = known.find(k.substr(17));
@@ -104,6 +106,20 @@ ModelFile read_model_file(const std::string & named) {
     if (x != numbers.end() && x->second >= 1 && x->second < 1e9) m.context = (long long) x->second;
     const auto n = numbers.find(m.arch + ".expert_count"); m.has_experts = n != numbers.end() && n->second > 0;
     return m;
+}
+
+std::string settings_name(const std::string & model) {
+    std::string n = model.substr(model.rfind('/') + 1); unsigned part, of; if (gguf_part_numbers(n.c_str(), &part, &of)) n.resize(n.size() - GGUF_PART_TAIL); else if (n.size() > 5 && n.compare(n.size() - 5, 5, ".gguf") == 0) n.resize(n.size() - 5);
+    const auto small = [](std::string s) { for (char & c : s) c = c >= 'A' && c <= 'Z' ? (char) (c + 32) : (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || strchr("._-", c) ? c : '-'; return s; };
+    n = small(n); ModelFile m; try { m = read_model_file(model); } catch (const Refusal &) {}
+    static const std::regex format("(^|[-_.])((i?q[1-9](_(0|1|k|nl|xxs|xs|s|m|l|xl))*)|bf16|fp?16|fp?32)(?=$|[-_.])"), it("-it(?=$|-)"), size("(^|-)([0-9]+(\\.[0-9]+)?b)(?=$|-)"), active("(^|[^a-z0-9])(a[0-9]+(\\.[0-9]+)?b)(?=$|[^a-z0-9])");
+    std::smatch x; std::string end; if (std::regex_search(n, x, format)) { end = "-" + x[2].str(); n = x.prefix().str() + x.suffix().str(); } // the format comes last
+    n = std::regex_replace(n, it, "", std::regex_constants::format_first_only);
+    const size_t dash = n.find('-'); if (dash != std::string::npos && !m.arch.empty() && (n.substr(0, dash) + n.substr(dash + 1)).compare(0, m.arch.size(), m.arch) == 0 && m.arch.size() > dash && (n.size() == m.arch.size() + 1 || !isdigit((unsigned char) n[m.arch.size() + 1]))) n.erase(dash, 1); // gemma-4 is gemma4
+    if (m.has_experts && !std::regex_search(n, active)) for (const std::string & from : { small(m.name), small(m.base) }) { std::smatch y, z; if (std::regex_search(from, y, active) && std::regex_search(n, z, size)) { n.insert((size_t) (z.position(2) + z.length(2)), "-" + y[2].str()); break; } }
+    n += end; std::string out; for (char c : n) if (!(strchr("-._", c) && (out.empty() || (c == '-' && out.back() == '-')))) out += c;
+    while (!out.empty() && strchr("-._", out.back())) out.pop_back();
+    return out.empty() ? "model" : out.substr(0, 120);
 }
 
 bool needs_table(const std::string & model) {
@@ -143,7 +159,7 @@ void fit_to_model(Config & c, const ModelFile & m, int family) {
         if (c.has("cache-rotation")) { if (c.text("cache-rotation") == "off") c.notes.push_back("cache-rotation is ignored: Quasar's cached keys are never rotated"); c.values.erase("cache-rotation"); }
     }
     // the general settings can name one file, but each belongs to one model file
-    if (c.has("two-stage") && c.has("model") && !personal("two-stage") && !access(c.text("two-stage").c_str(), R_OK) && !access(c.text("model").c_str(), R_OK) && !ts_fits(c.text("two-stage").c_str(), c.text("model").c_str())) { c.notes.push_back("two-stage is ignored: the file was made for another model. hexed brew --two-stage makes one for this model, and \"models\" in the config file names it for this model alone"); c.values.erase("two-stage"); }
+    if (c.has("two-stage") && c.has("model") && !personal("two-stage") && !access(c.text("two-stage").c_str(), R_OK) && !access(c.text("model").c_str(), R_OK) && !ts_fits(c.text("two-stage").c_str(), c.text("model").c_str())) { c.notes.push_back("two-stage is ignored: the file was made for another model. hexed brew --two-stage makes one for this model, and --two-stage FILE names it for this model alone"); c.values.erase("two-stage"); }
     if (c.has("expert-ram") && (!general || !m.has_experts)) {
         if (c.values.at("expert-ram").origin != "built-in" && c["expert-ram"] != "auto") c.notes.push_back(std::string("expert-ram is ignored: ") + (general ? "this model has no experts" : "Quasar's experts always lie in memory, for now"));
         c.values.erase("expert-ram");

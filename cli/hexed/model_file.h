@@ -5,7 +5,7 @@
 namespace hexed {
 
 struct ModelFile {
-    std::string arch, name;
+    std::string arch, name, base;          // base: the name of the model it was made from
     long long context = 0;                 // the model's own limit, 0: not given
     bool has_experts = false;
     bool has_template = false;
@@ -15,6 +15,9 @@ struct ModelFile {
 
 // Reads the settings of a GGUF. Every count and length is checked against the file. Throws Refusal.
 ModelFile read_model_file(const std::string & path);
+
+// The name for the settings of a model: LFM3-1.7B-Q4_K_M.gguf is lfm3-1.7b-q4_k_m, gemma-4-26B_q4_0-it.gguf is gemma4-26b-a4b-q4_0.
+std::string settings_name(const std::string & model);
 
 // Replaces the built-in values by those that fit the model, and refuses what its part of the engine cannot do.
 // A flag or a "models" entry that does not fit is refused; a value meant for all models is adapted, with a note.

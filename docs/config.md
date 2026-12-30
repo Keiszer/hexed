@@ -22,8 +22,34 @@ Made by cli/hexed/test/config_page.py from the program; change the table in cli/
 
 ## Order
 
-The first one that sets a value wins: flag, variable of your shell, what the [last start](#order) had, `env` in the config file, `models` entry, section of the command, `args`, what fits the model, built-in value.
+The first one that sets a value wins: flag, variable of your shell, the model's own file, `env` in the config file, `models` entry there, section of the command, `args`, what fits the model, built-in value.
 `hexed config show` tells where every value comes from.
+
+## A file for every model
+
+`configs/config.json` holds what counts for the machine and the server. Each model has a file of its own beside it, in `configs/models`; hexed makes it once the model has been loaded for the first time. (If hexed is not deployed as a folder: `~/.config/hexed/config.json` and `~/.config/hexed/models`.)
+
+| Model | File |
+|---|---|
+| `gemma-4-26B_q4_0-it.gguf` | `gemma4-26b-a4b-q4_0.json` |
+| `LFM3-1.7B-Q4_K_M.gguf` | `lfm3-1.7b-q4_k_m.json` |
+
+```json
+{
+  "version": 1,
+  "args": { "model": "/path/to/models/LFM3-1.7B-Q4_K_M.gguf", "ctx-size": 65536, "temp": 0.5 },
+  "everywhere": { "args": { "port": 8080 } }
+}
+```
+
+- **A new model** starts with what fits it: hexed's defaults and the model's own sampling values. In `config.json` the settings of the groups *Loading*, *Drafting* and *Answers* below, `ubatch-size`, `two-stage` and `alias` only count for the model that is named there; they are copied into its file when that is made. Everything else in it (power, network, log, `ram-headroom`, `threads`, `shared-memory`) counts for all models.
+- **Which one is loaded:** `--config lfm3-1.7b-q4_k_m` (with or without `.json`), or `-m FILE` for the one that belongs to that model. With neither, the one loaded last, by `here` or `everywhere`.
+- **An entry under `models` in `config.json`** still counts. It is copied into the model's file when that is made, and can be deleted then.
+- **Options are saved:** what you give `hexed here` or `hexed everywhere` goes into the model's file when the model is ready, and counts from then on. Only these values change; your remarks (`// ...`) stay. `host` and `port` are kept apart for each command. To take a value back, change the file or give the option again.
+- **Never saved:** `--api-key`, `--no-auth`, `--no-sandbox`, `--sandbox-access` and `--network-access`.
+- **Several for one model:** `--config quick -m FILE -c 8192` makes `quick.json`. You can rename the files; hexed finds them by the model they name.
+- **Without all this:** `--fresh` uses `config.json` and the options given now, and saves nothing.
+- **A file elsewhere:** `--config` with a path (`/path/to/x.json`, `./x.json`) loads that file alone, in place of `config.json` and the model's file. hexed uses it again at the next start and never changes it.
 
 ## Loading the model: what it takes in memory
 
@@ -124,15 +150,15 @@ What the coding agent sees and can reach: [here.md](here.md).
 | `--network-access` | not allowed | `"listed"` | listed, open, off | websites for Pi in its sandbox: those listed in the config file, every public one, or none; wins over harness.network-access there (only here) |
 | `--sandbox-access` | not allowed |  |  | what of yours the sandbox may use, separated by commas: shell (shell settings), git (name and settings), ssh (your keys through the SSH agent), github (your login, as a token the model could read), or all; adds to harness.access in the config file (only here) |
 | `--no-sandbox` | not allowed |  |  | Pi sees all your files and the whole network (only here) |
-| `--no-sidebar` | not allowed |  |  | Pi alone, without the tabs Monitor and Terminal beside it (only here) |
+| `--no-sidebar` | `no-sidebar` |  |  | Pi alone, without the tabs Monitor and Terminal beside it (only here) |
 
 ## This start only
 
-What is remembered of the last start: see Order above.
+Without the model's own file: see above.
 
 | Flag | In the config file | Default | Values | Meaning |
 |---|---|---|---|---|
-| `--fresh` | not allowed |  |  | leaves out what is remembered of the last start: only the config file and the options given now |
+| `--fresh` | not allowed |  |  | leaves out the model's own settings and what was loaded last: only the config file and the options given now, and nothing is saved |
 
 ## Limits of the server
 
