@@ -62,12 +62,14 @@ struct ms_list {
     double emb_scale, softcap;                           /* factor of the embeddings; cap of the scores, 0: none */
     uint32_t in_len;                                     /* numbers every layer gets of a token besides the residual (MS_INPUT); 0: none */
     int tied;                                            /* the output matrix is the embedding table */
+    uint32_t bytes;                                      /* MS_BYTES_* */
     uint32_t draft;                                      /* how many of the steps, the last ones, are the draft layer's (ms_add_draft) */
     struct ms_step step[MS_MAX];
     char why[400];
 };
 /* what a GGUF does not say. .unused: settings that may be left unread, each with a blank before and after it */
-struct ms_rules { uint32_t act, gdn_gate; /* of GDN's result; 0: MS_SILU */ int emb_sqrt /* 2: normalized instead */, value_norm, router_own, pairs, window_pos /* 1: only layers with a window have positions, 2: none has */, eps_out; double scale; /* of the scores; 0: 1 / sqrt(head) */ char unused[400]; };
+enum { MS_BYTES_GDN = 1, MS_BYTES_ATTENTION = 2 };
+struct ms_rules { uint32_t act, gdn_gate; /* of GDN's result; 0: MS_SILU */ uint32_t bytes; /* MS_BYTES_*: these steps' weights with 8 bits, too, where several tokens go at once (prompts, checks of guesses): faster, and rounded once more; only after a look at the model's scores. Dense layers and experts always */ int emb_sqrt /* 2: normalized instead */, value_norm, router_own, pairs, window_pos /* 1: only layers with a window have positions, 2: none has */, eps_out; double scale; /* of the scores; 0: 1 / sqrt(head) */ char unused[400]; };
 int  ms_rules_read(const char *text, struct ms_rules *r, char *why, size_t cap); /* "like=lfm3 positions=pairs ...": blanks, commas or lines between them, # to the end of a line; starts from the common ones. 0, or -1 */
 int  ms_known(const char *arch); /* its rules are in the table */
 int  ms_build_with(const struct model_info *m, const struct ms_rules *r, struct ms_list *l); /* r NULL: from the table */

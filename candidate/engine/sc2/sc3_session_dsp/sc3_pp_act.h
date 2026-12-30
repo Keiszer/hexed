@@ -26,9 +26,7 @@ static __attribute__((noinline)) void gated_gelu(HVX_Vector *restrict b, const H
 }
 #ifdef SC3_STEPS_MULTI
 #include "sc3_pp_relu2.h"
-static __attribute__((noinline)) void squared(HVX_Vector *restrict b, const HVX_Vector *restrict a, const HVX_Vector *tab, uint32_t n) {
-    for (uint32_t i = 0; i < n; i++) { const HVX_VectorPair p = wide(a[i]); b[i] = pack(sc3_relu2(Q6_V_lo_W(p)), sc3_relu2(Q6_V_hi_W(p))); }
-}
+INL void squared(HVX_Vector *restrict b, const HVX_Vector *restrict a, const HVX_Vector *tab, uint32_t n) { (void)tab; sc3_relu2_halves(b, a, n); }
 #define SC3_PPC_ACTS SC3_PPC_RELU2
 #define ACT_OF(act) ((act) == SC3_PPC_RELU2 ? squared : (act) == SC3_PPC_GELU ? gated_gelu : gated)
 #else

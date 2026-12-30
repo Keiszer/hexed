@@ -12,7 +12,9 @@
  *   OUT p   the results times wgt to the sums  before chunk (end of p) + NF, and before HID p + 1
  * Experts that are not all in memory: fetch says where pass p lies, spent that it has been read. They are called for one pass after the other, by any vector thread, but never by two at once; while an
  * expert is on its way from the file, those that are here go on. An expert of several passes is asked for several times and spent after its last one.
- * So OUT p is over in every thread before down of p + 1 begins: one place for results is enough, and a token's sum is never touched by two threads at once. */
+ * So OUT p is over in every thread before down of p + 1 begins: one place for results is enough, and a token's sum is never touched by two threads at once.
+ * With turns the matrix unit does not wait for HID: gate and up of p + 1 come before down of p, so the order is up 0, up 1, down 0, up 2, down 1, ... Then HID and OUT are done as soon as the unit has what they
+ * need, there are two places for gate and hidden values, and down of p begins when every thread has done HID p and OUT p - 1. */
 #include <stdatomic.h>
 #include <stdint.h>
 #ifndef SC3_PPS_CTL
@@ -34,14 +36,14 @@ struct sc3_pps_pass { uint64_t w[3]; uint32_t first, n, e, none; }; /* addresses
 struct sc3_pps {
     /* set by the caller; pointers 128-aligned */
     uint8_t *vtcm;
-    uint32_t W, F, own, act, mode[3];    /* width in and out; hidden values, and how many of them are not padding (a multiple of 64); SC3_PPC_* activation; formats of gate, up, down */
+    uint32_t W, F, own, act, mode[3], turns; /* width in and out; hidden values, and how many of them are not padding (a multiple of 64); SC3_PPC_* activation; formats of gate, up, down; the next pass between the two halves of one */
     const __fp16 *x; float *sum;         /* [tokens][W] */
     const uint32_t *list; const float *wgt; /* the tokens of every pass and what the expert counts there; in a pass each token once */
     struct sc3_pps_pass *pass; uint32_t np;
     int (*fetch)(void *who, uint32_t p, uint64_t w[3]); /* NULL: the passes have their addresses. 0, 1: not yet, or an error */ void (*spent)(void *who, uint32_t p); void *who;
     /* by sc3_pps_plan */
     uint32_t P, ng, nu, nd, nc, nt[2], tb[3], ord[2]; /* tokens a pass; chunks; strips a chunk of gate and up, of down; bytes a tile; order of the inputs */
-    uint32_t at_bank, at_scale, at_rows, at_act, act_b, at_gate, at_hid, at_out;
+    uint32_t at_bank, at_scale, at_rows, at_act, act_b, at_gate, at_hid, hid_b, at_out;
     /* state */
     atomic_int err; uint32_t gone; atomic_uint busy; /* gone: passes spent, by whoever is busy with fetch and spent */
     struct { _Alignas(128) atomic_uint v; } hmx, here, raw[SC3_PPS_NRAW];
@@ -49,7 +51,7 @@ struct sc3_pps {
     struct { _Alignas(128) uint32_t c, act, hid, out, sub, pushed, popped, wq[SC3_PPS_NRAW]; } th[SC3_PP_VEC_MOST + 1u];
     uint16_t kx[SC3_PPS_KEEP][SC3_PPS_MAX_P + 2u], kh[SC3_PPS_KEEP][SC3_PPS_MAX_P + 2u]; /* the tokens' factors, of inputs and hidden values */
 };
-int sc3_pps_plan(struct sc3_pps *o, uint32_t vtcm_size); /* from W, F, own, act, mode: 0, or -77: not this way */
+int sc3_pps_plan(struct sc3_pps *o, uint32_t vtcm_size); /* from W, F, own, act, mode, turns: 0, or -77: not this way */
 int sc3_pps_reset(struct sc3_pps *o);                    /* then, with everything set, before the threads start, by one with HVX: 0 or -77 */
 #ifndef SC3_PPS_CTL
 int sc3_pps_poll(struct sc3_pps *o, dma_ring *r, uint32_t tid); /* as sc3_ppx_poll: 0 waiting, 1 advanced, 2 finished, negative: an error */

@@ -119,7 +119,7 @@ static int run_repack(const std::string & in, std::string out) {
     if (out.empty()) out = std::regex_replace(in, std::regex("(-00001-of-[0-9]{5})?\\.gguf$", std::regex::icase), "") + "-repacked.gguf"; else out = expand_home(out);
     const std::string program = engine_program(); if (access(program.c_str(), X_OK)) throw Refusal("this build has no engine program (hexed-engine is missing)", UNSUPPORTED); only_one();
     std::string a[] = { program, "--model", in, "--repack", out }; char * argv[6] = {}; for (int i = 0; i < 5; i++) argv[i] = &a[i][0]; fflush(stdout);
-    signal(SIGINT, SIG_IGN); signal(SIGTERM, on_stop); const pid_t pid = fork(); if (pid < 0) throw Refusal(std::string("cannot start the engine program: ") + strerror(errno), ENGINE_FAILED);
+    signal(SIGINT, SIG_IGN); struct sigaction sa = {}; sa.sa_handler = on_stop; sigaction(SIGTERM, &sa, nullptr); /* not signal(): waitpid would go on, and the engine never hear of it */ const pid_t pid = fork(); if (pid < 0) throw Refusal(std::string("cannot start the engine program: ") + strerror(errno), ENGINE_FAILED);
     if (!pid) { signal(SIGINT, SIG_DFL); signal(SIGTERM, SIG_DFL); execv(argv[0], argv); _exit(127); } // Ctrl+C reaches it, too; it removes what it began
     int st = 0; for (bool told = false; waitpid(pid, &st, 0) < 0 && errno == EINTR;) if (stop && !told) { told = true; kill(pid, SIGTERM); }
     if (!WIFEXITED(st) || WEXITSTATUS(st) == 127) throw Refusal("the engine program broke off", ENGINE_FAILED); if (WEXITSTATUS(st)) return WEXITSTATUS(st); // it has said why

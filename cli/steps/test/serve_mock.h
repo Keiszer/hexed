@@ -52,3 +52,4 @@ static int mock_library(char *out, int *v) { const ssize_t k = readlink("/proc/s
 #define scores mock_scores_of
 #define dsp_library(a, b, out, v, why, n) mock_library(out, v)
 #define dsp_engine_other(n, a) ((void)0)
+#define dsp_engine_named(n, a, write) ((void)(write))

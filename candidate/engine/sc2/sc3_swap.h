@@ -23,8 +23,8 @@
 #define SC3_SW_NOW()       0ull
 #define SC3_SW_PAUSE()     ((void)0)
 #endif
-#define SC3_SW_MAGIC   0x50415753u
-#define SC3_SW_RING    64u          /* orders under way at most */
+#define SC3_SW_MAGIC   0x51415753u
+#define SC3_SW_RING    128u         /* orders under way at most; a change needs a new SC3_SW_MAGIC and SC3_SW_MARK */
 #define SC3_SW_AHEAD   8u           /* a batch orders so many experts before it needs them */
 #define SC3_SW_NONE    0xFFFFu
 #define SC3_SW_FAILED  0x80000000u  /* in done[], beside the order's number: it could not be read */
@@ -93,7 +93,7 @@ static inline uint32_t sc3_sw_slots(const void *w0, uint32_t flags, uint32_t l, 
     const struct sc3_sw_where *q = sc3_sw_where_of(w0); if (q->magic != SC3_SW_MAGIC || q->layers > SC3_SW_LAYERS) return 0; return l >= q->layers || !q->slots[l] ? n : q->slots[l] <= n ? q->slots[l] : 0;
 }
 
-#define SC3_SW_MARK "SC3-SWAP-1: experts from the model file" /* the loader looks for it in the library's file */
+#define SC3_SW_MARK "SC3-SWAP-3: experts from the model file, 128 orders" /* the loader looks for it in the library's file */
 #define SC3_SW_MARK_SPARE "SC3-SWAP-2: and a reserve of places for batches"
 
 /* ---- from here on: the NPU ---- */
@@ -101,7 +101,7 @@ static inline uint32_t sc3_sw_slots(const void *w0, uint32_t flags, uint32_t l, 
 __attribute__((used)) static const char sc3_sw_mark[] = SC3_SW_MARK;
 __attribute__((used)) static const char sc3_sw_mark_spare[] = SC3_SW_MARK_SPARE;
 #endif
-struct sc3_sw { struct sc3_sw_head *h; uint32_t sent; float gain; uint32_t asked, begun, lent, no_spare; struct { uint32_t area, at, size; } place; uint16_t at_layer[SC3_SW_RING], at_slot[SC3_SW_RING]; }; /* asked: 1 + the layer of the last sc3_sw_early(), 0: none; begun: the same of sc3_sw_begin_early(), until its sc3_sw_end(); lent: the same of the batch that has the reserve, 0: tokens may use it, SC3_SW_CLOSED: nobody may; no_spare: batches do not get it; place: where it lies; at_*: whom an order that has not been settled yet belongs to; at_slot SC3_SW_NONE: nobody */
+struct sc3_sw { struct sc3_sw_head *h; uint32_t sent; float gain; uint32_t asked, begun, lent, no_spare, few; struct { uint32_t area, at, size; } place; uint16_t at_layer[SC3_SW_RING], at_slot[SC3_SW_RING]; }; /* asked: 1 + the layer of the last sc3_sw_early(), 0: none; begun: the same of sc3_sw_begin_early(), until its sc3_sw_end(); lent: the same of the batch that has the reserve, 0: tokens may use it, SC3_SW_CLOSED: nobody may; no_spare: batches do not get it; few: a batch takes 64 of its places and orders 55 experts early at most, as it was with 64 orders, for comparisons; place: where it lies; at_*: whom an order that has not been settled yet belongs to; at_slot SC3_SW_NONE: nobody */
 #define SC3_SW_CLOSED (~0u)
 #define SC3_SW_AT(w, y, what, type) ((type *)((uint8_t *)(w)->h + (y)->what))
 /* base NULL: all experts are in memory, nothing here is ever used */
@@ -133,6 +133,7 @@ static inline int sc3_sw_find(struct sc3_sw *w, void *w0, uint64_t size, uint32_
     w->place.area = q->spare_area; w->place.at = q->spare_at; w->place.size = q->spare_size;
     return 0;
 }
+static inline uint32_t sc3_sw_places_of(const struct sc3_sw *w) { return w->few && w->lent && w->h->spare > 64u ? 64u : w->h->spare; } /* places of the reserve that may be used now */
 /* does layer l have fewer slots than experts? If not, an expert's slot is its number */
 static inline int sc3_sw_on(const struct sc3_sw *w, uint32_t l) { return w->h && l < w->h->layers && w->h->layer[l].slots < w->h->layer[l].n; }
 static inline void sc3_sw_drop(struct sc3_sw *w);
@@ -178,7 +179,7 @@ static inline uint32_t sc3_sw_victim(const struct sc3_sw *w, const struct sc3_sw
     for (uint32_t s = 0; s < S; s++) { const uint32_t e = own[s]; if (fill[s]) continue; if (e == SC3_SW_NONE) return s;
         if (use[e] != 1u) { if (cold == SC3_SW_NONE || heat[e] < c) { cold = s; c = heat[e]; } } else if (e > f && (last == SC3_SW_NONE || e > own[last])) last = s; }
     const uint16_t *held = (const uint16_t *)((const uint8_t *)w->h + w->h->held_at);
-    for (uint32_t p = 0; p < w->h->spare && (!w->lent || w->lent == me); p++) { const uint32_t h = held[p]; if (!h) { if (none == SC3_SW_NONE) none = S + p; continue; } if (h != me && h == w->asked) continue;
+    for (uint32_t p = 0; p < sc3_sw_places_of(w) && (!w->lent || w->lent == me); p++) { const uint32_t h = held[p]; if (!h) { if (none == SC3_SW_NONE) none = S + p; continue; } if (h != me && h == w->asked) continue;
         const struct sc3_sw_layer *z = w->h->layer + h - 1u; const uint32_t e = SC3_SW_AT(w, z, owner_at, uint16_t)[z->slots + p]; if (SC3_SW_AT(w, z, fill_at, uint32_t)[z->slots + p]) continue; if (e == SC3_SW_NONE) { if (none == SC3_SW_NONE) none = S + p; continue; }
         if (SC3_SW_AT(w, z, use_at, uint8_t)[e] == 1u) { if (e > f && (last == SC3_SW_NONE || e > own[last])) last = S + p; continue; }
         const float g = SC3_SW_AT(w, z, heat_at, float)[e]; if (far == SC3_SW_NONE || g < d) { far = S + p; d = g; } }
@@ -261,7 +262,7 @@ static inline int sc3_sw_begin_early(struct sc3_sw *w, uint32_t l, const uint32_
     sc3_sw_drop(w); if (!sc3_sw_on(w, l)) return 0;
     sc3_sw_begin(w, l, at); w->begun = l + 1u;
     const struct sc3_sw_layer *y = w->h->layer + l; const uint8_t *use = SC3_SW_AT(w, y, use_at, uint8_t); const uint16_t *map = SC3_SW_AT(w, y, map_at, uint16_t); int rc;
-    uint32_t most = SC3_SW_RING - 1u - SC3_SW_AHEAD; const uint32_t half = y->slots / 2u + (w->lent == l + 1u ? w->h->spare : 0u); if (most > half) most = half; /* the step itself orders more, and finds room in the ring */
+    uint32_t most = (w->few ? 64u : SC3_SW_RING) - 1u - SC3_SW_AHEAD; const uint32_t half = y->slots / 2u + (w->lent == l + 1u ? sc3_sw_places_of(w) : 0u); if (most > half) most = half; /* the step itself orders more, and finds room in the ring */
     for (uint32_t e = 0; e < y->n && most; e++) if (use[e] && map[e] == SC3_SW_NONE) {
         if (sc3_sw_settle(w, (w->sent + 1u) % SC3_SW_RING) == 1) break;
         if ((rc = sc3_sw_send(w, l, e, 0)) == 1) break;

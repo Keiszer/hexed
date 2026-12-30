@@ -29,7 +29,7 @@ F32 matrices are a storage choice, not a kernel pair: the loader stores one as B
 which halves it and gives the same output bytes. Otherwise it stays F32 (702).
 
 `python3 test/kern_pairs.py` fails when a kernel source has a kernel the table lacks, when a stored size or the newest measured time
-(kbench4's table in `docs/kernel-audit.md`, or else a recorded log) differs from the table, or when the generated header is stale. Times whose log has been
+(kbench4's table, or else a recorded log) differs from the table, or when the generated header is stale. Times whose log has been
 deleted are only listed. Run it before calling kernel work finished.
 
 ## Build defaults
@@ -59,6 +59,8 @@ GDN, MoE, hyper-connections, chained layers and the lean cache work on Qwen4's b
 - Results: the same bytes in half precision and in every format in bytes but Q5_K (752), where a check moves one weight in 37,000 by one rounding step (b4739ae7, no loss of accuracy found). Experts are rounded as in single tokens.
 - NPU, 2026-12-29 (`a script not published`): with Qwen3.8-27B a request of 2 to 8 tokens costs 1.66 to 1.73 single tokens instead of 2.75 to 2.89, with the same scores. Gemma 4 26B with `--draft-text` writes a file again at 70.6 tokens/s instead of 52.3, 44.9 without guesses.
 - Bit 15 of a request's K (`half=0x8000` in `steps_gen --runs`) takes both old ways.
+- **8 bits for GDN and attention, by model** (`struct ms_rules` `.bytes` in `cli/model_steps.c`): several tokens at once take dense layers and experts with 8-bit weights, every other kind of step in half precision (`SC3_STEPS_HALF`). A model whose scores were looked at can have GDN and attention with 8 bits, too; the loader turns the bits of these kinds round in every request's K, the engine is the same. On for `qwen35`, measured with Qwen3.8-27B IQ4_XS (NPU 2026-12-30): a check of 2 tokens 188 -> 157 ms, 8,192 tokens read at 285 -> 319 tokens/s, KLD against half precision everywhere 0.0012 -> 0.0052 after 16,128 tokens, nll +0.001 +- 0.010, same first choice 96.5 %; three answers with guesses of the draft layer and the short output layer 9.5 -> 12.7 tokens/s together with the long strips below. `HEXED_BYTES=no|gdn|attention|gdn+attention` overrides it for any model, and `half=0x480` turns both round in tests. Before another model gets it: `a script not published` with `LONG=1` for its file. Test: `sim-test/steps/bytes.sh`.
+- **Long strips with a gap** (`load_chunk`, `sc3_ppx_reset`): a strip of more than 64 KiB whose bytes are no multiple of 128 is a transfer of its own, two a chunk. Until 2026-12-30 such a strip came one a chunk, and bytes need pairs, so the matrix went in half precision, in batches and in checks: with Qwen3.8-27B `ffn_down` in IQ4_XS and Q6_K (4,352 inputs a part, 43 of 64 layers, 2.06 GB), 124 instead of 53 cycles a tile to unpack. Bit 19 (`half=0x80000`) keeps the old choice. Test: `sim-test/ppmat/run.sh` with `KCUT=4352`, faults `far` and `far-one`.
 - Tests: `sim-test/ppmat/run.sh` (CASES with few and few-half, KCUT for strips of uneven length), `HALF` in `sim-test/ppfew/ctl.sh`, `each-*` in `sim-test/steps/driver.sh`; NPU: `a script not published`.
 
 **Wrong guesses are taken back with every kind of state** (`SC3_STEPS_CHECK`, `sc3_steps.h`). Keys and values need nothing, a later row is written over them. The states of GDN and DeltaProduct and the history of convolutions cannot be counted back, so a check leaves them alone:
@@ -87,7 +89,7 @@ A model runs only if its layers, sizes, rope base and epsilon are ones the engin
 
 ## Other NPUs: v79 (Snapdragon 8 Elite) and v73 (Snapdragon X, first generation)
 
-The v79 library ran on a Snapdragon 8 Elite (2026-12-26 and 27) and on the NPU of a Snapdragon X2, which accepts libraries of older versions; v73 is unfinished. Program and library must come from the same build settings, because the work areas differ: `dist.sh` puts a program of its own for every further library into `vNN/`, and `hexed-engine` goes over to it (`cli/dsp_chip.h`). `SC3_DSP=v79` or `v73` of `build_sc3_session.sh` picks the DSP version; the library is then called `libsc3session-v79.so`. Without it the v81 library is built, byte for byte as before the switch existed.
+The v79 library ran on a Snapdragon 8 Elite (2026-12-26 and 27) and on the NPU of a Snapdragon X2, which accepts libraries of older versions; v73 is unfinished. Program and library must come from the same build settings, because the work areas differ: `dist.sh` puts a program of its own for every further library into `vNN/`, and `hexed-engine` goes over to it (`cli/dsp_chip.h`): at a start it asks the NPU which one it is; for `--check` and `--repack`, which need no NPU, it goes by the name of the chip in `/proc/device-tree/compatible`. `SC3_DSP=v79` or `v73` of `build_sc3_session.sh` picks the DSP version; the library is then called `libsc3session-v79.so`. Without it the v81 library is built, byte for byte as before the switch existed.
 
 | | v81 (Snapdragon X2) | v79 | v73 |
 |---|---|---|---|
@@ -462,6 +464,13 @@ The context is chosen at start-up, 16,384 tokens by default (the longest tested 
   they take three sessions instead of two, and 87,118 tokens take 39.97 s against 40.74 s at 8,192 (2 %). Their accuracy was not compared with llama.cpp.
 - Batches of up to 8,192 tokens: 211 KB of memory a token for both sessions. Everything that is sized for a batch must grow with it: the area of the tokens' factors did not at first and overwrote the shared expert's gate beyond 4,096 tokens (status -1016 aux 55).
 - Tests on the CPU stand-in: `TEST_DEFS="ST_MAX=7000000ull"` or `"PRE_WIN=4u"` with `cli/quasar/build-quasar.sh`; the scores must equal the ordinary build's byte for byte.
+
+## Short ways while developing (`sim-test/steps`)
+
+- **Library:** `quick.sh OUT` builds `OUT/quick.so` from the files as they lie in the source folder and keeps its folder, so only what differs is compiled again: about 30 s after a small change (the linker always takes the whole library), against 70 to 80 s for everything. `CLEAN=1` builds everything anew. The bytes are those of a clean build at the same place.
+- **Engine test:** `CHANGED=COMMIT driver.sh OUT` plants all faults, but builds only those near the change since that commit (`near.py`), and ends with `STEPS DRIVER PART PASS`.
+- **Before a merge** the whole `driver.sh` (about 8 minutes on four cores) and a clean build, before an NPU run a clean build: a change can weaken the test at a place that `near.py` does not see.
+- Do not edit `driver.sh` while it runs: bash reads the file as it goes.
 
 ## Simulator and compiler on this ARM laptop
 

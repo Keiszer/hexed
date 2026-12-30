@@ -9,7 +9,7 @@
 
 /* what the files do not say; the rest is read. Taken from llama.cpp b12977, src/models */
 static const struct { const char *arch; struct ms_rules r; } TRAITS[] = {
-    { "qwen3",    { .act = MS_SILU } }, { "qwen35", { .act = MS_SILU } }, { "qwen4exp", { .act = MS_SILU, .gdn_gate = MS_SIGMOID } },
+    { "qwen3",    { .act = MS_SILU } }, { "qwen35", { .act = MS_SILU, .bytes = MS_BYTES_GDN | MS_BYTES_ATTENTION /* Qwen3.8-27B, 2026-12-30: KLD 0.005 after 16,128 tokens, docs/development.md */ } }, { "qwen4exp", { .act = MS_SILU, .gdn_gate = MS_SIGMOID } },
     { "lfm2",     { .act = MS_SILU } }, { "lfm2moe", { .act = MS_SILU } }, { "lfm3", { .act = MS_SILU } },
     { "qwen2",    { .act = MS_SILU } },
     { "gemma4",   { .act = MS_GELU, .emb_sqrt = 1, .value_norm = 1, .router_own = 1, .scale = 1.0 } },
@@ -21,7 +21,8 @@ int ms_known(const char *arch) { return in_table(arch) != NULL; }
 int ms_rules_read(const char *t, struct ms_rules *r, char *why, size_t cap) {
     memset(r, 0, sizeof *r); r->act = MS_SILU; strcpy(r->unused, " "); int first = 1;
     static const struct { const char *k, *v; size_t at; int to; } W[] = { {"activation", "silu", offsetof(struct ms_rules, act), MS_SILU}, {"activation", "gelu", offsetof(struct ms_rules, act), MS_GELU}, {"activation", "relu2", offsetof(struct ms_rules, act), MS_RELU2}, {"gdn", "silu", offsetof(struct ms_rules, gdn_gate), 0}, {"gdn", "sigmoid", offsetof(struct ms_rules, gdn_gate), MS_SIGMOID}, {"embeddings", "plain", offsetof(struct ms_rules, emb_sqrt), 0}, {"embeddings", "sqrt", offsetof(struct ms_rules, emb_sqrt), 1}, {"embeddings", "normed", offsetof(struct ms_rules, emb_sqrt), 2}, {"positions", "all", offsetof(struct ms_rules, window_pos), 0}, {"positions", "window", offsetof(struct ms_rules, window_pos), 1}, {"positions", "none", offsetof(struct ms_rules, window_pos), 2}, {"after", "same", offsetof(struct ms_rules, eps_out), 0}, {"after", "1e-8", offsetof(struct ms_rules, eps_out), 8},
-        {"positions", "halves", offsetof(struct ms_rules, pairs), 0}, {"positions", "pairs", offsetof(struct ms_rules, pairs), 1}, {"values", "plain", offsetof(struct ms_rules, value_norm), 0}, {"values", "normed", offsetof(struct ms_rules, value_norm), 1}, {"router", "input", offsetof(struct ms_rules, router_own), 0}, {"router", "own", offsetof(struct ms_rules, router_own), 1} };
+        {"positions", "halves", offsetof(struct ms_rules, pairs), 0}, {"positions", "pairs", offsetof(struct ms_rules, pairs), 1}, {"values", "plain", offsetof(struct ms_rules, value_norm), 0}, {"values", "normed", offsetof(struct ms_rules, value_norm), 1}, {"router", "input", offsetof(struct ms_rules, router_own), 0}, {"router", "own", offsetof(struct ms_rules, router_own), 1},
+        {"bytes", "no", offsetof(struct ms_rules, bytes), 0}, {"bytes", "gdn", offsetof(struct ms_rules, bytes), MS_BYTES_GDN}, {"bytes", "attention", offsetof(struct ms_rules, bytes), MS_BYTES_ATTENTION}, {"bytes", "gdn+attention", offsetof(struct ms_rules, bytes), MS_BYTES_GDN | MS_BYTES_ATTENTION} };
     for (;; first = 0) {
         for (;;) { t += strspn(t, " ,\t\r\n"); if (*t != '#') break; t += strcspn(t, "\n"); }
         if (!*t) return 0;
@@ -31,7 +32,7 @@ int ms_rules_read(const char *t, struct ms_rules *r, char *why, size_t cap) {
         if (!strcmp(w, "unused")) { if (strlen(r->unused) + strlen(v) + 2 > sizeof r->unused) { snprintf(why, cap, "too many unused="); return -1; } strcat(r->unused, v); strcat(r->unused, " "); continue; }
         if (!strcmp(w, "scores")) { char *e; r->scale = strcmp(v, "head") ? strtod(v, &e) : 0; if (strcmp(v, "head") && (*e || !(r->scale > 0 && r->scale <= 1))) { snprintf(why, cap, "scores=%s: head, or a factor up to 1", v); return -1; } continue; }
         while (i < sizeof W / sizeof *W && (strcmp(W[i].k, w) || strcmp(W[i].v, v))) i++;
-        if (i == sizeof W / sizeof *W) { snprintf(why, cap, "%s=%s: no such rule (activation, gdn, embeddings, positions, after, scores, values, router, like, unused)", w, v); return -1; }
+        if (i == sizeof W / sizeof *W) { snprintf(why, cap, "%s=%s: no such rule (activation, gdn, embeddings, positions, after, scores, values, router, bytes, like, unused)", w, v); return -1; }
         *(int *)((char *)r + W[i].at) = W[i].to;
     }
 }
@@ -214,7 +215,7 @@ int ms_build_with(const struct model_info *m, const struct ms_rules *q, struct m
     if (m->shared_kv >= m->layers) return fail(&b, "%u of its %u layers use the keys and values of others", m->shared_kv, m->layers);
     if (m->in_len) { const uint64_t all = (uint64_t)m->in_len * m->layers; if (m->in_table.k != all || m->in_table.r != m->vocab || m->in_proj.k != m->dim || m->in_proj.r != all || m->in_norm.k != m->in_len) return fail(&b, "the inputs of its layers, %u a token and layer: their table, matrix or norm is missing or has another size", m->in_len); l->in_len = m->in_len; }
     l->width = m->dim; l->vocab = m->vocab; l->layers = m->layers; l->streams = m->hc > 1 ? m->hc : 1; l->eps_bits = m->eps_bits; l->tied = !m->has_output;
-    l->emb_norm = q->emb_sqrt == 2; l->eps_out = q->eps_out; l->logit_scale = m->logit_scale > 0 ? m->logit_scale : 1.0; l->emb_scale = q->emb_sqrt == 1 ? sqrt((double)m->dim) : 1.0; l->softcap = m->softcap;
+    l->emb_norm = q->emb_sqrt == 2; l->eps_out = q->eps_out; l->bytes = q->bytes; l->logit_scale = m->logit_scale > 0 ? m->logit_scale : 1.0; l->emb_scale = q->emb_sqrt == 1 ? sqrt((double)m->dim) : 1.0; l->softcap = m->softcap;
     if (m->in_len) { struct ms_step *s = push(&b, MS_INPUTS); s->width = m->in_len; s->flags = MS_ADD; }
     for (b.layer = 0; b.layer < m->layers && !b.bad; b.layer++) { b.used[0] = b.used[1] = 0; layer(&b, q); }
     return b.bad ? -1 : 0;
@@ -242,7 +243,7 @@ static void one(FILE *f, const struct ms_step *s) {
 }
 void ms_print(const struct ms_list *l, void *file) {
     FILE *f = file; if (l->why[0]) { fprintf(f, "steps      cannot be listed: %s\n", l->why); return; }
-    fprintf(f, "steps      %u, width %u, %u residual stream%s%s", l->n, l->width, l->streams, l->streams > 1 ? "s" : "", l->tied ? ", output from the embedding table" : ""); if (l->softcap > 0) fprintf(f, ", scores capped at %g", l->softcap); if (l->emb_scale != 1) fprintf(f, ", embeddings times %.2f", l->emb_scale); if (l->emb_norm) fprintf(f, ", embeddings normalized"); if (l->logit_scale != 1) fprintf(f, ", scores times %.3f", l->logit_scale); if (l->eps_out) fprintf(f, ", 1e-%d in norms after", l->eps_out); fputc('\n', f);
+    fprintf(f, "steps      %u, width %u, %u residual stream%s%s", l->n, l->width, l->streams, l->streams > 1 ? "s" : "", l->tied ? ", output from the embedding table" : ""); if (l->softcap > 0) fprintf(f, ", scores capped at %g", l->softcap); if (l->emb_scale != 1) fprintf(f, ", embeddings times %.2f", l->emb_scale); if (l->emb_norm) fprintf(f, ", embeddings normalized"); if (l->logit_scale != 1) fprintf(f, ", scores times %.3f", l->logit_scale); if (l->eps_out) fprintf(f, ", 1e-%d in norms after", l->eps_out); if (l->bytes) fprintf(f, ", 8 bits for%s%s", l->bytes & MS_BYTES_GDN ? " GDN" : "", l->bytes & MS_BYTES_ATTENTION ? " attention" : ""); fputc('\n', f);
     for (uint32_t i = 0; i < l->n; i++) { /* each different step once, with how many layers have it */
         uint32_t k = 0, n = 0; while (k < i && !alike(&l->step[k], &l->step[i])) k++;
         if (k < i) continue;

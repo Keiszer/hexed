@@ -107,7 +107,7 @@ struct matrix { uint64_t w; uint32_t mode, R, K, e, up; };
 #ifdef SC3_STEPS_MULTI
 #include "sc3_pp_relu2.h"
 #define PER_LAYER(j) ((j)->bare ? 1u : 2u) /* matrices before the product */
-static __attribute__((noinline)) void relu2(const float *up, float *out, uint32_t n) { for (uint32_t i = 0; i < n / 32u; i++) ((HVX_Vector *)out)[i] = sc3_relu2(((const HVX_Vector *)up)[i]); }
+static inline void relu2(const float *up, float *out, uint32_t n) { sc3_relu2_floats((HVX_Vector *)out, (const HVX_Vector *)up, n / 32u); }
 #else
 #define PER_LAYER(j) 2u
 #endif

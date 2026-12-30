@@ -59,6 +59,13 @@ shutil.copy(M, D+'/Bad.gguf'); r = brew(D+'/Bad.gguf', '--repack', env=EE); chec
 for x in (['--quant', 'Q4_0'], ['--size', '1G'], ['--dry-run'], ['--threads', '2'], ['--allow-requantize']): r = brew(M, '--repack', *x, env=EE); check(f'repack with {x[0]}', r[0] == 2 and 'keeps the model as it is' in r[2] and not os.path.exists(D+'/args'), r)
 r = brew(D+'/none.gguf', '--repack', env=EE); check('repack: no file', r[0] == 2 and not os.path.exists(D+'/args'), r); r = brew(M, '--repack', env={**ENV, 'HEXED_ENGINE': D+'/nothing'}); check('repack: no engine', r[0] == 3 and 'no engine program' in r[2], r)
 with open(D+'/run/hexed-brew.lock', 'w') as l: fcntl.flock(l, fcntl.LOCK_EX); r = brew(M, '--repack', env=EE); check('repack: one at a time', r[0] == 5 and not os.path.exists(D+'/args'), r)
+# a signal that only hexed brew gets has to reach the engine: it removes what it began
+open(D+'/slow', 'w').write(f"#!/bin/bash\ntrap 'touch {D}/told; exit 130' TERM\ntouch {D}/up\nfor i in $(seq 100); do sleep .1; done\n"); os.chmod(D+'/slow', 0o755)
+q = subprocess.Popen([B+'/hexed', 'brew', M, '--repack', '--out', D+'/y.gguf'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**ENV, 'HEXED_ENGINE': D+'/slow'})
+for _ in range(100):
+    if os.path.exists(D+'/up'): break
+    time.sleep(.05)
+q.terminate(); c = q.wait(30); check('repack: stopped by a signal', c == 130 and os.path.exists(D+'/told'), c)
 # --two-stage: the small matrix of the output layer. A model with enough tokens for it, whose last norm hides that some values are large; the file is read here by the description of its format alone
 def two(path, words, V=33408, E=512):
     global W; r = np.random.default_rng(5); keep, W = W, {}; g = np.ones(E, np.float32); w = gguf.GGUFWriter(path, 'qwen3'); w.add_name('Two'); w.add_block_count(1); w.add_context_length(512); w.add_embedding_length(E); w.add_feed_forward_length(64); w.add_head_count(4); w.add_head_count_kv(2); w.add_key_length(64); w.add_value_length(64); w.add_rope_freq_base(1e6); w.add_layer_norm_rms_eps(1e-6); w.add_file_type(1)

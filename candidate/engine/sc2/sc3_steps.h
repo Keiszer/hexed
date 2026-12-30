@@ -42,9 +42,10 @@ enum { SC3_STEP_GDN = 1, SC3_STEP_FA, SC3_STEP_MOE, SC3_STEP_SUM, SC3_STEP_DENSE
 /* ticks of a batch request spent in feed-forward layers of one token, u32 each at SC3_PP_USE_OFF: choosing experts, before the stream, its phases (inputs, gate and up, products, down), after it, how many layers;
  * from 8 on in attention layers of one token: input matrices, before the threads, norms and turning, storing, pieces of the cache, joining, output matrix, how many layers;
  * 16: of the choice of experts, the matrix */
-#define SC3_STEPS_TIMES   58u /* 33: of one token, choosing the rows attention reads; from 34 on DeltaProduct of one token: input matrices, beta to convolution, state step, norm and gate, output matrix, how many layers;
+#define SC3_STEPS_TIMES   63u /* 58 to 61: a batch's experts in one stream, all vector threads together: inputs, unpacking, hidden values, results; 62: the matrix unit at work; 33: of one token, choosing the rows attention reads; from 34 on DeltaProduct of one token: input matrices, beta to convolution, state step, norm and gate, output matrix, how many layers;
  * from 40 on layers of experts of MORE than one token: the matrices before the choice, the choice, rows taken, gate and up, down, rows given, sorting and sums, waiting for the model file, how many experts, how many layers;
  * from 50 on attention of MORE than one token: choosing the rows, input matrices, attention itself, output matrix, how long a thread waited for the cache; with test bit 26 different rows that 32 neighbours read, how many such groups; how many layers;
+ * with ONE token 42: of an SC3_STEP_ROUTE after its matrices, the scores to floats, 43: that and the choice, 44: counting the experts and asking for missing ones;
  * 17: of 12, how long a thread waited for data; 18: between two steps; of steps with an input from the host 19: the gate matrix, 20: the product, 21: the down matrix, 22: how many; 23 to 32: head_t */
 #define SC3_STEPS_OF_BATCH 40u
 #define SC3_STEP_NO_NORM  0xFFFFFFFFu

@@ -69,7 +69,8 @@ int main(void) { const uint32_t *h = (const uint32_t *)kase, K = h[1], RR = h[2]
 #ifdef DMA
     printf("passes %u of %u tokens\n", o.np, o.P); o.dma = 1u; memset(o2, 0xA5, sizeof o2); memset(y2, 0x7E, sizeof y2); if (o.nc >= 3u && RR >= 64u) { 
 #ifdef SC3_PP_INT
-        static uint8_t bk[1024] A; static float sc[64] A; static int32_t su[64] A; if (o.ints) { sc3_qk_bytes(h[0], w, K, o.ord, 0, 2, w2, sc, su); for (int s = 0; s < 2; s++) int_bank(bk + s * 256, (HVX_Vector *)(bk + 512) + s, su + 32 * s, sc + 32 * s, int_e(K), 1.0f); o.bank2 = bk; o.scale2 = bk + 512; } else
+        static uint8_t bk[1024] A; static float sc[64] A; static int32_t su[64] A; if (o.ints) { const uint32_t sb = h[4] / (RR / 32u); static uint8_t one[2][262144] A; /* each strip on a vector of its own, as the engine has them */
+            for (int s = 0; s < 2; s++) { memcpy(one[s], w + s * sb, sb); sc3_qk_bytes(h[0], one[s] - s * sb, K, o.ord, s, s + 1, w2, sc, su); } for (int s = 0; s < 2; s++) int_bank(bk + s * 256, (HVX_Vector *)(bk + 512) + s, su + 32 * s, sc + 32 * s, int_e(K), 1.0f); o.bank2 = bk; o.scale2 = bk + 512; } else
 #endif
         sc3_qk_tiles_f16(h[0], w, K, NULL, 0, 2u * (K / 256u), w2); o.w2 = w2; o.out2 = o2; o.y2 = y2; o.ys2 = 64u; } /* its first 64 outputs once more */
 #endif

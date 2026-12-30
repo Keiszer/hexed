@@ -1,5 +1,5 @@
 #!/bin/bash
-# ppfew/ctl.sh OUT: the order of the steps of sc3_pp_mat_few.inc with eight real threads (no simulator) and a check of the order of all accesses, then planted faults, which must all be caught
+# ppfew/ctl.sh OUT: the order of the steps of sc3_pp_mat_few.inc with eight real threads (no simulator) and a check of the order of all accesses, then planted faults, which must all be caught Give it several cores: on a single one unit-twice is missed, two threads never take a unit at the same moment (2026-12-30).
 H=$(cd "$(dirname "$0")" && pwd); P=$(cd $H/../../candidate/engine/sc2/sc3_session_dsp && pwd); O=${1:?}; mkdir -p $O; cd $O; export P H O
 bld() { gcc -std=gnu11 -O2 -w -pthread -DSC3_PPX_CTL -DSC3_PP_INT=1 -DSC3_PP_SMALL=1 -I$H -I$P -I$H/../ppmat "-DSRC=\"$2\"" -o $1 $H/ctl.c; }; export -f bld; fail=0
 bld good $P/sc3_pp_mat.c || exit 1;

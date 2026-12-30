@@ -40,6 +40,7 @@ static void hx_options(int *ac, char ***av) {
     char **a = *av; const int n = *ac; static char *w[32], ctx[24], most[24], lib[PATH_MAX]; const char *model = NULL, *parts = NULL, *kv[2] = { NULL, NULL }, *turn = NULL, *pack = NULL, *cap = NULL, *two = NULL; long long c = 32768, m = 0; int check = 0; const char *e = getenv("HEXED_ENGINE_FD"); hx.on = 1;
     for (int i = 1; i < n; i++) if (!strcmp(a[i], "--check")) check = 1; else if (!strcmp(a[i], "--repack")) check = 2;
     if (sc3_power_pick(getenv("HOST_ENGINE_POWER_MODE"))) DIE("HOST_ENGINE_POWER_MODE takes one of: default, burst, sustained_high_performance, high_performance, balanced, low_balanced, high_power_saver, power_saver, low_power_saver");
+    if (check) dsp_engine_named(n, a, check == 2); /* its layout and its limits are those of the NPU in this machine */
     if (check == 2) hx.on = 2; else if (check) { hx.out = fcntl(1, F_DUPFD_CLOEXEC, 3); const int z = open("/dev/null", O_WRONLY); if (hx.out < 0 || z < 0) exit(2); dup2(z, 1); close(z); }
     else { dsp_engine_other(n, a); if (!e || (hx.fd = atoi(e)) < 3 || fcntl(hx.fd, F_SETFD, FD_CLOEXEC)) { hx.fd = -1; DIE("this program is a part of hexed: hexed here -m FILE"); } }
     for (int i = 1; i < n; i++) { const char *o = a[i], *x = i + 1 < n ? a[i + 1] : NULL; if (!strcmp(o, "--draft-text")) hx_text = 1; else if (!strcmp(o, "--draft-mtp")) hx_mtp = 1; if (!strcmp(o, "--check") || !strcmp(o, "--ubatch-exact") || !strcmp(o, "--draft-text") || !strcmp(o, "--draft-mtp")) continue; if (!x) DIE("%s: a value is missing", o); i++;

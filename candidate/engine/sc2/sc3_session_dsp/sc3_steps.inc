@@ -436,6 +436,9 @@ SC3_STEPS_RUN int sc3_steps_batch_run(struct sc3_ctx *c, uint32_t first, uint32_
     }
     return 0;
 }
+#ifdef SC3_STEPS_MULTI
+__attribute__((weak)) uint32_t sc3_relu2_formula; /* sc3_pp_relu2.h */
+#endif
 /* SC3_OP_QWEN4_CHAIN_BATCH for steps: token = first step, flags = how many, M = mode of 1 to R tokens; residuals f32[M][width] at SC3_PP_RES_OFF, back in place */
 static void sc3_steps_batch(struct sc3_ctx *c, const struct sc3_req *req, struct sc3_rsp *rsp) {
 #ifdef SC3_STEPS_UNDOES
@@ -454,7 +457,11 @@ static void sc3_steps_batch(struct sc3_ctx *c, const struct sc3_req *req, struct
 #endif
     { const struct sc3_step *f = sc3_steps_of(c); if (req->token && f->kind == SC3_STEP_IN) sc3_lean_in(SC3_S_PTR(c, SC3_STEPS_IN_OFF(hdr, cap)), (size_t)M * hdr->desc[f->index].R * 2u); } /* the program may have moved a token's numbers to the first row */
     sc3_moe_pool_wake(c); c->pp_awake = 1u; c->pp_opt = 0u;
-    c->steps_half = req->K; memset(c->steps_t, 0, sizeof c->steps_t); memcpy(c->steps_t + 23, c->head_t, sizeof c->head_t); /* the output layer of the token before */
+    c->steps_half = req->K;
+#ifdef SC3_STEPS_MULTI
+    sc3_relu2_formula = c->steps_half >> SC3_STEP_SUM & 1u; /* with the experts' turns, sc3_steps_exp.inc */
+#endif
+    memset(c->steps_t, 0, sizeof c->steps_t); memcpy(c->steps_t + 23, c->head_t, sizeof c->head_t); /* the output layer of the token before */
     SC3_PP_VEC_SET(0); SC3_STEPS_EARLY(c->nx.on = 0u;)
 #ifdef SC3_SWAP
     int rc = sc3_steps_slots(c, !req->token);

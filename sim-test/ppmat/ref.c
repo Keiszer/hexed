@@ -7,7 +7,7 @@ int main(int ac, char **av) {
     const sc3_tensor_t *t = T(av[3]); place p = place_of(t); const uint32_t K0 = t->dims[0], RR = t->dims[1], K = getenv("KCUT") ? atoi(getenv("KCUT")) : K0; if (!K || K > K0 || K0 != K && K % 256) return 4; const uint64_t sb = p.bytes / (RR / 32) * K / K0; if (R % 32 || R > RR || p.bytes % (RR / 32)) return 4;
     float *x = malloc((size_t)M * K * 4), *y = malloc((size_t)M * R * 4); for (size_t i = 0; i < (size_t)M * K; i++) x[i] = (float)(__fp16)(gauss() * 0.4f);
     #pragma omp parallel for
-    for (uint32_t r = 0; r < R; r++) { float w[8192]; ggml_row(t->type_id, F[0].map + t->file_offset + (size_t)r * (p.native / RR), w, K0); for (uint32_t m = 0; m < M; m++) { double s = 0; for (uint32_t i = 0; i < K; i++) s += (double)w[i] * x[(size_t)m * K + i]; y[(size_t)m * R + r] = (float)s; } }
+    for (uint32_t r = 0; r < R; r++) { float w[32768]; ggml_row(t->type_id, F[0].map + t->file_offset + (size_t)r * (p.native / RR), w, K0); for (uint32_t m = 0; m < M; m++) { double s = 0; for (uint32_t i = 0; i < K; i++) s += (double)w[i] * x[(size_t)m * K + i]; y[(size_t)m * R + r] = (float)s; } }
     const uint8_t *in = F[0].map + t->file_offset;
     if (K != K0) { const uint64_t a0 = p.native / RR, a = a0 * K / K0; uint8_t *c = malloc(a * RR); for (uint32_t r = 0; r < RR; r++) memcpy(c + r * a, in + r * a0, a); in = c; p.K = K; p.native = a * RR; p.bytes = p.bytes / K0 * K; }
     uint8_t *b = malloc(p.bytes); if (pack_slice(&p, in, b)) return 3;

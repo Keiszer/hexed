@@ -62,6 +62,22 @@ static inline void dsp_engine_other(int argc, char **argv) {
     if (v == 255) { fprintf(stderr, "hexed: %s\n", DSP_CHIP_FULL); exit(1); } /* which program fits is not known, so none goes on */
     snprintf(base, 40, "v%d/hexed-engine", v); if (!access(at, X_OK)) execv(at, argv);
 }
+/* The same for what only plans or writes a file (--check, --repack): kernels and room depend on the NPU, too, but nothing here needs a connection to it. So the machine's device tree is asked.
+ * write: a file for this NPU is made, so an unnamed one is asked for its version after all; a mere question is then answered by this program's own rules, as before 2026-12-30. */
+static inline int dsp_chip_named(void) { /* 0: not known */
+    static const struct { const char *soc; int version; } known[] = { { "qcom,glymur", 81 }, { "qcom,sm8750", 79 }, { "qcom,sm8650", 75 }, { "qcom,sm8550", 73 }, { "qcom,x1e80100", 73 }, { "qcom,x1p42100", 73 } };
+    struct dsp_chip c = { 0 }; const char *t = getenv("HEXED_TEST_DSP"); if (t && sscanf(t, "%d:%u:%u", &c.version, &c.units, &c.fast_mb) == 3) return c.version;
+    t = getenv("HEXED_TEST_TREE"); FILE *f = fopen(t ? t : "/proc/device-tree/compatible", "r"); if (!f) return 0;
+    char b[1024]; const size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0; /* names, a zero behind each */
+    for (size_t at = 0; at < n; at += strlen(b + at) + 1) for (size_t i = 0; i < sizeof known / sizeof *known; i++) if (!strcmp(b + at, known[i].soc)) return known[i].version;
+    return 0;
+}
+static inline void dsp_engine_named(int argc, char **argv, int write) {
+    const int v = dsp_chip_named(); char at[PATH_MAX]; if (!v) { if (write) dsp_engine_other(argc, argv); return; }
+    for (int i = 1; i < argc; i++) if (!strncmp(argv[i], "--engine", 8)) return;
+    const ssize_t k = readlink("/proc/self/exe", at, sizeof at - 60); if (k <= 0) return;
+    at[k] = 0; snprintf(strrchr(at, '/') + 1, 40, "v%d/hexed-engine", v); if (!access(at, X_OK)) execv(at, argv);
+}
 /* What --npu prints: enough to see on a new machine whether the NPU answers and what it has. 0 if a Qwen4 model may run. */
 static inline int dsp_chip_print(void) {
     const struct dsp_chip c = dsp_chip_ask(); char so[PATH_MAX], err[400]; int v = 0; const int rc = dsp_library(NULL, 1, so, &v, err, sizeof err);

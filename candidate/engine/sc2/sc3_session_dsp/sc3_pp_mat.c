@@ -103,19 +103,23 @@ static int load_pair(const struct sc3_ppx *o, dma_ring *r, uint32_t p, uint32_t 
     return (int)k;
 }
 #ifdef SC3_STEPS
-/* Strips of some formats are no multiple of 128 bytes when K is none of 512 (756 at 1,792 inputs: 367.5 vectors). Then each begins on a vector of its own, GAP bytes behind the one before; a transfer with gaps takes rows below 64 KiB, so wider strips come one a chunk */
+/* Strips of some formats are no multiple of 128 bytes when K is none of 512 (756 at 1,792 inputs: 367.5 vectors). Then each begins on a vector of its own, GAP bytes behind the one before; a transfer with gaps takes rows below 64 KiB, so of wider strips each is a transfer of its own */
 #define GAP(o) (0u - (o)->K / 32u * (o)->tb & 127u)
 #define TILES_OK(m, K) (sc3_qk_tile_bytes(m) != 0u && (m) != 754u && (K) % 256u == 0u)
 #else
 #define GAP(o) 0u
 #define TILES_OK(m, K) sc3_qk_tiles_ok(m, K)
 #endif
+/* how many transfers, or negative */
 static int load_chunk(struct sc3_ppx *o, dma_ring *r, uint32_t c) {
     const uint32_t sb = o->K / 32u * o->tb, n = strips(o, c) * sb;
 #ifdef SC3_STEPS
-    if (GAP(o)) return gg_push2d(r, (dma_addr_t)(uintptr_t)(RAW_AT(o, c)), (dma_addr_t)(o->w + (uint64_t)(c % o->nc) * o->nt * sb), o->nt > 1u ? sb : sb / 64u, o->nt > 1u ? sb : sb / 64u, o->nt > 1u ? sb + GAP(o) : sb / 64u, o->nt > 1u ? strips(o, c) : 64u) ? 0 : -41;
+    if (GAP(o) && sb >> 16) { const uint32_t k = strips(o, c); const uint64_t w = o->w + (uint64_t)(c % o->nc) * o->nt * sb;
+        for (uint32_t s = 0; s < k; s++) if (!gg_push2d(r, (dma_addr_t)(uintptr_t)(RAW_AT(o, c) + s * (sb + GAP(o))), (dma_addr_t)(w + (uint64_t)s * sb), sb / 64u, sb / 64u, sb / 64u, 64u)) return -41;
+        return (int)k; }
+    if (GAP(o)) return gg_push2d(r, (dma_addr_t)(uintptr_t)(RAW_AT(o, c)), (dma_addr_t)(o->w + (uint64_t)(c % o->nc) * o->nt * sb), o->nt > 1u ? sb : sb / 64u, o->nt > 1u ? sb : sb / 64u, o->nt > 1u ? sb + GAP(o) : sb / 64u, o->nt > 1u ? strips(o, c) : 64u) ? 1 : -41;
 #endif
-    return gg_push2d(r, (dma_addr_t)(uintptr_t)(RAW_AT(o, c)), (dma_addr_t)(o->w + (uint64_t)(c % o->nc) * o->nt * sb), n / 64u, n / 64u, n / 64u, 64u) ? 0 : -41;
+    return gg_push2d(r, (dma_addr_t)(uintptr_t)(RAW_AT(o, c)), (dma_addr_t)(o->w + (uint64_t)(c % o->nc) * o->nt * sb), n / 64u, n / 64u, n / 64u, 64u) ? 1 : -41;
 }
 static int pop_one(struct sc3_ppx *o, dma_ring *r) { return gg_pop_timeout(r, 2000000ull) <= 0 ? -41 : 0; }
 static void decode_share(struct sc3_ppx *o, uint32_t c, uint32_t tid) {
@@ -187,7 +191,7 @@ INL uint32_t total(const struct sc3_ppx *o) { return o->np * o->nc; }
 INL int all_past(struct sc3_ppx *o, uint32_t s) { for (uint32_t t = 0; t < SC3_PPX_HVX; t++) if (get(&o->prog[t]) <= s) return 0; return 1; }
 /* a thread's transfers finish in the order it asked for them */
 static int pop_to(struct sc3_ppx *o, dma_ring *r, uint32_t tid, uint32_t k) { int rc; while (o->th[tid].popped < k) { if ((rc = pop_one(o, r))) return rc; o->th[tid].popped++; } return 0; }
-static int push_chunk(struct sc3_ppx *o, dma_ring *r, uint32_t tid, uint32_t c) { const int rc = load_chunk(o, r, c); if (!rc) o->th[tid].wq[c % SC3_PPX_NRAW] = ++o->th[tid].pushed; return rc; }
+static int push_chunk(struct sc3_ppx *o, dma_ring *r, uint32_t tid, uint32_t c) { const int rc = load_chunk(o, r, c); if (rc < 0) return rc; o->th[tid].wq[c % SC3_PPX_NRAW] = o->th[tid].pushed += (uint32_t)rc; return 0; }
 /* with dma: up to k more of the thread's pairs of pass p, whose buffer is free */
 static int feed(struct sc3_ppx *o, dma_ring *r, uint32_t tid, uint32_t p, uint32_t k) {
     uint32_t *q = &o->th[tid].next[buf(o, p)];
@@ -213,17 +217,24 @@ int sc3_ppx_ints(uint32_t mode, uint32_t K, uint32_t R) { return (SC3_PP_INT_GDN
 #else
 #define HALF_OK(o)
 #endif
+#ifdef SC3_STEPS
+#ifdef SC3_PP_INT
+#define ODD(o) (o)->odd
+#else
+#define ODD(o) 0u
+#endif
+#endif
 int sc3_ppx_reset(struct sc3_ppx *o, uint32_t vtcm_size) {
     const uint32_t kt = o->K / 32u; o->out = NULL; o->dma = 0u; o->w2 = NULL; o->one = 0u;
     if (!o->M || o->M > SC3_PPX_MAX_M || o->K < 256u || o->K > 8192u || K_BAD(o->K) || !o->R || o->R % 32u || o->R > 65536u || o->xs < o->K || o->ys < o->R || (o->xs | o->ys) % 64u || vtcm_size < SC3_PPX_VTCM) return -77;
     if (((uintptr_t)o->x | (uintptr_t)o->y | (uintptr_t)o->vtcm | (uintptr_t)o->w) & 127u || SC3_QK_ROW_SCALED(o->mode) || !TILES_OK(o->mode, o->K)) return -77;
     o->tb = sc3_qk_tile_bytes(o->mode); o->nt = le(le(8u, 256u / kt), SC3_PPX_RAW_B / (kt * o->tb)); if (!o->nt) return -77;
 #ifdef SC3_STEPS
-    if (GAP(o)) { const uint32_t sb = kt * o->tb; o->nt = sb >> 16 ? 1u : le(o->nt, SC3_PPX_RAW_B / (sb + GAP(o))); if (!o->nt) return -77; }
+    if (GAP(o)) { const uint32_t sb = kt * o->tb; o->nt = sb >> 16 && ODD(o) ? 1u : le(o->nt, SC3_PPX_RAW_B / (sb + GAP(o))); if (!o->nt) return -77; }
 #endif
 #if defined SC3_STEPS && defined SC3_PP_INT
     if (sc3_qk_more && o->nt > 1u && o->nt % 2u && !o->odd && !o->half && o->ys % 64u == 0u && sc3_ppx_ints(o->mode, o->K, o->R)) o->nt--; /* integers take strips in pairs: at 1,152, 1,408, 1,536 and 2,560 inputs a chunk would have 7, 5, 5 and 3 */
-    { const uint32_t sb = kt * o->tb; o->wide = o->K > 4096u && !o->half && sc3_ppx_ints(o->mode, o->K, o->R) && o->ys % 64u == 0u && vtcm_size >= SC3_PPX_WEND && 2u * (sb + GAP(o)) <= SC3_PPX_WRAW_B && (!GAP(o) || !(sb >> 16)); if (o->wide) o->nt = 2u; }
+    { const uint32_t sb = kt * o->tb; o->wide = o->K > 4096u && !o->half && sc3_ppx_ints(o->mode, o->K, o->R) && o->ys % 64u == 0u && vtcm_size >= SC3_PPX_WEND && 2u * (sb + GAP(o)) <= SC3_PPX_WRAW_B && (!GAP(o) || !(sb >> 16) || !o->odd); if (o->wide) o->nt = 2u; }
 #endif
     o->P = le(SC3_PPX_MAX_P, SC3_PPX_ACT_B / (o->K * 64u) * 32u);
     o->np = (o->M + o->P - 1u) / o->P; o->nc = (o->R / 32u + o->nt - 1u) / o->nt;
