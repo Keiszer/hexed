@@ -5,15 +5,8 @@
 #define ONE_BLK(hd) (1024u / (hd))
 INL uint32_t one_chunks(const struct sc3_ppt *o) { return ((o->pos + 32u) / 32u - o->first / 32u + ONE_BLK(o->hd) - 1u) / ONE_BLK(o->hd); }
 INL float *one_place(const struct sc3_ppt *o, uint32_t c, uint32_t h) { return (float *)o->work + ((size_t)c * o->H + h) * (o->hd + 32u); }
-/* two values of a query a step against 32 positions; n: tiles a block */
-static __attribute__((noinline)) void one_scores(HVX_Vector *restrict s, const HVX_Vector *restrict k, const uint32_t *restrict q, uint32_t nb, uint32_t n) { SC3_LOOP_SHIFT
-    uint32_t b = 0; for (; b + 2u <= nb; b += 2u) { HVX_Vector x = Q6_V_vzero(), y = x, z = x, w = x; const HVX_Vector *t = k + (size_t)b * n * 16u, *u = t + n * 16u; /* two blocks at a time: a sum waits for its last addition */
-        for (uint32_t j = 0; j < 16u * n; j += 2u) { const HVX_Vector q0 = Q6_V_vsplat_R(q[j]), q1 = Q6_V_vsplat_R(q[j + 1u]); x = Q6_Vsf_vdmpyacc_VsfVhfVhf(x, t[j], q0); z = Q6_Vsf_vdmpyacc_VsfVhfVhf(z, u[j], q0); y = Q6_Vsf_vdmpyacc_VsfVhfVhf(y, t[j + 1u], q1); w = Q6_Vsf_vdmpyacc_VsfVhfVhf(w, u[j + 1u], q1); }
-        s[b] = ADD(x, y); s[b + 1u] = ADD(z, w); }
-    for (; b < nb; b++) { HVX_Vector x = Q6_V_vzero(), y = x; const HVX_Vector *t = k + (size_t)b * n * 16u;
-        for (uint32_t j = 0; j < 16u * n; j += 2u) { x = Q6_Vsf_vdmpyacc_VsfVhfVhf(x, t[j], Q6_V_vsplat_R(q[j])); y = Q6_Vsf_vdmpyacc_VsfVhfVhf(y, t[j + 1u], Q6_V_vsplat_R(q[j + 1u])); }
-        s[b] = ADD(x, y); }
-}
+#define SC3_KIT_SCORES
+#include "sc3_pp_att_kit.h"
 /* scores of the positions lo to hi - 1 -> weights, as pairs of halves; the largest score and their sum */
 static __attribute__((noinline)) void one_soft(HVX_Vector *s, uint32_t nb, int32_t lo, int32_t hi, float *top, float *sum) { SC3_LOOP_SHIFT
     static const int32_t iota[32] __attribute__((aligned(128))) = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31 };

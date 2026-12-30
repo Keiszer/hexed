@@ -1,5 +1,5 @@
 """cli_test.py HEXED: flags, config file, both names of every command, model values and error messages. Needs no DSP and no model."""
-import json, os, re, struct, subprocess, sys, tempfile
+import shutil, json, os, re, struct, subprocess, sys, tempfile
 H = os.path.abspath(sys.argv[1]); bad = []; done = 0
 T = tempfile.TemporaryDirectory(); D = T.name; os.makedirs(D+'/home/.config/hexed'); USUAL = D+'/home/.config/hexed/config.json'
 def run(*a, env=None, stdin=None):
@@ -129,6 +129,50 @@ big = D+'/m/big.gguf'; open(big, 'wb').write(open(q3, 'rb').read()+bytes(70000))
 r = run('config', 'show', '--config', f4, '-m', big); check('named for all models: used by its own', r[0] == 0 and ts in r[1] and 'two-stage' not in r[2], r)
 r = run('config', 'show', '--config', f4, '-m', q3); check('and left out by others', r[0] == 0 and ts not in r[1] and 'made for another model' in r[2], r)
 r = run('config', 'show', '-m', q3, '--two-stage', ts); check('but not when asked for by a flag', r[0] == 0 and ts in r[1] and 'ignored' not in r[2], r)
+# files that lie beside the model
+def lay(name, src, **files): # a folder with a model and other files: bytes, or for a drafter the number of tokens it says it knows
+    d = f'{D}/beside-{name}'; os.mkdir(d); g = d+'/M.gguf'; open(g, 'wb').write(open(src, 'rb').read()+bytes(70000)+name.encode())
+    for k, x in files.items():
+        if isinstance(x, int): drafter(d, k, x)
+        else: open(d+'/'+k.replace('_', '.'), 'wb').write(x)
+    return d, g
+def drafter(d, name, vocab=248320): open(f'{d}/{name}.df2', 'wb').write(struct.pack('<8I2Q', 0x32464453, 1, vocab, 512, 0, 0, 0, 0, 8192, 0).ljust(8192, b'\0')); open(f'{d}/{name}.books', 'wb').write(b'x')
+def mine(g): return bytes(80)+struct.pack('<Q', tag(g))+bytes(40)
+def seen(g, *a):
+    r = run('config', 'show', '-m', g, '--json', *a); v = {x['name']: (x['value'], x['origin']) for x in json.loads(r[1])['settings']} if r[0] == 0 else {}
+    return v.get('two-stage', (None, ''))[0], v.get('model-draft', (None, ''))[0], r[2], v
+d, g = lay('ts', q3, a_ts=b'export default 1;\n', b_ts=bytes(200)); os.mkfifo(d+'/c.ts'); os.mkdir(d+'/d.ts'); x = seen(g); check('no file that belongs to the model', x[0] is None and 'beside' not in x[2], x)
+open(d+'/z.ts', 'wb').write(mine(g)); x = seen(g); check('its output layer, whatever the name', x[0] == d+'/z.ts' and x[3]['two-stage'][1] == 'beside the model' and 'z.ts, found beside the model' in x[2], x)
+open(d+'/M.ts', 'wb').write(mine(g)); check('rather the one named like it', seen(g)[0] == d+'/M.ts'); r = run('config', 'show', '-m', 'beside-ts/M.gguf'); check('the model named from another folder', r[0] == 0 and 'M.ts' in r[1], r)
+check('not if none is wanted', seen(g, '--two-stage', '')[0] == '' and seen(g, '--config', conf({'args': {'two-stage': ''}}, D+'/no.json'))[0] == ''); check('nor if another is named', seen(g, '--two-stage', '/x/a.ts')[0] == '/x/a.ts')
+x = seen(g, '--config', f4); check('one for another model is replaced', x[0] == d+'/M.ts' and 'ignored' not in x[2], x)
+d, g = lay('df', q4, a=1024, b_df2=b'no drafter', c_df2=b''); x = seen(g); check('no drafter that fits', x[1] is None and 'draft' not in x[2], x)
+drafter(d, 'swift'); x = seen(g); check('its drafter', x[1] == d+'/swift.df2' and x[3]['draft-max'][0] == 5 and 'drafting with swift.df2' in x[2], x); check('not with drafting off', seen(g, '--draft-max', '0')[1] is None and seen(g, '-md', '')[1] == '')
+os.rename(d+'/swift.books', d+'/x'); check('not without its tables', seen(g)[1] is None); os.rename(d+'/x', d+'/swift.books'); os.truncate(d+'/swift.df2', 5000); check('nor cut short', seen(g)[1] is None)
+drafter(d, 'swift'); drafter(d, 'swift-Q4'); x = seen(g); check('of several none is guessed', x[1] is None and 'swift-Q4.df2, swift.df2' in x[2], x); drafter(d, 'M'); check('but the one named like the model', seen(g)[1] == d+'/M.df2')
+# drafters in the folder of another model, by summon's notes
+R = f'{D}/kept'; n = 0
+def keep(id, frm=(), model=True, drafters=(), at=None): # a folder as summon leaves it; drafters: (repository, for)
+    global n; n += 1; d = f'{R}/{at or id}'; os.makedirs(d); fs = {}
+    if model: open(d+'/M.gguf', 'wb').write(open(q4, 'rb').read()+bytes(70000)+b'%d' % n); fs['M.gguf'] = {'repository': id}
+    for r, w, *up in drafters: os.mkdir(d+'/'+r); open(f'{d}/{r}/model.safetensors', 'wb').write(b'w'); fs[r+'/model.safetensors'] = {'repository': r.replace('--', '/'), 'drafter': True, 'for': w, 'from': up}
+    json.dump({'model': id, 'from': list(frm), 'files': fs}, open(d+'/hexed-origin.json', 'w')); return d
+big = keep('org/Big', model=False, drafters=[('d--zebra', 'org/Big')]); one = keep('me/One', ['org/Mid', 'org/Big']); two = keep('me/Two', ['org/Big']); far = keep('me/Far', ['org/Else'])
+x = seen(one+'/M.gguf'); check('fetched, but not made yet', x[1] is None and f'hexed brew {big}/d--zebra --for {one}/M.gguf' in x[2], x); check('no such advice without drafting', 'brew' not in seen(one+'/M.gguf', '--draft-max', '0')[2]); check('nor for another model', 'draft' not in seen(far+'/M.gguf')[2], seen(far+'/M.gguf'))
+drafter(big, 'zebra'); x = seen(one+'/M.gguf'); check("a finetune finds that of the original", x[1] == big+'/zebra.df2' and x[3]['model-draft'][1] == 'for org/Big' and 'a relative of this model' in x[2] and 'brew' not in x[2], x); check('so does another', seen(two+'/M.gguf')[1] == big+'/zebra.df2'); check('but none made from something else', seen(far+'/M.gguf')[1] is None)
+check('off is off there, too', seen(one+'/M.gguf', '--draft-max', '0')[1] is None and seen(one+'/M.gguf', '-md', '')[1] == ''); drafter(one, 'mine'); check('its own folder first', seen(one+'/M.gguf')[1] == one+'/mine.df2' and seen(two+'/M.gguf')[1] == big+'/zebra.df2')
+mid = keep('org/Mid', ['org/Big'], drafters=[('e--yak', 'org/Mid')]); os.unlink(one+'/mine.df2'); check('a finished one before an unfinished nearer one', seen(one+'/M.gguf')[1] == big+'/zebra.df2'); drafter(mid, 'yak'); check('the nearest first', seen(one+'/M.gguf')[1] == mid+'/yak.df2')
+drafter(big, 'gnu'); x = seen(two+'/M.gguf'); check('of several there none is guessed', x[1] is None and 'several drafters for related models' in x[2] and 'zebra.df2' in x[2], x); os.unlink(big+'/gnu.df2'); drafter(big, 'gnu', 1000); check('one of another size does not count', seen(two+'/M.gguf')[1] == big+'/zebra.df2')
+R = f'{D}/kept2'; a1 = keep('me/A', ['org/Big'], drafters=[('d--zebra', 'org/Big')]); a2 = keep('me/B', ['org/Big']); drafter(a1, 'zebra'); x = seen(a2+'/M.gguf'); check('one that lies with another finetune', x[1] == a1+'/zebra.df2', x)
+R = f'{D}/kept3'; X = keep('me/X', ['org/Big']); Y = keep('you/Y', ['org/Big'], drafters=[('you--Y-DFlash2', 'you/Y', 'org/Big')]); O = keep('org/Other'); B = keep('org/Big'); C = keep('me/X-more', ['me/X', 'org/Big'])
+x = seen(X+'/M.gguf'); check("a sibling's drafter, not made yet", x[1] is None and f'hexed brew {Y}/you--Y-DFlash2 --for {X}/M.gguf' in x[2], x); drafter(Y, 'Y-DFlash2'); w = Y+'/Y-DFlash2.df2'; x = seen(X+'/M.gguf', '--draft-max', '5'); check("a sibling's drafter", x[1] == w and x[3]['model-draft'][1] == 'for you/Y' and 'made for you/Y, a relative' in x[2], x)
+check('its own model says nothing of relatives', seen(Y+'/M.gguf')[1] == w and 'relative' not in seen(Y+'/M.gguf')[2]); check('the original finds that of a finetune', seen(B+'/M.gguf')[1] == w); check('a cousin, too', seen(C+'/M.gguf')[1] == w); check('no relation, no drafter', seen(O+'/M.gguf')[1] is None)
+os.unlink(Y+'/M.gguf'); check('also without the sibling itself', seen(X+'/M.gguf')[1] == w); Z = keep('he/Z', ['org/Big'], drafters=[('he--Z-DFlash2', 'he/Z', 'org/Big')]); drafter(Z, 'Z-DFlash2'); x = seen(X+'/M.gguf'); check('two siblings: neither is guessed', x[1] is None and w in x[2] and Z+'/Z-DFlash2.df2' in x[2], x)
+shutil.rmtree(Z); os.mkdir(X+'/me--X-DFlash2'); open(X+'/me--X-DFlash2/model.safetensors', 'wb').write(b'w'); j = json.load(open(X+'/hexed-origin.json')); j['files']['me--X-DFlash2/model.safetensors'] = {'drafter': True, 'for': 'me/X'}; json.dump(j, open(X+'/hexed-origin.json', 'w'))
+x = seen(X+'/M.gguf'); check('its own not made yet: the sibling\'s, and a word about it', x[1] == w and f'a closer drafter for me/X was fetched' in x[2] and f'hexed brew {X}/me--X-DFlash2 --for {X}/M.gguf' in x[2], x)
+drafter(X, 'own'); x = seen(X+'/M.gguf'); check('its own first', x[1] == X+'/own.df2' and 'closer' not in x[2], x); check("a parent's before a sibling's", seen(C+'/M.gguf')[1] == X+'/own.df2')
+os.mkdir(a2+'/up--mod'); shutil.move(a2+'/M.gguf', a2+'/up--mod/M.gguf'); check('a model one folder down', seen(a2+'/up--mod/M.gguf')[1] == a1+'/zebra.df2'); json.dump({'model': 7, 'from': [None, {}], 'files': {'x': 3, 'y': {'drafter': 1, 'for': []}}}, open(a1+'/hexed-origin.json', 'w')); check('a note full of nonsense', seen(a2+'/up--mod/M.gguf')[1] is None and seen(a1+'/M.gguf')[1] == a1+'/zebra.df2')
+d, g = lay('other', q3, M=151936); x = seen(g); check('drafters are for Quasar only', x[1] is None and 'draft' not in x[2], x)
 v = values('-m', m); check('no guessing from the text by itself', v['draft-text'] == (False, 'built-in'), v.get('draft-text')); v = values('-m', m, '--draft-text'); check('guessing from the text', v['draft-text'] == (True, 'flag'), v.get('draft-text'))
 r = run('config', 'show', '-m', q3, '--draft-text'); check('no guessing for Qwen3', r[0] == 0 and 'draft-text is ignored' in r[2], r)
 refused('level for loading', 'load-power-mode', 'config', 'show', '--load-power-mode', 'zz')

@@ -59,11 +59,8 @@ static __attribute__((noinline)) int norm_turn(__fp16 *x, const float *w, const 
     for (uint32_t i = 0; i < n; i += 2u) d[i / 2u] = pack(y[i], y[i + 1u]);
     return 1;
 }
-static __attribute__((noinline)) float dot(const __fp16 *x, const float *w, uint32_t W) {
-    const HVX_Vector *a = (const HVX_Vector *)x, *b = (const HVX_Vector *)w; HVX_Vector s = Q6_V_vzero(), t = s;
-    for (uint32_t i = 0; i < W / 64u; i++) { const HVX_VectorPair p = wide(a[i]); s = ADD(s, MUL(Q6_V_lo_W(p), b[2u * i])); t = ADD(t, MUL(Q6_V_hi_W(p), b[2u * i + 1u])); }
-    return vsum(ADD(s, t));
-}
+#define SC3_KIT_DOT
+#include "sc3_pp_att_kit.h"
 /* few tokens: every head by itself, query heads first, and the gates' weights fetched ahead (128 KB for 16 heads of width 2,048) */
 #define PARTS(o) ((o)->M < SC3_PPT_HVX ? (o)->H + ((o)->reads ? 0u : (o)->G) : 1u)
 static int norm_token(struct sc3_ppt *o, uint32_t i, uint32_t tid) {
@@ -94,10 +91,8 @@ INL int store_values(HVX_Vector *restrict b, const uint16_t *restrict v, uint32_
     for (int r = 64; r >= 2; r >>= 1) top = Q6_Vh_vmax_VhVh(top, Q6_V_vror_VR(top, r));
     return ((uint32_t)Q6_R_vextract_VR(top, 0) & 0xFFFFu) < 0x7C00u;
 }
-/* and keys: pairs of values, one in every line of the tiles */
-static __attribute__((noinline)) void store_keys(uint16_t *restrict kt, const uint16_t *restrict k, uint32_t c, uint32_t n) {
-    uint32_t *a = (uint32_t *)kt + c; const uint32_t *p = (const uint32_t *)k; for (uint32_t t = 0; t < n; t++) for (uint32_t j = 0; j < 16u; j++) a[t * 512u + j * 32u] = p[t * 16u + j];
-}
+#define SC3_KIT_KEYS
+#include "sc3_pp_att_kit.h"
 static int store_block(struct sc3_ppt *o, uint32_t b, uint32_t g0, uint32_t g1) { /* the key/value heads g0 to g1 - 1 */
     const uint32_t n = o->hd / 32u, p0 = b * 32u < o->pos ? o->pos : b * 32u, p1 = le(b * 32u + 32u, o->pos + o->M), kk = o->kind[0], vk = o->kind[1], kn = n * o->tile[0], vn = n * o->tile[1];
     const uint32_t l0 = p0 % 32u / 2u, l1 = (p1 - 1u) % 32u / 2u + 1u; /* of a tile of values, only these lines change; of keys, all, and of packed tiles */
@@ -170,6 +165,34 @@ static __attribute__((noinline)) void soft_pair(HVX_Vector *v, uint32_t nb, cons
 #undef EDGE_TOP
 #undef EDGE
 }
+#ifdef SC3_STEPS_MULTI
+/* the same where a bit says which rows count: kp, a word a block for each of the two tokens. A sum of 0: none of the chunk. Blocks without any are not worked on */
+static __attribute__((noinline)) void soft_kept(HVX_Vector *v, uint32_t nb, const uint32_t *kp[2], float top[2], float sum[2]) { SC3_LOOP_SHIFT
+    static const uint32_t bit[32] __attribute__((aligned(128))) = { 1u, 1u << 1, 1u << 2, 1u << 3, 1u << 4, 1u << 5, 1u << 6, 1u << 7, 1u << 8, 1u << 9, 1u << 10, 1u << 11, 1u << 12, 1u << 13, 1u << 14, 1u << 15, 1u << 16, 1u << 17, 1u << 18, 1u << 19, 1u << 20, 1u << 21, 1u << 22, 1u << 23, 1u << 24, 1u << 25, 1u << 26, 1u << 27, 1u << 28, 1u << 29, 1u << 30, 1u << 31 };
+    const HVX_Vector p = *(const HVX_Vector *)bit, zero = Q6_V_vzero(), none = Q6_Vh_vsplat_R(0xFBFF), abs = Q6_Vh_vsplat_R(0x7FFF), even = Q6_V_vsplat_R(0xFFFF), odd = Q6_V_vnot_V(even); const struct expo c = expo_of(); HVX_Vector top2 = none, big = zero, s0 = zero, s1 = zero;
+#define KEPT(b) const HVX_Vector see = Q6_V_vor_VV(Q6_V_vand_QnV(Q6_Q_vcmp_eq_VwVw(Q6_V_vand_VV(Q6_V_vsplat_R(kp[0][b]), p), zero), even), Q6_V_vand_QnV(Q6_Q_vcmp_eq_VwVw(Q6_V_vand_VV(Q6_V_vsplat_R(kp[1][b]), p), zero), odd))
+    for (uint32_t b = 0; b < nb; b++) { if (!(kp[0][b] | kp[1][b])) continue; KEPT(b); const HVX_Vector x = v[16u * b]; top2 = Q6_Vhf_vfmax_VhfVhf(top2, Q6_V_vor_VV(Q6_V_vand_VV(x, see), Q6_V_vand_VV(none, Q6_V_vnot_V(see)))); big = Q6_Vh_vmax_VhVh(big, Q6_V_vand_VV(Q6_V_vand_VV(x, abs), see)); }
+    for (int r = 64; r >= 4; r >>= 1) top2 = Q6_Vhf_vfmax_VhfVhf(top2, Q6_V_vror_VR(top2, r));
+    for (int r = 64; r >= 2; r >>= 1) big = Q6_Vh_vmax_VhVh(big, Q6_V_vror_VR(big, r));
+    const uint32_t both = (uint32_t)Q6_R_vextract_VR(top2, 0); __fp16 two[2]; memcpy(two, &both, 4); top[0] = two[0]; top[1] = two[1]; const HVX_Vector t = Q6_V_vsplat_R(both);
+    if (((uint32_t)Q6_R_vextract_VR(big, 0) & 0xFFFFu) >= 0x7C00u) { sum[0] = sum[1] = __builtin_inff(); return; }
+    for (uint32_t b = 0; b < nb; b++) { if (!(kp[0][b] | kp[1][b])) { v[16u * b] = zero; continue; } KEPT(b); const HVX_Vector e = Q6_V_vand_VV(exp_of(v[16u * b], t, &c), see); const HVX_VectorPair w = Q6_Wsf_vcvt_Vhf(e); s0 = Q6_Vqf32_vadd_Vqf32Vsf(s0, Q6_V_lo_W(w)); s1 = Q6_Vqf32_vadd_Vqf32Vsf(s1, Q6_V_hi_W(w)); v[16u * b] = e; }
+    sum[0] = vsum(Q6_Vsf_equals_Vqf32(s0)); sum[1] = vsum(Q6_Vsf_equals_Vqf32(s1));
+#undef KEPT
+}
+static int soften_kept(const struct sc3_ppt *o, uint32_t u) {
+    static const uint32_t nothing[SC3_PPT_BLK]; uint8_t *w = PLACE(o, u); HVX_Vector *v = (HVX_Vector *)(w + SC3_PPT_S); HVX_Vector meta[2]; float *top = (float *)meta, *sum = top + 32; const uint32_t t0 = row_of(o, u) * 32u;
+    for (uint32_t j = 0; j < 16u; j++) { if (t0 + 2u * j >= o->rows) { sum[2u * j] = sum[2u * j + 1u] = 0.0f; continue; }
+        const uint32_t *kp[2]; for (uint32_t i = 0; i < 2u; i++) { const uint32_t t = t0 + 2u * j + i; kp[i] = t < o->rows ? o->keep + (size_t)(o->few ? 0u : t) * o->kw + o->c0 / 32u : nothing; }
+        soft_kept(v + j, o->nb, kp, top + 2u * j, sum + 2u * j); if (bad(sum[2u * j]) || bad(sum[2u * j + 1u])) return NOT_FINITE(5); }
+    HVX_Vector *m = (HVX_Vector *)(w + SC3_PPT_META); m[0] = meta[0]; m[1] = meta[1]; return 1;
+}
+#define SOFTEN(o, u) ((o)->keep ? soften_kept(o, u) : soften(o, u))
+#define ALL_ROWS(o) (!(o)->keep)
+#else
+#define SOFTEN(o, u) soften(o, u)
+#define ALL_ROWS(o) 1
+#endif
 static int soften(const struct sc3_ppt *o, uint32_t u) {
     uint8_t *w = PLACE(o, u); HVX_Vector *v = (HVX_Vector *)(w + SC3_PPT_S); HVX_Vector meta[2]; float *top = (float *)meta, *sum = top + 32; /* cached; add_up gets them as vectors, see there */ const uint32_t t0 = row_of(o, u) * 32u; const int32_t len = (int32_t)(o->nb * 32u);
     for (uint32_t j = 0; j < 16u; j++) { int32_t lo[2], hi[2]; if (t0 + 2u * j >= o->rows) { sum[2u * j] = sum[2u * j + 1u] = 0.0f; continue; } /* no such tokens: add_up leaves them out */
@@ -212,17 +235,25 @@ static void chunk_of(struct sc3_ppt *o, uint32_t p) { /* by the last thread befo
     uint32_t r1 = rows; if (o->window) { const uint32_t lim = ce - 1u + o->window; r1 = lim <= o->pos ? 0u : le(rows, (lim - o->pos + 31u) / 32u); }
     o->units = r1 > o->r0 ? (r1 - o->r0) * o->each : 0u;
 }
+#ifdef SC3_STEPS_MULTI
+#define NO_ROT(o) 0 /* rot 0: positions change nothing, rope is not read */
+#else
+#define NO_ROT(o) !(o)->rot
+#endif
 int sc3_ppt_reset(struct sc3_ppt *o) {
     if (!o->qs) o->qs = o->H * o->hd;
-    if (!o->M || o->M > 8192u || !o->H || !o->G || o->H > 64u || o->H % o->G || (o->hd != 64u && o->hd != 128u && o->hd != 256u && o->hd != 512u) || !o->rot || o->rot % 64u || o->rot > o->hd || o->vtcm_size < SC3_PPT_VTCM(o->hd) || o->pos > o->seq_max || o->M > o->seq_max - o->pos || o->seq_max % 32u || SC3_KV_K(o->kinds) >= SC3_KV_TILES || SC3_KV_V(o->kinds) >= SC3_KV_TILES) return -77;
+    if (!o->M || o->M > 8192u || !o->H || !o->G || o->H > 64u || o->H % o->G || (o->hd != 64u && o->hd != 128u && o->hd != 256u && o->hd != 512u) || NO_ROT(o) || o->rot % 64u || o->rot > o->hd || o->vtcm_size < SC3_PPT_VTCM(o->hd) || o->pos > o->seq_max || o->M > o->seq_max - o->pos || o->seq_max % 32u || SC3_KV_K(o->kinds) >= SC3_KV_TILES || SC3_KV_V(o->kinds) >= SC3_KV_TILES) return -77;
     for (uint32_t i = 0; i < 2u; i++) { o->kind[i] = i ? SC3_KV_V(o->kinds) : SC3_KV_K(o->kinds); o->tile[i] = SC3_KV_TILE(o->kind[i]); }
     o->even = o->kind[0] && !o->plain ? 1.0f / __builtin_sqrtf((float)o->hd) : 0.0f;
     if (o->gate > SC3_PPT_GATE_HEAD || (o->gate == SC3_PPT_GATE_HEAD && (o->H > 32u || !o->x || !o->gate_w || !o->W || o->W % 64u)) || (o->gate == SC3_PPT_GATE_VALUE && !o->z) || o->qs < o->H * o->hd || o->qs % 64u || ((uintptr_t)o->z & 127u)) return -77;
     if (((uintptr_t)o->vtcm | (uintptr_t)o->q | (uintptr_t)o->k | (uintptr_t)o->v | (uintptr_t)o->q_norm | (uintptr_t)o->k_norm | (uintptr_t)o->x | (uintptr_t)o->gate_w | (uintptr_t)o->kc | (uintptr_t)o->vc | (uintptr_t)o->work) & 127u) return -77;
+#ifdef SC3_STEPS_MULTI
+    if (o->keep && (o->window || ((uintptr_t)o->keep & 127u) || o->kw % 32u || o->kw < (o->pos + o->M + 31u) / 32u)) return -77;
+#endif
     o->each = o->H / o->G; o->rows = o->M; o->rs = o->qs; o->hs = o->hd; o->heads = o->H; /* a unit: 32 tokens of one query head */
     o->few = o->M == 1u && !o->apart && o->each >= (o->few_from ? o->few_from : SC3_PPT_FEW) && o->each <= 32u && o->vtcm_size >= SC3_PPT_FEW_VTCM(o->hd) && o->work_size >= SC3_PPT_WORK(o->each, o->G, o->hd);
     if (o->few) { o->rows = o->each; o->rs = o->hd; o->hs = o->each * o->hd; o->heads = o->G; o->each = 1u; } /* or the query heads of one key/value head, for one token */
-    const uint32_t rows = (o->rows + 31u) / 32u, end = (o->pos + o->M + 31u) & ~31u; o->acc = (float *)o->work; o->best = o->acc + (size_t)rows * 32u * o->heads * o->hd; o->gates = o->best + (size_t)rows * o->heads * 64u; o->one = !o->few && o->M == 1u && o->vtcm_size >= SC3_PPT_ONE_VTCM && o->work_size >= SC3_PPT_ONE_WORK(o->pos, o->H, o->hd); if (!o->one) memset(o->best, 0, (size_t)rows * o->heads * 256u);
+    const uint32_t rows = (o->rows + 31u) / 32u, end = (o->pos + o->M + 31u) & ~31u; o->acc = (float *)o->work; o->best = o->acc + (size_t)rows * 32u * o->heads * o->hd; o->gates = o->best + (size_t)rows * o->heads * 64u; o->one = !o->few && ALL_ROWS(o) && o->M == 1u && o->vtcm_size >= SC3_PPT_ONE_VTCM && o->work_size >= SC3_PPT_ONE_WORK(o->pos, o->H, o->hd); if (!o->one) memset(o->best, 0, (size_t)rows * o->heads * 256u);
     o->first = o->window && o->pos + 1u > o->window ? (o->pos + 1u - o->window) & ~31u : 0u; o->chunks = (end - o->first + SC3_PPT_BLK * 32u - 1u) / (SC3_PPT_BLK * 32u); o->last = 2u + 2u * o->G * o->chunks;
     if (o->wrap && (o->wrap % 32u || !o->window || end - o->first > o->wrap)) return -77; /* a batch must not overwrite what its first token still sees */
     if (o->one) { o->last = 3u; o->gates = one_place(o, one_chunks(o), 0u); }
@@ -238,7 +269,7 @@ static int claim(struct sc3_ppt *o, struct sc3_ppt_at *c, uint32_t k, uint32_t *
 }
 static int run_vector(struct sc3_ppt *o) {
     uint32_t u; if (claim(o, &o->add, 4u, &u)) { add_up(o, u); put(&o->ring[u % SC3_PPT_RING], (u / SC3_PPT_RING + 1u) * 5u); return 1; }
-    if (claim(o, &o->soft, 2u, &u)) { const int rc = soften(o, u); if (rc < 0) return rc; put(&o->ring[u % SC3_PPT_RING], u / SC3_PPT_RING * 5u + 3u); return 1; }
+    if (claim(o, &o->soft, 2u, &u)) { const int rc = SOFTEN(o, u); if (rc < 0) return rc; put(&o->ring[u % SC3_PPT_RING], u / SC3_PPT_RING * 5u + 3u); return 1; }
     if (claim(o, &o->prep, 0u, &u)) { queries(o, u); put(&o->ring[u % SC3_PPT_RING], u / SC3_PPT_RING * 5u + 1u); return 1; }
     return atomic_load_explicit(&o->add.v, memory_order_relaxed) >= o->units ? 2 : 0; /* what is left belongs to the threads that took it; the phase ends when they arrive */
 }

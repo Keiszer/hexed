@@ -15,12 +15,15 @@ enum { MI_NONE = 0, MI_QWEN3, MI_QWEN4, MI_STEPS /* the universal loader; mi_rea
     X(FFN_GATE, "ffn_gate.weight") X(FFN_UP, "ffn_up.weight") X(FFN_DOWN, "ffn_down.weight") \
     X(ROUTER, "ffn_gate_inp.weight") X(ROUTER_BIAS, "exp_probs_b.bias") X(ROUTER_SCALE, "ffn_gate_inp.scale") X(EXP_GATE, "ffn_gate_exps.weight") X(EXP_UP, "ffn_up_exps.weight") X(EXP_DOWN, "ffn_down_exps.weight") X(EXP_GATE_UP, "ffn_gate_up_exps.weight") X(EXP_SCALE, "ffn_down_exps.scale") X(SH_GATE, "ffn_gate_shexp.weight") X(SH_UP, "ffn_up_shexp.weight") X(SH_DOWN, "ffn_down_shexp.weight") X(SH_VEC, "ffn_gate_inp_shexp.weight") \
     X(HC_ATTN, "hc_attn_norm.weight") X(HC_ATTN_DOWN, "hc_attn_down_inject.weight") X(HC_ATTN_UP, "hc_attn_up.weight") X(HC_FFN, "hc_ffn_norm.weight") X(HC_FFN_DOWN, "hc_ffn_down_inject.weight") X(HC_FFN_UP, "hc_ffn_up.weight") \
-    X(PLE_KEY, "ple_key.weight") X(PLE_VALUE, "ple_value.weight") X(PLE_NORM_KEY, "ple_norm_key.weight") X(PLE_NORM_QUERY, "ple_norm_query.weight") X(PLE_NORM_CONV, "ple_norm_conv.weight") X(PLE_CONV, "ple_conv1d.weight")
+    X(PLE_KEY, "ple_key.weight") X(PLE_VALUE, "ple_value.weight") X(PLE_NORM_KEY, "ple_norm_key.weight") X(PLE_NORM_QUERY, "ple_norm_query.weight") X(PLE_NORM_CONV, "ple_norm_conv.weight") X(PLE_CONV, "ple_conv1d.weight") \
+    X(HC_ATTN_READ, "hc_attn_read.weight") X(HC_ATTN_WRITE, "hc_attn_write.weight") X(HC_ATTN_MIX, "hc_attn_mix.weight") X(HC_FFN_READ, "hc_ffn_read.weight") X(HC_FFN_WRITE, "hc_ffn_write.weight") X(HC_FFN_MIX, "hc_ffn_mix.weight") X(HC_EXP_READ, "hc_moe_read.weight") \
+    X(A_WEIGHT, "ssm_a.weight") X(EXP_IN_NORM, "ffn_pre_exp_norm.weight") X(LATENT_DOWN, "ffn_latent_down.weight") X(LATENT_UP, "ffn_latent_up.weight") X(LATENT_NORM, "ffn_routed_norm.weight") \
+    X(IDX_QB, "indexer.attn_q_b.weight") X(IDX_KB, "indexer.attn_k.weight") X(IDX_PROJ, "indexer.proj.weight") X(IDX_Q_NORM_BIAS, "indexer.q_norm.bias") X(IDX_K_NORM_BIAS, "indexer.k_norm.bias")
 #define MI_X(role, name) MI_T_##role,
 enum { MI_T_NONE = -1, MI_TENSORS(MI_X) MI_T_N };
 #undef MI_X
 struct mi_matrix { uint32_t k, r, n, type; }; /* inputs, outputs, how many; the GGUF's format. k 0: not there */
-struct mi_layer { uint32_t heads, kv_heads, ffn, window, recurrent; struct mi_matrix t[MI_T_N]; }; /* window: attention sees only the last positions */
+struct mi_layer { uint32_t heads, kv_heads, ffn, window, recurrent, exp_ffn; struct mi_matrix t[MI_T_N]; }; /* window: attention sees only the last positions */
 struct model_info {
     char arch[32], name[96];
     uint32_t layers, extra;      /* decoder layers; extra: draft layers after them, not run */
@@ -42,6 +45,9 @@ struct model_info {
     uint32_t in_len;             /* embedding_length_per_layer_input: numbers a layer gets of every token besides the residual; 0: none */
     struct mi_matrix in_table, in_proj, in_norm; /* what they are made from: rows of all layers by token, the same number from the embedding, and the norm of those */
     uint32_t value_len;          /* attention.value_length, 0: not said */
+    uint32_t ssm_inner, latent, exp_shared, idx_heads, idx_len, idx_top, head_read; /* GDN: values of all heads, 0: not said; experts: numbers they work in, 0: the model's width; shared ones; the indexer's heads, their size, rows it picks; streams that hc_head_read.weight reads */
+    double exp_scale, decay_min; /* factor of the experts' weights, 0: not said; the least logarithm of GDN's decay, 0: none */
+    uint32_t exp_norm, bias_logits; float idx_eps; /* the experts' weights are made to sum up to 1; the router's bias is added to its results before the sigmoid (router_bias_space); epsilon of norms with a mean */
     int unread; char unread_names[400]; /* settings of the architecture that nothing here reads and that may change the calculation: how many, and their names with a blank after each */
     int strays;                  /* tensors without a role here, of layers or outside them, and the first of them */
     char stray[96];

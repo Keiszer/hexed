@@ -2,7 +2,7 @@
 # INT=1 ctl.sh OUT: the same for a layer in integers.
 # ctl.sh OUT: order and memory use of the batched MoE block for up to 8,192 tokens, eight real threads, order checked by vector clocks; then planted faults. A minute at most, no simulator, no DSP.
 H=$(cd "$(dirname "$0")" && pwd); O=$1; mkdir -p $O; P=$H/../../candidate/engine/sc2/sc3_session_dsp; sed 's/#include "sc3_quasar_kern.h"//' $P/sc3_pp_moe.h > $O/pp_moe_h.h; /usr/bin/python3 -B $H/extract.py $O/ctl_body.inc || exit 1
-b() { gcc ${INT:+-DSC3_PP_INT=1} -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$O/$1 -I$O -o $O/ctl-$1 $H/ctl.c $2 -lpthread || exit 1; }
+b() { gcc ${INT:+-DSC3_PP_INT=1} -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$O/$1 -I$O -I$P -o $O/ctl-$1 $H/ctl.c $2 -lpthread || exit 1; }
 r() { timeout 100 $O/ctl-$1 $2 $3 $4 > $O/$1-$2-$3-$4.log 2>&1; rc=$?; grep -m1 -E '^(PASS|FAIL)|ERROR|runtime error' $O/$1-$2-$3-$4.log || echo "FAIL rc $rc"; }
 mkdir -p $O/good; b good; bad=0
 export -f r; export O; printf '%s\n' "1 0 1" "31 0 2" "33 1 3" "256 0 4" "257 0 5" "511 1 6" "768 0 7" "2048 0 8" "2048 1 9" "4095 1 10" "4096 0 11" "4096 2 12" "8192 0 14" "8190 1 15" | xargs -P ${JOBS:-2} -L 1 bash -c 'echo "$0 $1 $2: $(r good $0 $1 $2)"' > $O/good.txt; sort -n $O/good.txt; [ $(grep -c ': PASS' $O/good.txt) = 14 ] || bad=1

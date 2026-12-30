@@ -7,6 +7,7 @@ def take(sig):
     while f[i:f.index('\n', i)].rstrip().endswith(';'): i = f.index(sig, i+1) # a declaration
     return f[i:f.index('\n}\n', i)+3]
 w = take('static void sc3_p3_worker_fn(void *arg) {'); i = w.index('#ifdef SC3_P3_W2'); j = w.index('#else\n    for (;;)'); k = w.index('#endif\n', j); w = w[:i]+w[i:j].split('\n', 1)[1]+w[k+7:] # the loop every build uses
+w = w.replace(' SC3_STEPS_POOL(j.job_kind)', '') # the general models' steps are not in this test
 cond = '} else if ((j.job_kind >= 31u && j.job_kind <= 36u) || (j.job_kind >= SC3_PP_KIND0 && j.job_kind <= 53u) || j.job_kind == 56u) {'; assert w.count(cond) == 1
 i = w.index('const struct sc3_p3_job j = c->p3_job;'); d = w[w.index(cond):]; d = d[:d.index('#endif')]; i2 = i+len('const struct sc3_p3_job j = c->p3_job;') # only this block's job is dispatched
 e = w.index('#ifdef SC3_QK_PROF\n            pw->ring->pf_busy'); body = w[w.index('int trc = sc3_tok_share('):]; body = body[:body.index('#endif')]

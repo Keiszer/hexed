@@ -64,6 +64,28 @@ def e2b(n=35, shared=20):
         norms(t, i, D, 'attn_norm', 'post_attention_norm', 'ffn_norm', 'post_ffw_norm', 'post_norm'); dense(t, i, D, 6144 if i < n - shared else 12288); attn(t, i, D, 8, 1, 512 if i % 5 == 4 else 256); t[f'blk.{i}.layer_output_scale.weight'] = [1]
         t[f'blk.{i}.inp_gate.weight'] = [D, 256]; t[f'blk.{i}.proj.weight'] = [256, D]
     return kv, t
+def nemo():
+    # DeltaProduct, attention without positions, experts in fewer numbers, three streams mixed by fixed numbers; two layers of each kind of the real file's 40
+    D, L, H, K, V = 3072, 8, 24, 128, 64; at, moe = {3, 7}, {2, 3, 4, 5}
+    kv, t = model('nemochonk', D, L, 262144, feed_forward_length=[12288 if i < 2 else 0 for i in range(L)], attention__head_count=16, attention__head_count_kv=[int(i in at) for i in range(L)], attention__key_length=256, attention__value_length=256, attention__layer_norm_epsilon=1e-6, rope__freq_base=1e4,
+        expert_count=384, expert_used_count=10, expert_shared_count=1, expert_feed_forward_length=[4096 if i in moe else 0 for i in range(L)], expert_weights_scale=3.16, expert_weights_norm=True, expert_gating_func=2, moe_latent_size=768, router_bias_space='score', hyper_connection__count=3,
+        attention__indexer__head_count=4, attention__indexer__key_length=128, attention__indexer__top_k=2048, ssm__conv_kernel=4, ssm__group_count=H, ssm__state_size=K, ssm__time_step_rank=H, ssm__inner_size=H * V)
+    t['output.weight'] = [D, 262144]; t['hc_head_read.weight'] = [3]
+    def hc(p, w): t.update({f'{p}hc_{w}_read.weight': [3], f'{p}hc_{w}_write.weight': [3], f'{p}hc_{w}_mix.weight': [3, 3]})
+    for i in range(L):
+        p = f'blk.{i}.'; norms(t, i, D, 'attn_norm'); hc(p, 'attn'); w = lambda n, *d: t.update({p + n: list(d)})
+        if i in at:
+            w('attn_q.weight', D, 4096); w('attn_k.weight', D, 256); w('attn_v.weight', D, 256); w('attn_output.weight', 4096, D)
+            w('indexer.attn_q_b.weight', D, 512); w('indexer.attn_k.weight', D, 128); w('indexer.proj.weight', D, 4); [w('indexer.' + n, d) for n, d in (('q_norm.weight', D), ('q_norm.bias', D), ('k_norm.weight', 128), ('k_norm.bias', 128))]
+        else:
+            w('attn_q.weight', D, H * K); w('attn_k.weight', D, 3 * H * K); w('attn_v.weight', D, 3 * H * V); w('attn_gate.weight', D, H * V); w('attn_output.weight', H * V, D); w('ssm_alpha.weight', D, H); w('ssm_beta.weight', D, 3 * H)
+            w('ssm_conv1d.weight', 4, H * (K + 3 * (K + V))); w('ssm_a.weight', H); w('ssm_dt.bias', H); w('ssm_norm.weight', H * V)
+        if i < 2 or i in moe: norms(t, i, D, 'ffn_norm'); hc(p, 'ffn')
+        if i < 2: w('ffn_up.weight', D, 12288); w('ffn_down.weight', 12288, D)
+        if i in moe:
+            w('hc_moe_read.weight', 3); norms(t, i, D, 'ffn_pre_exp_norm'); w('ffn_gate_inp.weight', D, 384); w('exp_probs_b.bias', 384); w('ffn_latent_down.weight', D, 768); w('ffn_latent_up.weight', 768, D); w('ffn_routed_norm.weight', 768)
+            w('ffn_up_exps.weight', 768, 4096, 384); w('ffn_down_exps.weight', 4096, 768, 384); w('ffn_up_shexp.weight', D, 4096); w('ffn_down_shexp.weight', 4096, D)
+    return kv, t
 def no_kv(k, t): [t.pop(f'blk.{i}.attn_{x}.weight') for i in range(15, 35) for x in ('k', 'v', 'k_norm')]; return k, t
 T = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))
 def run(p, rules=None): r = subprocess.run([prog] + (["--rules", rules] if rules is not None else []) + [p], capture_output=True, text=True, errors='replace'); return r.returncode, r.stdout + r.stderr
@@ -138,6 +160,29 @@ fault('no norm of the inputs', e2b(), lambda k, t: t.pop('per_layer_proj_norm.we
 fault('a layer without its input gate', e2b(), lambda k, t: t.pop('blk.7.inp_gate.weight'), 'layer 7 has no inp_gate.weight')
 fault('input gates, but no size said', e2b(), lambda k, t: k.pop('gemma4.embedding_length_per_layer_input'), 'nothing here uses its')
 fault('a size beyond 32 bits', lfm3(), lambda k, t: t.update({b + 'attn_k.weight': [2048 + 2 ** 32, 512]}), 'layer 4: attn_k.weight')
+M = ', streams by fixed numbers, norm before\n'
+good('NemoChonk', nemo(), 'steps      14, width 3072, 3 residual streams\n', '6 x    GDN 24 value and 24 key heads of 128, reach 4, SiLU gate, inputs in parts, 3 updates a token, values of 64, gate before the norm' + M, '2 x    dense 12288, squared ReLU, no gate' + M,
+     '2 x    attention 16 x 256, 1 for keys and values, no positions, indexer of 4 weighted heads beyond 2048 positions, no norms of queries and keys' + M, '4 x    experts 10 of 384, width 4096, squared ReLU, in 768 numbers, no gate, chosen before the mixer, weights times 3.16, a shared one of 4096, biased router' + M)
+N = 'nemochonk.'
+fault('no mix of the streams', nemo(), lambda k, t: t.pop('blk.0.hc_attn_mix.weight'), 'layer 0 has no hc_attn_mix.weight')
+fault('streams that never become one', nemo(), lambda k, t: t.pop('hc_head_read.weight'), 'how its streams become one')
+fault('a head that reads fewer streams', nemo(), lambda k, t: t.update({'hc_head_read.weight': [2]}), 'reads 2 of its 3 streams')
+fault('keys for two and a half updates', nemo(), lambda k, t: t.update({'blk.0.attn_k.weight': [3072, 7680]}), 'layer 0: attn_k.weight is 3072 x 7680')
+fault('values for fewer updates than keys', nemo(), lambda k, t: t.update({'blk.0.attn_v.weight': [3072, 3072]}), 'layer 0: attn_v.weight is 3072 x 3072')
+fault('no gate of a GDN layer', nemo(), lambda k, t: t.pop('blk.4.attn_gate.weight'), 'layer 4 has no attn_gate.weight')
+fault('values wider than keys', nemo(), lambda k, t: k.update({N + 'ssm.inner_size': 6144}), 'values of 256 beside keys of 128')
+fault('a decay above 1', nemo(), lambda k, t: k.update({N + 'ssm.decay_min': 0.5}), 'a decay above 1')
+fault('a bias on what is not known', nemo(), lambda k, t: k.update({N + 'router_bias_space': 'logit'}), "the router's bias")
+fault('two shared experts', nemo(), lambda k, t: k.update({N + 'expert_shared_count': 2}), '2 shared experts')
+fault('experts of another width', nemo(), lambda k, t: k.update({N + 'moe_latent_size': 1024}), 'layer 2: ffn_latent_down.weight is 3072 x 768')
+fault('experts, but their width is 0', nemo(), lambda k, t: k.update({N + 'expert_feed_forward_length': [4096 if i in (2, 3) else 0 for i in range(8)]}), 'layer 4 has experts, but it says their width is 0')
+fault('a part missing that the file announces', nemo(), lambda k, t: [t.pop(x) for x in list(t) if x.startswith('blk.5.ffn_') or x.startswith('blk.5.hc_ffn') or x in ('blk.5.exp_probs_b.bias', 'blk.5.hc_moe_read.weight')], 'layer 5 has no ffn_norm.weight')
+fault('a norm where nothing follows', nemo(), lambda k, t: t.update({'blk.6.ffn_pre_exp_norm.weight': [3072]}), 'layer 6: nothing here uses its ffn_pre_exp_norm.weight')
+fault('no sizes of the indexer', nemo(), lambda k, t: k.pop(N + 'attention.indexer.top_k'), 'sizes of its indexer')
+fault('no bias of the indexer', nemo(), lambda k, t: t.pop('blk.3.indexer.k_norm.bias'), 'layer 3 has no indexer.k_norm.bias')
+fault('GDN in two forms at once', nemo(), lambda k, t: t.update({'blk.0.attn_qkv.weight': [3072, 9984]}), 'layer 0 has more than one')
+ruled('refused: settings of latent experts in another model', llama(expert_weights_scale=3.16), '', 3, 'nothing here reads its setting expert_weights_scale')
+fault('weights of experts that nothing scales', lfm2moe(), lambda k, t: k.update({'lfm2moe.expert_weights_scale': 2.5}), 'the weights of its experts times 2.5')
 # settings and tensors spread over two files, whichever is named first
 kv, t = lfm3(); n = list(t); a, c = {x: t[x] for x in n[:100]}, {x: t[x] for x in n[100:]}; s = {'split.count': 2, 'split.tensors.count': len(t)}
 write(f'{T}/s-00001-of-00002.gguf', {**kv, **s}, a); write(f'{T}/s-00002-of-00002.gguf', s, c); one = run(f'{T}/s-00001-of-00002.gguf'); check('two files', *one, 0, 'steps      48'); two = run(f'{T}/s-00002-of-00002.gguf'); check('the second one named', *two, 0, one[1])

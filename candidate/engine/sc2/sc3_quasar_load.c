@@ -36,7 +36,7 @@ static int (*g_halves)(const char *), g_scales;
 void sc3_ql_halves(int (*of)(const char *)) { g_halves = of; }
 void sc3_ql_scales(int on) { g_scales = on; }
 static int (*g_as_half)(const char *);
-void sc3_ql_as_half(int (*of)(const char *)) { g_as_half = of; }
+void sc3_ql_as_half(int (*of)(const char *)) { g_as_half = of; g_steps = of != NULL; }
 void sc3_ql_small(int (*of)(const char *)) { g_small = of; }
 #define PADDED 0xFFFFFFFFu /* instead of a number of parts */
 #define HALVED 0xFFFFFFFEu

@@ -60,6 +60,25 @@ def memory(p): # what the start says when there is too little memory to keep a s
     n = go(2351); p.check('or up to which length one is kept', len(n) == 1 and 'more than about 2300 tokens' in n[0], n)
     p.check('nothing is said with enough memory', go(4097) == [], said()); p.check('nor by an engine that does not know', go(0) == [], said())
     p.check('nor if only one conversation is wanted', go(1, conf={'server': {'conversations': 1}}) == [], said())
+def beside(p): # a file found beside the model is used, and never keeps the model from starting
+    real = os.path.realpath(M); g = p.d+'/model/'+os.path.basename(real); os.makedirs(p.d+'/model'); A = p.d+'/args'; T = p.d+'/model/any.ts'
+    for q in glob.glob(re.sub(r'-00001-of-', '-?????-of-', glob.escape(real))): os.symlink(q, p.d+'/model/'+os.path.basename(q))
+    n = os.path.getsize(real); h = 0xcbf29ce484222325
+    with open(real, 'rb') as f: a = f.read(65536); f.seek(n-65536); z = f.read()
+    for x in n.to_bytes(8, 'little')+a+z: h = (h ^ x)*0x100000001b3 & 2**64-1
+    open(T, 'wb').write(bytes(80)+h.to_bytes(8, 'little')+bytes(40)); text = lambda: open(p.d+'/o').read(); got = lambda: open(A).read().split('\n')
+    def go(fake, *a):
+        if os.path.exists(A): os.unlink(A)
+        q = subprocess.Popen([B+'/hexed', 'everywhere', '-m', g, '--host', '127.0.0.1', '--port', '0', *a], stdout=open(p.d+'/o', 'w'), stderr=subprocess.STDOUT, env=p.env(fake, HEXED_FAKE_ARGS=A), start_new_session=True)
+        for _ in range(int(400*W)):
+            if q.poll() is not None or 'ready in' in text(): break
+            time.sleep(.05)
+        time.sleep(.2*W); q.poll() is None and q.send_signal(signal.SIGTERM); c = q.wait(30*W); return c, text()
+    c, t = go({}); p.check('used', T in got() and 'any.ts, found beside the model' in t, t, got()); f = glob.glob(p.d+'/home/.config/hexed/models/*.json'); p.check('looked for at every start, not saved', len(f) == 1 and 'two-stage' not in open(f[0]).read(), f)
+    c, t = go({'refuse': '--two-stage'}); p.check('the engine refuses: once more without', 'ready in' in t and 'starting without the files found beside the model: not enough free memory' in t and T not in got(), t, got())
+    c, t = go({'load_fail': 'no luck'}); p.check('refused twice: its reason', c != 0 and 'ready in' not in t and t.count('starting without') == 1 and 'no luck' in t, c, t)
+    c, t = go({'refuse': '--two-stage'}, '--two-stage', T); p.check('a file that was asked for is not left out', c != 0 and 'ready in' not in t and 'starting without' not in t and 'not enough free memory' in t, c, t)
+    c, t = go({}, '--two-stage', ''); p.check('switched off', T not in got() and 'beside' not in t, t); c, t = go({}); p.check('and it stays off', T not in got() and 'beside' not in t, t, open(f[0]).read())
 def api(p):
     t = p.start('--temp', '0.5', '--seed', '9'); p.check('key file', p.key and len(p.key) == 64 and os.stat(p.d+'/home/.config/hexed/api-key').st_mode & 0o777 == 0o600 and p.key not in t, t); p.check('the engine does not get the key', 'environment: no' in open(p.d+'/home/.local/state/hexed/hexed.log').read())
     r = p.ask('/v1/models'); p.check('models', r[0] == 200 and r[1]['data'][0]['id'] == 'm' and r[1]['data'][0]['context_window'] == 4096, r); p.check('model', p.ask('/v1/models/m')[1]['id'] == 'm' and code(p.ask('/v1/models/x')) == (404, 'model_not_found'))
@@ -240,7 +259,7 @@ def remembers(p): # a deployed folder keeps its settings itself: a file for ever
     r = subprocess.run([d+'/hexed', 'config', 'init'], capture_output=True, text=True, env=p.env()); c = read(X); p.check('config init takes the model loaded last', r.returncode == 0 and c['here']['args']['model'] == os.path.realpath(M), r, c); os.unlink(X); os.unlink(L); r = subprocess.run([d+'/hexed', 'config', 'init'], capture_output=True, text=True, env=p.env()); c = read(X); p.check('or leaves it to be filled in', r.returncode == 0 and c['here']['args']['model'] == '' and c['everywhere']['args']['table'] == '' and show()['model'][0] is None, c, show()); t = go(); p.check('and says where', 'no model to load' in t and X in t, t)
     os.chmod(d+'/configs', 0o777); r = subprocess.run([d+'/hexed', 'config', 'path'], capture_output=True, text=True, env=p.env()); p.check('a folder that others can write to is not used', '.config/hexed' in r.stdout, r)
 
-parts = {f.__name__: f for f in (api, stream, queue, crash, safety, life, remembers, memory)}; names = sys.argv[3:] or list(parts)
+parts = {f.__name__: f for f in (api, stream, queue, crash, safety, life, remembers, beside, memory)}; names = sys.argv[3:] or list(parts)
 def run(n):
     p = Part(n); t = time.time()
     try: parts[n](p)

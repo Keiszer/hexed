@@ -49,7 +49,15 @@ hexed needs two files with the same name in one folder. Neither is a GGUF:
 | `NAME.df2` | 402 MB | the drafter in 8 bits, laid out as the NPU's matrix unit reads it, with a smaller output matrix |
 | `NAME.books` | 254 MB | two tables with which the processor chooses among the guesses |
 
-hexed drafts only if the settings of the model name the drafter. It never looks for one by itself. Name it once:
+**Beside the model** hexed finds them by itself: if a drafter that fits lies in the folder of the model, Quasar drafts with it, unless `draft-max` is 0. hexed says so at the start (`drafting with swift.df2, found beside the model`).
+With several that fit it takes the one named like the model (`NAME.df2` for `NAME-00001-of-00002.gguf`), otherwise none, and lists them. The file only says how many tokens its main model knows, so do not put drafters of other Quasar models there: the answers would stay right, but fewer guesses would be.
+**Models and drafters fetched with `hexed summon`** are also matched across folders. `summon` notes for which model a drafter is and what a model was made from; if there is no drafter beside the model, hexed takes one made for a related model, wherever it lies among the fetched ones: first one for this very model, then for the model it was made from, then for another finetune of that, such as the drafter of finetune Y for finetune X. The answers stay right; how many guesses are accepted depends on how much alike the two models are.
+Of two equally close ones it takes neither and lists them.
+If only the original weights were fetched, hexed shows the `brew` command that is still missing, also if it meanwhile drafts with that of a more distant relative.
+
+If there is too little memory for a drafter found this way, the model starts without it.
+
+**Anywhere else** name it once:
 
 ```bash
 hexed here -m Swift-Qwen4-35B-A3B-QUASAR-IQ3_S-00001-of-00002.gguf --model-draft swift.df2
@@ -61,7 +69,7 @@ That is saved in the model's own file, `configs/models/swift-qwen4-35b-a3b-quasa
 "args": { "model-draft": "~/models/swift.df2", "draft-max": 5 }
 ```
 
-`"model-draft": ""` or `"draft-max": 0` there means no drafting. `--draft-max 0` is saved, too, like every option.
+`"model-draft": ""` or `"draft-max": 0` there means no drafting, whatever lies beside the model. `--draft-max 0` is saved, too, like every option.
 
 The libraries in the release packages can draft, for both chips. If you build your own and the engine says "built without drafting", see the switches in [building.md](building.md#build).
 
@@ -71,8 +79,8 @@ The libraries in the release packages can draft, for both chips. If you build yo
 hexed brew model.safetensors --for Swift-Qwen4-35B-A3B-QUASAR-IQ3_S-00001-of-00002.gguf --table ENGRAM.gguf
 ```
 
-makes both beside the drafter. It takes the original weights (`.safetensors`; of a drafter in several files, its folder). The drafter's `config.json` has to lie beside them: it defines the
-drafter, and nothing about any drafter is built into `brew`. `hexed summon --hf NAME --target safetensors` fetches both. `--table` is only needed if the engram table does not lie in the model's folder.
+makes both beside the drafter, or in the folder of the model if `summon` fetched the drafter: there hexed finds them. It takes the original weights (`.safetensors`; of a drafter in several files, its folder). The drafter's `config.json` has to lie beside them: it defines the
+drafter, and nothing about any drafter is built into `brew`. `hexed summon --hf NAME --target safetensors` fetches both. It puts the drafter into the folder of its main model, whatever the two are called, and shows the `brew` command. `--table` is only needed if the engram table does not lie in the model's folder.
 
 What it does: it runs the main model with llama.cpp on the processor over a few sample texts, runs the drafter on the inner values it finds, and works out from that how the output layer
 is best squeezed through 512 numbers. That matrix only finds candidates; the engine scores them exactly. At the end every weight is read back and compared.

@@ -14,12 +14,13 @@ static const struct { const char *arch; struct ms_rules r; } TRAITS[] = {
     { "qwen2",    { .act = MS_SILU } },
     { "gemma4",   { .act = MS_GELU, .emb_sqrt = 1, .value_norm = 1, .router_own = 1, .scale = 1.0 } },
     { "muse-glimmer", { .act = MS_SILU, .pairs = 1, .emb_sqrt = 2, .window_pos = 1, .eps_out = 8 } },
+    { "nemochonk", { .act = MS_RELU2, .window_pos = 2 } }, /* llama.cpp b13805 */
 };
 static const struct ms_rules *in_table(const char *arch) { for (size_t i = 0; i < sizeof TRAITS / sizeof *TRAITS; i++) if (!strcmp(TRAITS[i].arch, arch)) return &TRAITS[i].r; return NULL; }
 int ms_known(const char *arch) { return in_table(arch) != NULL; }
 int ms_rules_read(const char *t, struct ms_rules *r, char *why, size_t cap) {
     memset(r, 0, sizeof *r); r->act = MS_SILU; strcpy(r->unused, " "); int first = 1;
-    static const struct { const char *k, *v; size_t at; int to; } W[] = { {"activation", "silu", offsetof(struct ms_rules, act), MS_SILU}, {"activation", "gelu", offsetof(struct ms_rules, act), MS_GELU}, {"gdn", "silu", offsetof(struct ms_rules, gdn_gate), 0}, {"gdn", "sigmoid", offsetof(struct ms_rules, gdn_gate), MS_SIGMOID}, {"embeddings", "plain", offsetof(struct ms_rules, emb_sqrt), 0}, {"embeddings", "sqrt", offsetof(struct ms_rules, emb_sqrt), 1}, {"embeddings", "normed", offsetof(struct ms_rules, emb_sqrt), 2}, {"positions", "all", offsetof(struct ms_rules, window_pos), 0}, {"positions", "window", offsetof(struct ms_rules, window_pos), 1}, {"after", "same", offsetof(struct ms_rules, eps_out), 0}, {"after", "1e-8", offsetof(struct ms_rules, eps_out), 8},
+    static const struct { const char *k, *v; size_t at; int to; } W[] = { {"activation", "silu", offsetof(struct ms_rules, act), MS_SILU}, {"activation", "gelu", offsetof(struct ms_rules, act), MS_GELU}, {"activation", "relu2", offsetof(struct ms_rules, act), MS_RELU2}, {"gdn", "silu", offsetof(struct ms_rules, gdn_gate), 0}, {"gdn", "sigmoid", offsetof(struct ms_rules, gdn_gate), MS_SIGMOID}, {"embeddings", "plain", offsetof(struct ms_rules, emb_sqrt), 0}, {"embeddings", "sqrt", offsetof(struct ms_rules, emb_sqrt), 1}, {"embeddings", "normed", offsetof(struct ms_rules, emb_sqrt), 2}, {"positions", "all", offsetof(struct ms_rules, window_pos), 0}, {"positions", "window", offsetof(struct ms_rules, window_pos), 1}, {"positions", "none", offsetof(struct ms_rules, window_pos), 2}, {"after", "same", offsetof(struct ms_rules, eps_out), 0}, {"after", "1e-8", offsetof(struct ms_rules, eps_out), 8},
         {"positions", "halves", offsetof(struct ms_rules, pairs), 0}, {"positions", "pairs", offsetof(struct ms_rules, pairs), 1}, {"values", "plain", offsetof(struct ms_rules, value_norm), 0}, {"values", "normed", offsetof(struct ms_rules, value_norm), 1}, {"router", "input", offsetof(struct ms_rules, router_own), 0}, {"router", "own", offsetof(struct ms_rules, router_own), 1} };
     for (;; first = 0) {
         for (;;) { t += strspn(t, " ,\t\r\n"); if (*t != '#') break; t += strcspn(t, "\n"); }
@@ -80,7 +81,7 @@ static void attention(struct build *b, const struct ms_rules *q, struct ms_step 
         for (int t = MI_T_K; t <= MI_T_V; t++) use(b, t); use(b, MI_T_K_NORM); /* the file may have them; nothing reads them */
     } else {
     need(b, MI_T_K, D, V, 1); if (!has(b, MI_T_V) && q->value_norm) s->flags |= MS_VALUE_KEY; else need(b, MI_T_V, D, V, 1); } need(b, MI_T_O, Q, D, 1);
-    if (s->gate == MS_GATE_HEAD) need(b, MI_T_GATE, D, s->heads, 1); if (s->gate == MS_GATE_OWN) need(b, MI_T_GATE, D, Q, 1); if (q->window_pos && !win) s->theta = 0;
+    if (s->gate == MS_GATE_HEAD) need(b, MI_T_GATE, D, s->heads, 1); if (s->gate == MS_GATE_OWN) need(b, MI_T_GATE, D, Q, 1); if (q->window_pos == 2 || (q->window_pos && !win)) s->theta = 0;
     if (!has(b, MI_T_Q_NORM) && !has(b, MI_T_K_NORM)) s->flags |= MS_PLAIN_QK; else { need(b, MI_T_Q_NORM, s->head, 1, 1); if (!(s->flags & MS_CACHE_OF)) need(b, MI_T_K_NORM, s->head, 1, 1); }
     if (m->value_len && m->value_len != (m->key_len ? m->key_len : s->head)) { fail(b, "values of %u beside keys of %u", m->value_len, m->key_len ? m->key_len : s->head); return; }
     if (q->pairs) s->flags |= MS_PAIRS;
@@ -91,10 +92,22 @@ static void attention(struct build *b, const struct ms_rules *q, struct ms_step 
         s->flags |= MS_INDEXER; use(b, MI_T_IDX_Q);
         const int t[3] = { MI_T_IDX_K, MI_T_IDX_Q_NORM, MI_T_IDX_K_NORM }; for (int i = 0; i < 3; i++) { use(b, t[i]); if (!has(b, t[i])) fail(b, "layer %u has no %s", b->layer, mi_tensor_name(t[i])); }
     }
+    if (has(b, MI_T_IDX_QB)) { const uint64_t h = m->idx_heads, d = m->idx_len; s->flags |= MS_INDEXER | MS_IDX_WEIGHTS; s->idx_heads = m->idx_heads; s->idx_len = m->idx_len; s->idx_top = m->idx_top; if (!h || !d || !m->idx_top || !(m->idx_eps > 0)) { fail(b, "it does not say the sizes of its indexer"); return; }
+        need(b, MI_T_IDX_QB, D, h * d, 1); need(b, MI_T_IDX_KB, D, d, 1); need(b, MI_T_IDX_PROJ, D, h, 1); need(b, MI_T_IDX_Q_NORM, D, 1, 1); need(b, MI_T_IDX_Q_NORM_BIAS, D, 1, 1); need(b, MI_T_IDX_K_NORM, d, 1, 1); need(b, MI_T_IDX_K_NORM_BIAS, d, 1, 1); }
+}
+/* GDN with queries, keys and values in matrices of their own, and more than one update of the state a token. The matrices' shapes say how many */
+static void gdn_updates(struct build *b, struct ms_step *s) {
+    const struct model_info *m = b->m; const uint64_t D = m->dim, h = m->ssm_groups, K = h * m->ssm_state, V = m->ssm_inner, r = K ? mat(b, MI_T_K)->r / K : 0;
+    s->flags |= MS_SPLIT_IN | MS_GATE_FIRST; s->heads = s->kv_heads = m->ssm_groups; s->head = m->ssm_state; s->kernel = m->ssm_conv; s->updates = (uint32_t)r; s->decay_min = m->decay_min; s->eps = 1e-6; /* the file has only that of the layers' norms */
+    if (!K || !V || V % h || !r || r > 8 || m->ssm_rank != h || s->kernel < 2) { fail(b, "it does not say the sizes of its GDN layers"); return; }
+    if (m->decay_min > 0) { fail(b, "a decay above 1 (%g)", m->decay_min); return; }
+    s->value = (uint32_t)(V / h); if (s->value > s->head) { fail(b, "GDN: values of %u beside keys of %u", s->value, s->head); return; }
+    need(b, MI_T_Q, D, K, 1); need(b, MI_T_K, D, r * K, 1); need(b, MI_T_V, D, r * V, 1); need(b, MI_T_GATE, D, V, 1); need(b, MI_T_O, V, D, 1); need(b, MI_T_ALPHA, D, h, 1); need(b, MI_T_BETA, D, h * r, 1);
+    need(b, MI_T_CONV1D, s->kernel, K + r * (K + V), 1); need(b, MI_T_DT, h, 1, 1); need(b, MI_T_A_WEIGHT, h, 1, 1); need(b, MI_T_SSM_NORM, V, 1, 1);
 }
 static void gdn(struct build *b, struct ms_step *s) {
     const struct model_info *m = b->m; const uint64_t D = m->dim, h = m->ssm_state, K = m->ssm_groups * h, V = m->ssm_rank * h;
-    s->heads = m->ssm_rank; s->kv_heads = m->ssm_groups; s->head = m->ssm_state; s->kernel = m->ssm_conv;
+    s->heads = m->ssm_rank; s->kv_heads = m->ssm_groups; s->head = s->value = m->ssm_state; s->kernel = m->ssm_conv; s->updates = 1;
     if (!K || !V || s->kernel < 2) { fail(b, "it does not say the sizes of its GDN layers"); return; }
     if (s->heads % s->kv_heads) { fail(b, "GDN: %u value heads cannot share %u key heads", s->heads, s->kv_heads); return; }
     if (has(b, MI_T_QKVZ)) need(b, MI_T_QKVZ, D, 2 * K + 2 * V, 1); else { s->flags |= MS_SPLIT_IN; need(b, MI_T_QKV, D, 2 * K + V, 1); need(b, MI_T_GATE, D, V, 1); }
@@ -104,12 +117,27 @@ static void gdn(struct build *b, struct ms_step *s) {
 static void dense(struct build *b, const struct ms_rules *q, struct ms_step *s) {
     const uint64_t D = b->m->dim; s->act = q->act; s->width = b->m->lay[b->layer].ffn;
     if (!s->width) { fail(b, "it does not say the width of its dense layers"); return; }
-    need(b, MI_T_FFN_GATE, D, s->width, 1); need(b, MI_T_FFN_UP, D, s->width, 1); need(b, MI_T_FFN_DOWN, s->width, D, 1);
+    if (q->act == MS_RELU2) s->flags |= MS_NO_GATE; else need(b, MI_T_FFN_GATE, D, s->width, 1);
+    need(b, MI_T_FFN_UP, D, s->width, 1); need(b, MI_T_FFN_DOWN, s->width, D, 1);
+}
+/* experts that work in fewer numbers than the model is wide, without gate matrices */
+static void experts_latent(struct build *b, struct ms_step *s) {
+    const struct model_info *m = b->m; const uint64_t D = m->dim, L = m->latent; s->flags |= MS_LATENT | MS_NO_GATE; s->latent = m->latent; s->width = m->lay[b->layer].exp_ffn; s->weight = m->exp_scale > 0 ? m->exp_scale : 1.0; if (m->exp_norm) s->flags |= MS_WEIGHTS_ONE;
+    if (!s->width) { fail(b, "layer %u has experts, but it says their width is 0", b->layer); return; }
+    if (s->act != MS_RELU2) { fail(b, "experts without gates, but with the activation of those that have them"); return; }
+    if (m->bias_logits) { fail(b, "the router's bias is added in a way that is not known here"); return; }
+    if (m->exp_shared > 1) { fail(b, "%u shared experts", m->exp_shared); return; }
+    need(b, MI_T_ROUTER, D, s->experts, 1); need(b, MI_T_LATENT_DOWN, D, L, 1); need(b, MI_T_LATENT_UP, L, D, 1); need(b, MI_T_LATENT_NORM, L, 1, 1); need(b, MI_T_EXP_UP, L, s->width, s->experts); need(b, MI_T_EXP_DOWN, s->width, L, s->experts);
+    if (has(b, MI_T_ROUTER_BIAS)) { s->flags |= MS_ROUTER_BIAS; need(b, MI_T_ROUTER_BIAS, s->experts, 1, 1); }
+    if (m->exp_shared) { s->flags |= MS_SHARED; s->shared = s->width; need(b, MI_T_SH_UP, D, s->shared, 1); need(b, MI_T_SH_DOWN, s->shared, D, 1); }
+    if (has(b, MI_T_HC_EXP_READ)) { s->flags |= MS_EARLY; need(b, MI_T_HC_EXP_READ, m->hc, 1, 1); need(b, MI_T_EXP_IN_NORM, D, 1, 1); }
 }
 static void experts(struct build *b, const struct ms_rules *q, struct ms_step *s) {
     const struct model_info *m = b->m; const uint64_t D = m->dim; s->act = q->act; s->width = m->moe_ffn; s->experts = m->experts; s->used = m->experts_used; s->sigmoid = m->gating == 2;
     if (!s->experts || !s->used || s->used > s->experts || !s->width) { fail(b, "experts: %u of width %u, %u a token, cannot be", s->experts, s->width, s->used); return; }
     if (m->gating > 2) { fail(b, "it weights its experts in a way that is not known here (%u)", m->gating); return; }
+    if (m->latent) { experts_latent(b, s); return; }
+    if (m->exp_scale > 0 && m->exp_scale != 1) { fail(b, "the weights of its experts times %g", m->exp_scale); return; }
     need(b, MI_T_ROUTER, D, s->experts, 1); if (has(b, MI_T_EXP_GATE_UP)) { s->flags |= MS_FUSED; need(b, MI_T_EXP_GATE_UP, D, 2u * s->width, s->experts); } else { need(b, MI_T_EXP_GATE, D, s->width, s->experts); need(b, MI_T_EXP_UP, D, s->width, s->experts); }
     if (has(b, MI_T_EXP_SCALE)) { s->flags |= MS_EXP_SCALE; need(b, MI_T_EXP_SCALE, s->experts, 1, 1); }
     need(b, MI_T_EXP_DOWN, s->width, D, s->experts);
@@ -122,35 +150,40 @@ static void mix(struct build *b, int first) { /* a hyper-connection mix: norm, d
     need(b, first, S, 1, 1); need(b, first + 1, S, L + b->m->hc, 1); need(b, first + 2, L, S, 1);
 }
 
+/* streams mixed by fixed numbers: read, write, mix */
+static void mixed(struct build *b, struct ms_step *s, int first) { const uint32_t n = b->m->hc; s->flags |= MS_STREAMS | MS_MIXED; need(b, first, n, 1, 1); need(b, first + 1, n, 1, 1); need(b, first + 2, n, n, 1); }
+
 static int m_in(const struct build *b) { return b->m->in_len != 0; }
 static void layer(struct build *b, const struct ms_rules *q) {
-    const int streams = b->m->hc > 1;
+    const int fixed = b->m->hc > 1 && has(b, MI_T_HC_ATTN_READ), streams = b->m->hc > 1 && !fixed;
     if (has(b, MI_T_PLE_KEY)) { push(b, MS_ENGRAM); for (int t = MI_T_PLE_KEY; t <= MI_T_PLE_CONV; t++) { use(b, t); if (!has(b, t)) fail(b, "layer %u has no %s", b->layer, mi_tensor_name(t)); } }
     /* the mixer of positions: exactly one */
-    const int g = has(b, MI_T_CONV1D), a = has(b, MI_T_Q), c = has(b, MI_T_SC_CONV);
+    const int g = has(b, MI_T_CONV1D), a = has(b, MI_T_Q) && !(g && !has(b, MI_T_QKV) && !has(b, MI_T_QKVZ)), c = has(b, MI_T_SC_CONV);
     if (g + a + c != 1) { fail(b, g + a + c ? "layer %u has more than one of attention, GDN and convolution" : "layer %u has neither attention nor GDN nor a convolution", b->layer); return; }
     struct ms_step *s = push(b, g ? MS_GDN : a ? MS_ATTENTION : MS_CONV);
-    if (g) { gdn(b, s); s->act = q->gdn_gate ? q->gdn_gate : MS_SILU; } else if (a) attention(b, q, s);
+    if (g) { if (has(b, MI_T_Q)) gdn_updates(b, s); else gdn(b, s); s->act = q->gdn_gate ? q->gdn_gate : MS_SILU; } else if (a) attention(b, q, s);
     else { const uint64_t D = b->m->dim; s->kernel = b->m->conv_len; if (s->kernel < 2) { fail(b, "it does not say how long its convolutions are"); return; }
         need(b, MI_T_SC_CONV, s->kernel, D, 1); need(b, MI_T_SC_IN, D, 3 * D, 1); need(b, MI_T_SC_OUT, D, D, 1); }
     s->flags |= MS_ADD;
     /* post_attention_norm stands behind the mixer if the next part has a norm of its own, else it is that part's */
     const int own = has(b, MI_T_FFN_NORM), after = has(b, MI_T_POST_ATTN_NORM);
     if (streams) { s->flags |= MS_STREAMS; mix(b, MI_T_HC_ATTN); }
-    else { s->norm_in = norm(b, MI_T_ATTN_NORM); if (s->norm_in < 0) fail(b, "layer %u has no %s", b->layer, mi_tensor_name(MI_T_ATTN_NORM)); if (own && after) s->norm_out = norm(b, MI_T_POST_ATTN_NORM); }
+    else { s->norm_in = norm(b, MI_T_ATTN_NORM); if (s->norm_in < 0) fail(b, "layer %u has no %s", b->layer, mi_tensor_name(MI_T_ATTN_NORM)); if (own && after) s->norm_out = norm(b, MI_T_POST_ATTN_NORM); if (fixed) mixed(b, s, MI_T_HC_ATTN_READ); }
+    if (fixed && !own && !b->m->lay[b->layer].ffn && !b->m->lay[b->layer].exp_ffn) goto out; /* the file says that nothing follows */
     const int in = streams ? MI_T_NONE : own ? norm(b, MI_T_FFN_NORM) : norm(b, MI_T_POST_ATTN_NORM);
     if (!streams && in < 0) { fail(b, "layer %u has no %s", b->layer, mi_tensor_name(MI_T_FFN_NORM)); return; }
     const int d = has(b, MI_T_FFN_UP), e = has(b, MI_T_EXP_UP) || has(b, MI_T_EXP_GATE_UP); struct ms_step *z;
     if (!d && !e) { fail(b, "layer %u has neither a dense part nor experts", b->layer); return; }
     if (d && e) { /* side by side, each with its norms, then one for the sum */
-        if (streams) { fail(b, "layer %u: a dense part beside experts, with hyper-connections", b->layer); return; }
+        if (streams || fixed) { fail(b, "layer %u: a dense part beside experts, with hyper-connections", b->layer); return; }
         z = push(b, MS_DENSE); dense(b, q, z); z->norm_in = in; z->norm_out = norm(b, MI_T_POST_FFN_NORM_1);
         z = push(b, MS_EXPERTS); experts(b, q, z); z->norm_in = norm(b, MI_T_PRE_FFN_NORM_2); if (z->norm_in < 0) fail(b, "layer %u has no %s", b->layer, mi_tensor_name(MI_T_PRE_FFN_NORM_2)); z->norm_out = norm(b, MI_T_POST_FFN_NORM_2);
         z = push(b, MS_SUM);
     } else { z = push(b, d ? MS_DENSE : MS_EXPERTS); if (d) dense(b, q, z); else experts(b, q, z); z->norm_in = in; }
-    z->flags |= MS_ADD; if (streams) { z->flags |= MS_STREAMS; mix(b, MI_T_HC_FFN); } else z->norm_out = norm(b, MI_T_POST_FFN_NORM);
+    z->flags |= MS_ADD; if (streams) { z->flags |= MS_STREAMS; mix(b, MI_T_HC_FFN); } else z->norm_out = norm(b, MI_T_POST_FFN_NORM); if (fixed) mixed(b, z, MI_T_HC_FFN_READ);
     if (m_in(b)) { if (streams) { fail(b, "layer %u: an input of its own, with hyper-connections", b->layer); return; } z = push(b, MS_INPUT); z->act = q->act; z->width = b->m->in_len; need(b, MI_T_IN_GATE, b->m->dim, z->width, 1); need(b, MI_T_IN_PROJ, z->width, b->m->dim, 1); z->norm_out = norm(b, MI_T_IN_NORM); z->flags |= MS_ADD; }
     if (has(b, MI_T_OUT_SCALE)) { need(b, MI_T_OUT_SCALE, 1, 1, 1); z->flags |= MS_SCALE; }
+out:
     for (int t = 0; t < MI_T_N; t++) if (has(b, t) && !(b->used[t >> 6] >> (t & 63) & 1)) { fail(b, "layer %u: nothing here uses its %s", b->layer, mi_tensor_name(t)); return; }
 }
 
@@ -163,6 +196,8 @@ int ms_build_with(const struct model_info *m, const struct ms_rules *q, struct m
     float eps; memcpy(&eps, &m->eps_bits, 4); if (!(eps > 0 && eps < 1)) return fail(&b, "it has no usable normalization epsilon");
     if (m->tensors + 1 < m->tensors_all) return fail(&b, "a part of the model is missing: %s", m->gone[0] ? m->gone : "the names of its files do not show which"); /* one: the engram table may lie elsewhere; a missing tensor of a layer is found below */
     if (m->strays) return fail(&b, "%d of its tensors are not known here, such as %s", m->strays, m->stray);
+    if (m->head_read && m->head_read != m->hc) return fail(&b, "hc_head_read.weight reads %u of its %u streams", m->head_read, m->hc);
+    if (m->hc > 1 && m->lay[0].t[MI_T_HC_ATTN_READ].k && !m->head_read) return fail(&b, "it does not say how its streams become one (hc_head_read.weight)");
     if (m->shared_kv >= m->layers) return fail(&b, "%u of its %u layers use the keys and values of others", m->shared_kv, m->layers);
     if (m->in_len) { const uint64_t all = (uint64_t)m->in_len * m->layers; if (m->in_table.k != all || m->in_table.r != m->vocab || m->in_proj.k != m->dim || m->in_proj.r != all || m->in_norm.k != m->in_len) return fail(&b, "the inputs of its layers, %u a token and layer: their table, matrix or norm is missing or has another size", m->in_len); l->in_len = m->in_len; }
     l->width = m->dim; l->vocab = m->vocab; l->layers = m->layers; l->streams = m->hc > 1 ? m->hc : 1; l->eps_bits = m->eps_bits; l->tied = !m->has_output;
@@ -173,17 +208,19 @@ int ms_build_with(const struct model_info *m, const struct ms_rules *q, struct m
 }
 
 static int alike(const struct ms_step *a, const struct ms_step *b) { struct ms_step x = *a; x.layer = b->layer; return !memcmp(&x, b, sizeof x); }
+static const char *act_name(uint32_t a) { return a == MS_GELU ? "GELU" : a == MS_RELU2 ? "squared ReLU" : "SiLU"; }
 static void one(FILE *f, const struct ms_step *s) {
-    static const char *const kind[] = { "", "GDN", "attention", "experts", "dense", "convolution", "sum", "engram", "input of the layer", "inputs of all layers" };
+    static const char *const kind[] = { "", "GDN", "attention", "experts", "dense", "convolution", "sum", "engram", "input of the layer", "inputs of all layers", "choice of experts" };
     fprintf(f, "%s", kind[s->kind]);
     if (s->kind == MS_ATTENTION) { fprintf(f, " %u x %u, %u for keys and values", s->heads, s->head, s->kv_heads); if (s->rot != s->head) fprintf(f, ", %u rotated", s->rot);
-        if (s->flags & MS_WINDOW) fprintf(f, ", window %u", s->window); if (s->flags & MS_FREQS) fputs(", its own frequencies", f); if (s->flags & MS_CACHE_OF) fprintf(f, ", keys and values of layer %u", s->source); if (s->flags & MS_INDEXER) fputs(", indexer", f); if (s->gate) fprintf(f, ", a gate a %s", s->gate == MS_GATE_HEAD ? "head" : "value"); if (s->flags & MS_VALUE_NORM) fputs(", values normalized", f); if (s->flags & MS_PLAIN_QK) fputs(", no norms of queries and keys", f); if (s->flags & MS_PAIRS) fputs(", positions in pairs", f); }
-    else if (s->kind == MS_GDN) fprintf(f, " %u value and %u key heads of %u, reach %u, %s gate%s", s->heads, s->kv_heads, s->head, s->kernel, s->act == MS_SIGMOID ? "sigmoid" : "SiLU", s->flags & MS_SPLIT_IN ? ", inputs in parts" : "");
+        if (s->flags & MS_WINDOW) fprintf(f, ", window %u", s->window); if (s->flags & MS_FREQS) fputs(", its own frequencies", f); if (s->flags & MS_CACHE_OF) fprintf(f, ", keys and values of layer %u", s->source); if (!(s->theta > 0)) fputs(", no positions", f); if (s->flags & MS_INDEXER) fputs(", indexer", f); if (s->flags & MS_IDX_WEIGHTS) fprintf(f, " of %u weighted heads beyond %u positions", s->idx_heads, s->idx_top); if (s->gate) fprintf(f, ", a gate a %s", s->gate == MS_GATE_HEAD ? "head" : "value"); if (s->flags & MS_VALUE_NORM) fputs(", values normalized", f); if (s->flags & MS_PLAIN_QK) fputs(", no norms of queries and keys", f); if (s->flags & MS_PAIRS) fputs(", positions in pairs", f); }
+    else if (s->kind == MS_GDN) { fprintf(f, " %u value and %u key heads of %u, reach %u, %s gate%s", s->heads, s->kv_heads, s->head, s->kernel, s->act == MS_SIGMOID ? "sigmoid" : "SiLU", s->flags & MS_SPLIT_IN ? ", inputs in parts" : ""); if (s->updates > 1) fprintf(f, ", %u updates a token", s->updates); if (s->value != s->head) fprintf(f, ", values of %u", s->value); if (s->flags & MS_GATE_FIRST) fputs(", gate before the norm", f); }
     else if (s->kind == MS_CONV) fprintf(f, ", reach %u", s->kernel);
     else if (s->kind == MS_INPUTS) fprintf(f, ", %u numbers each", s->width);
-    else if (s->kind == MS_INPUT) fprintf(f, ", %u numbers, %s", s->width, s->act == MS_GELU ? "GELU" : "SiLU");
-    else if (s->kind == MS_DENSE) fprintf(f, " %u, %s", s->width, s->act == MS_GELU ? "GELU" : "SiLU");
-    else if (s->kind == MS_EXPERTS) { fprintf(f, " %u of %u, width %u, %s", s->used, s->experts, s->width, s->act == MS_GELU ? "GELU" : "SiLU"); if (s->flags & MS_SHARED) fprintf(f, ", a shared one of %u", s->shared); if (s->flags & MS_ROUTER_BIAS) fputs(", biased router", f); if (s->flags & MS_ROUTER_OWN) fputs(", router with its own input", f); }
+    else if (s->kind == MS_INPUT) fprintf(f, ", %u numbers, %s", s->width, act_name(s->act));
+    else if (s->kind == MS_DENSE) fprintf(f, " %u, %s%s", s->width, act_name(s->act), s->flags & MS_NO_GATE ? ", no gate" : "");
+    else if (s->kind == MS_EXPERTS) { fprintf(f, " %u of %u, width %u, %s", s->used, s->experts, s->width, act_name(s->act)); if (s->flags & MS_LATENT) fprintf(f, ", in %u numbers", s->latent); if (s->flags & MS_NO_GATE) fputs(", no gate", f); if (s->flags & MS_EARLY) fputs(", chosen before the mixer", f); if (s->weight > 0 && s->weight != 1) fprintf(f, ", weights times %.2f", s->weight); if (s->flags & MS_SHARED) fprintf(f, ", a shared one of %u", s->shared); if (s->flags & MS_ROUTER_BIAS) fputs(", biased router", f); if (s->flags & MS_ROUTER_OWN) fputs(", router with its own input", f); }
+    if (s->flags & MS_MIXED) fputs(", streams by fixed numbers", f);
     if (s->norm_in >= 0) fputs(", norm before", f);
     if (s->norm_out >= 0) fputs(", norm after", f);
     if (!(s->flags & MS_ADD) && s->kind != MS_ENGRAM) fputs(", kept for the next", f);

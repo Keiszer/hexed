@@ -9,12 +9,14 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <linux/magic.h>
 #include <poll.h>
 #include <sstream>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -161,7 +163,7 @@ Harness::Harness(Pi p, PiSetup s, std::string k, const Config & c, std::function
     again = args; for (const auto & a : without_chat(given)) again.push_back(a);
     pick = again; pick.push_back("--resume"); args.insert(args.end(), given.begin(), given.end());
     for (char ** e = environ; *e; e++) { const std::string x = *e; const size_t q = x.find('='); if (q != std::string::npos) env[x.substr(0, q)] = x.substr(q + 1); }
-    for (const char * n : { "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "HEXED_ENGINE", "HEXED_FAKE", "HEXED_PI" }) env.erase(n); // your own Pi's folders are not touched
+    for (const char * n : { "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "HEXED_ENGINE", "HEXED_FAKE", "HEXED_PI", "HEXED_MEMINFO" }) env.erase(n); // your own Pi's folders are not touched
     env["PI_OFFLINE"] = "1"; if (c.harness.contains("env")) for (const auto & [n, v] : c.harness["env"].items()) env[n] = v.get<std::string>();
     env["HEXED_API_KEY"] = key; env["HEXED_URL"] = setup.url; env["HEXED_PANEL_KEY"] = c.harness.value("panel-key", "alt+s");
     // Beside Pi, if there is a terminal and Pi uses it: with these options it only prints something.
@@ -246,6 +248,16 @@ Harness::~Harness() { if (!copy.empty()) keep_choices(copy + "/settings.json", s
 static bool is_stopped(int pid) {
     std::ifstream f("/proc/" + std::to_string(pid) + "/stat"); std::string t; std::getline(f, t); const size_t e = t.rfind(')');
     return e != std::string::npos && e + 2 < t.size() && t[e + 2] == 'T';
+}
+
+// /tmp often lies in memory. Pi's web tool puts whole projects from GitHub there, up to 350 MB each: beside a model that nearly fills the memory of an AYN Odin 3 they took half of what
+// was left (2026-12-29). In the sandbox /tmp is a folder on the disk anyway. A TMPDIR of your own counts more.
+static bool in_memory(const char * folder) { struct statfs s; return statfs(folder, &s) == 0 && (s.f_type == TMPFS_MAGIC || s.f_type == RAMFS_MAGIC); }
+std::string Harness::spare_memory() {
+    constexpr double ENOUGH = 4e9; const char * const disk = "/var/tmp"; const auto own = env.find("TMPDIR"); if (life >= 0 || (own != env.end() && !own->second.empty())) return "";
+    const char * f = getenv("HEXED_MEMINFO"); std::ifstream m(f ? f : "/proc/meminfo"); double left = -1; for (std::string l; std::getline(m, l);) if (l.compare(0, 13, "MemAvailable:") == 0) left = atof(l.c_str() + 13) * 1024; // HEXED_MEMINFO: for tests
+    if (left < 0 || left >= ENOUGH || !in_memory("/tmp") || in_memory(disk) || access(disk, W_OK | X_OK)) return "";
+    env["TMPDIR"] = disk; char t[160]; snprintf(t, sizeof t, "Pi's temporary files go to %s: /tmp lies in memory, and with the model loaded only %.1f GB are free", disk, left / 1e9); return t;
 }
 
 int Harness::run() {

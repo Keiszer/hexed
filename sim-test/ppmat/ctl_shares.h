@@ -12,6 +12,7 @@ static _Atomic uint32_t t_kf[4][7], t_sw[8][7]; /* with integers: the tokens' fa
 #endif
 static uint32_t BAD_P = ~0u; /* the pass that holds an infinity */
 #define SC3_QK_ROW_SCALED(m) 0
+#define TILES_OK(m, K) sc3_qk_tiles_ok(m, K)
 static int sc3_qk_tiles_ok(uint32_t m, uint32_t K) { return K % 256u == 0; }
 static uint32_t sc3_qk_tile_bytes(uint32_t m) { return m; }
 static void nap(void) { rs = rs * 1103515245u + 12345u; const uint32_t k = rs >> 16; if (k % 97 == 0) sched_yield(); for (volatile uint32_t i = 0; i < k % 400u; i++) ; }

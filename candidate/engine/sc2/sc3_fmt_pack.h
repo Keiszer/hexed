@@ -31,7 +31,7 @@ static int pick79(uint32_t type, int compact, int m) {
 static int pick(int i, int compact) {
     const int m = compact ? kern_pairs[i].compact : kern_pairs[i].fast; if (g_dsp == 79) return pick79(kern_pairs[i].type, compact, m);
     static int v81 = -1; if (v81 < 0) { const char *e = getenv("QUASAR_IQ2_NEW"); v81 = e && *e == '1'; } /* the scheduled IQ2 kernels on v81 as well, to time them */
-    if (v81 && g_dsp == 81) return pick79(kern_pairs[i].type, compact, m);
+    if ((v81 || compact) && g_dsp == 81) return pick79(kern_pairs[i].type, compact, m); /* the smallest ones there, too: the sizes of 763 and 764 (768: 4 bytes less than 747), 0.56 to 0.62 of their cycles in the simulator (sim-test/iq2/README.txt) */
     return g_dsp >= 79 ? m : m == 761 ? 750 : m == 762 ? 751 : m == 765 || m == 768 ? 747 : m == 766 ? 763 : m == 767 ? 764 : m; /* the loops of 761, 762 and 765 to 767 need two shifts a packet */
 }
 /* v79 with the smallest kernels: experts in IQ2_S that take a faster kernel all the same (769, 90 bytes per 256 weights, or with QUASAR_S_90=0 745, 106, as until 2026-12-27, instead of 767, 82), a bit per tensor: gate 1, up 2, down 4. The same results; chosen by sc3_ql_fast_s */
@@ -42,6 +42,7 @@ static uint32_t s_expert(const sc3_tensor_t *t, int *layer) { /* the tensor's bi
 static int fast_s(const sc3_tensor_t *t) { int b; const uint32_t bit = s_expert(t, &b); return bit && g_dsp == 79 && (g_fast_s[b] & bit) != 0u; }
 static int engine_has(int m) { if (m < 500 || m == L_HC) return 1; for (size_t i = 0; i < sizeof engine_kernels/sizeof *engine_kernels; i++) if (engine_kernels[i] == m) return 1; return 0; }
 static int g_tied; /* the embedding table is the output matrix, too: packed like any other */
+static int g_steps; /* the general steps: an indexer's matrices are matrices like any other */
 static int (*g_small)(const char *); /* 1: this tensor gets the smallest kernel, whatever g_compact says */
 static place place_of(const sc3_tensor_t *t) {
     place p = { L_BAD, t->dims[0], t->ndims > 1 ? t->dims[1] : 1, t->ndims > 2 ? t->dims[2] : 1, 0, 0 };
@@ -55,7 +56,7 @@ static place place_of(const sc3_tensor_t *t) {
     int i = kp(t->type_id), m = i < 0 ? L_BAD : fast_s(t) ? fast_s_kernel() : pick(i, g_compact || (g_small && g_small(t->name)));
     if (g_with && t->type_id == g_wtype) m = g_with;
     if (t->type_id == 0) for (int k = 0; k < g_nf16b; k++) if (g_f16b[k] == t) m = 701;
-    if (t->type_id == 30 && (strstr(t->name, ".indexer.") || strstr(t->name, ".ssm_beta_alpha."))) m = L_RAW; /* the engine's indexer (mode 703) and beta/alpha steps read plain BF16 rows */
+    if (t->type_id == 30 && ((strstr(t->name, ".indexer.") && !g_steps) || strstr(t->name, ".ssm_beta_alpha."))) m = L_RAW; /* the engine's indexer (mode 703) and beta/alpha steps read plain BF16 rows */
     if (t->type_id == 8 && p.K == SC3_HC_K && (p.R == 256 || p.R == 260)) m = L_HC;
     if (m == L_RAW) { p.layout = m; p.bytes = p.native; return p; }
     if (m == L_BAD || p.K % 256 || (m != L_HC && p.R % NTH)) return p;

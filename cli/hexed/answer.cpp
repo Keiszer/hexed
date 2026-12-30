@@ -16,8 +16,9 @@ static int64_t marker(const he_vocab * v, const char * text) { uint32_t id; retu
 Markers::Markers(const he_vocab * v) {
     if (!v) return;
     const auto pair = [&](const char * a, const char * b, int64_t & x, int64_t & y) { x = marker(v, a); y = marker(v, b); if (x < 0 || y < 0) x = y = -1; return x >= 0; };
-    if (!pair("<think>", "</think>", think, think_end)) named = pair("<|channel>", "<channel|>", think, think_end);
+    if (!pair("<think>", "</think>", think, think_end) && !pair("[THINK]", "[/THINK]", think, think_end)) named = pair("<|channel>", "<channel|>", think, think_end);
     for (const auto & [a, b] : std::vector<std::pair<const char *, const char *>>{ { "<tool_call>", "</tool_call>" }, { "<|tool_call>", "<tool_call|>" }, { "<|tool_call_start|>", "<|tool_call_end|>" } }) if (pair(a, b, call, call_end)) { call_text = a; call_end_text = b; break; }
+    if (call < 0 && marker(v, "[ARGS]") >= 0 && (call = marker(v, "[TOOL_CALLS]")) >= 0) call_text = "[TOOL_CALLS]"; // [TOOL_CALLS]name[ARGS]{...}: no end mark, the next call or the end of the answer ends it
     start = marker(v, "<|start|>"); message = marker(v, "<|message|>"); eom = marker(v, "<|eom|>"); if (start < 0 || message < 0 || eom < 0) start = message = eom = -1;
 }
 static std::string stripped(const std::string & s) { const size_t a = s.find_first_not_of(" \r\n\t"), b = s.find_last_not_of(" \r\n\t"); return a == std::string::npos ? "" : s.substr(a, b - a + 1); }
@@ -118,7 +119,7 @@ Delta Answer::take(uint32_t token) {
         if (token == m.start || token == m.eom) { if (in == CALL) end_call(d); if (in != HEADER) leave(d, true); in = HEADER; header.clear(); return d; }
         if (in == HEADER) { if (token == m.message) addressed(); else header += piece(false); return d; }
     }
-    if (in == CALL) { if (token == m.call_end) end_call(d); else call += piece(true); return d; }
+    if (in == CALL) { if (m.call_end < 0 && token == m.call && !bare_call) { end_call(d); leave(d, true); if (!stop_hit) in = CALL; } else if (token == m.call_end) end_call(d); else call += piece(true); return d; }
     if (token == m.think && in == TEXT && !any_text) { leave(d, true); in = REASONING; label = m.named; return d; }
     if (token == m.think_end && in == REASONING) { leave(d, true); in = TEXT; return d; }
     if (token == m.call && !tools.empty()) { leave(d, true); if (stop_hit) return d; before_call = TEXT; in = CALL; return d; }
@@ -129,7 +130,7 @@ Delta Answer::take(uint32_t token) {
 
 Delta Answer::finish() {
     Delta d; if (stop_hit) return d;
-    if (in == CALL && (bare_call || m.start >= 0)) end_call(d); // nothing marks the end of such a call but the end of the answer
+    if (in == CALL && (bare_call || m.call_end < 0)) end_call(d); // nothing marks the end of such a call but the end of the answer
     if (in == CALL) { in = before_call; held += dropped + m.call_text + call; call.clear(); } // cut off in the middle of a call
     held += clean(bytes); bytes.clear(); release(d, true, !plain); held.clear();
     return d;
@@ -250,6 +251,9 @@ bool parse_tool_calls(const std::string & whole, const json & tools, std::vector
     if (!s.compare(0, 5, "call:")) { // call:name{key:value,...}
         while (r.eat("call:")) { ToolCall c; json a; const size_t e = s.find('{', r.i); if (e == std::string::npos) return false; c.name = stripped(s.substr(r.i, e - r.i)); r.i = e; if (c.name.empty() || !r.value(a) || !a.is_object()) return false; c.arguments = dumped(a); out.push_back(c); (void) r.eat(","); }
         r.blanks(); return r.i == s.size(); }
+    if (const size_t e = s.find("[ARGS]"); e != std::string::npos && s[0] != '{') { // name[ARGS]{...}, in some models name[CALL_ID]id[ARGS]{...}
+        const size_t n = std::min(e, s.find("[CALL_ID]")); ToolCall c; c.name = stripped(s.substr(0, n)); const json a = json::parse(s.substr(e + 6), nullptr, false); if (c.name.empty() || c.name.find_first_of(" \r\n\t[](){}<>\"") != std::string::npos || !a.is_object()) return false;
+        c.arguments = dumped(a); out.push_back(c); return true; }
     if (!s.empty() && s[0] == '[') { // [name(key=value, ...), ...]
         r.i = 1; do { ToolCall c; json a = json::object(); c.name = r.name(); if (c.name.empty() || !r.eat("(")) return false;
             if (!r.eat(")")) { do { const std::string k = r.name(); json x; if (k.empty() || a.contains(k) || !r.eat("=") || !r.value(x, true)) return false; a[k] = x; } while (r.eat(",")); if (!r.eat(")")) return false; }

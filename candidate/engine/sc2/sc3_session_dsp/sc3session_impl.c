@@ -11542,6 +11542,9 @@ static int sc3_moe_block_any(struct sc3_ctx *c, const struct sc3_moe_layer *ml, 
     j->z = sc3_moea_size_of(hdr, ml);
     if (sc3_moea_plan(&j->z, c->vtcm_size, &j->m) != SC3_MOEA_OK) return -42; /* session init planned the same layer */
     j->vtcm = c->vtcm_base;
+#ifdef SC3_STEPS_MULTI
+    j->bare = 0u;
+#endif
     j->x = (const float *)(SC3_S_PTR(c, hdr->raw_act_f32_off));
     j->logits = (float *)(SC3_S_PTR(c, hdr->logits_off));
     j->out = (float *)(SC3_S_PTR(c, hdr->raw_out_off));

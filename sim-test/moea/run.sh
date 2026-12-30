@@ -7,10 +7,10 @@ H=$(cd "$(dirname "$0")" && pwd); W=$H/../../candidate/engine; S=${SIMDIR:?}; mk
 cd $S; export QEMU_LD_PREFIX=$FEX_MNT; T=$HEXED_LLAMA_ROOT; SDK=$HEXAGON_SDK_ROOT; B=$SDK/tools/HEXAGON_Tools/21.0.04/Tools/bin; Q=$(ls -d $SDK/rtos/qurt/computev81*/include/qurt | head -1); L=$H/../..; G=$GGML_SRC
 [ -z "$STEPS" ] || XDEFS=${XDEFS--DSC3_QK_SCALAR=1 -DSC3_QK_ACT_FAST=1 -DSC3_QK_SWITCH=1} # as the library is built; XDEFS= : without
 /usr/bin/python3 -B $H/../moeq/sync_dma.py $W/dsp $S || exit 6
-I="-I$S -DSC3_QWEN4_QUASAR=1 -DSC3_ALL_FORMATS=1 -DSC3_QWEN4_MOE_POOL=1 -DSC3_MOE_ANY=1 ${XDEFS} ${STEPS:+-DSC3_STEPS=1} ${GELU:+-DGELU=1} -I$W/sc2 -I$P -I$W/dsp -I$Q -I$Q/.. -I$SDK/incs -I$SDK/incs/stddef"; F="-mcpu=v81 -mv81 -mhvx=v81 -mhmx -fvectorize -fno-zero-initialized-in-bss -G0 -fdata-sections -fpic -mllvm -enable-xqf-gen=true -O2 -fPIC -w"
-gcc -O2 -w -fopenmp ${GELU:+-DGELU=1} -I $G/include -I $G/src -I $W/sc2 -o ref $H/any_ref.c $W/sc2/{sc3_repack,sc2_loader}.c $L/m2/ggml_stubs.c $G/src/ggml-quants.c -lm -lpthread || exit 7 &
+I="-I$S -DSC3_QWEN4_QUASAR=1 -DSC3_ALL_FORMATS=1 -DSC3_QWEN4_MOE_POOL=1 -DSC3_MOE_ANY=1 ${XDEFS} ${STEPS:+-DSC3_STEPS=1} ${GELU:+-DGELU=1} ${BARE:+-DBARE=1 -DSC3_STEPS_MULTI=1} -I$W/sc2 -I$P -I$W/dsp -I$Q -I$Q/.. -I$SDK/incs -I$SDK/incs/stddef"; F="-mcpu=v81 -mv81 -mhvx=v81 -mhmx -fvectorize -fno-zero-initialized-in-bss -G0 -fdata-sections -fpic -mllvm -enable-xqf-gen=true -O2 -fPIC -w"
+gcc -O2 -w -fopenmp ${GELU:+-DGELU=1} ${BARE:+-DBARE=1} -I $G/include -I $G/src -I $W/sc2 -o ref $H/any_ref.c $W/sc2/{sc3_repack,sc2_loader}.c $L/m2/ggml_stubs.c $G/src/ggml-quants.c -lm -lpthread || exit 7 &
 # XDEFS: further build switches; the shared library has "-DSC3_QK_SCALAR=1 -DSC3_QK_ACT_FAST=1 -DSC3_QK_SWITCH=1", and with them other code for Q3_K
-# GELU=1: GELU instead of SiLU (with STEPS)
+# GELU=1: GELU instead of SiLU (with STEPS). BARE=1: layers without a gate (SC3_STEPS_MULTI)
 # EAGER=1: data lands at once, not when it is waited for: a slot asked for again too early is seen only so
 # STEPS: the threads of SC3_MOEA_PH_ALL switch where they wait. FAULT="OLD => NEW": planted in sc3_moe_any.c, must FAIL
 [ -z "$STEPS" ] || { /usr/bin/python3 -I - ${ANYC:-$P/sc3_moe_any.c} any.c "$FAULT" <<'Y' || exit 9

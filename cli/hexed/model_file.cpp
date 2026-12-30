@@ -1,14 +1,18 @@
 #include "../gguf_part.h"
 #include "model_file.h"
+#include "origin.h"
 extern "C" {
 #include "../model_info.h"
 }
+#include "../quasar/df2_head.h"
 #include "../quasar/ts_tag.h"
+#include <climits>
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <dirent.h>
 #include <fstream>
 #include <memory>
 #include <regex>
@@ -129,6 +133,62 @@ bool needs_table(const std::string & model) {
     return false;
 }
 
+// The files made for a model often lie beside it: NAME.ts for its output layer and, for Quasar, a drafter (.df2 with its .books). Used if the settings say nothing about them, not even "".
+static void look_beside(Config & c, bool general) {
+    const bool head = !c.has("two-stage"), draft = !general && !c.has("model-draft") && c.integer("draft-max") > 0; if (!c.has("model") || (!head && !draft)) return;
+    const std::string model = first_part(c.text("model")), folder = model.substr(0, model.rfind('/') + 1); std::string stem = model.substr(folder.size());
+    unsigned part, of; if (gguf_part_numbers(stem.c_str(), &part, &of)) stem.resize(stem.size() - GGUF_PART_TAIL); else if (stem.size() > 5 && !strcasecmp(stem.c_str() + stem.size() - 5, ".gguf")) stem.resize(stem.size() - 5);
+    const auto regular = [](const std::string & p, struct stat & st) { return !stat(p.c_str(), &st) && S_ISREG(st.st_mode) && !access(p.c_str(), R_OK); }; // a pipe of that name would be waited for
+    std::vector<std::string> ts, df; struct stat st; std::unique_ptr<DIR, int (*)(DIR *)> d(opendir(folder.empty() ? "." : folder.c_str()), closedir); if (!d) return;
+    while (const dirent * e = readdir(d.get())) { const std::string n = e->d_name; const auto ends = [&](const char * x) { const size_t k = strlen(x); return n.size() > k && n[0] != '.' && !n.compare(n.size() - k, k, x); }; if (head && ends(".ts")) ts.push_back(n); if (draft && ends(".df2")) df.push_back(n); }
+    const auto first = [&](std::vector<std::string> & v, const std::string & own) { std::sort(v.begin(), v.end(), [&](const std::string & a, const std::string & b) { return (a != own) != (b != own) ? a == own : a < b; }); if (v.size() > 200) v.resize(200); };
+    const auto use = [&](const char * name, const std::string & file, const char * what) { c.values[name] = { folder + file, "beside the model" }; c.beside.push_back(name); c.notes.push_back(std::string(what) + " " + printable(file) + ", found beside the model; --" + name + " \"\" leaves it out"); };
+    if (!ts.empty()) { // it knows its model file; .ts is also the ending of programs and films
+        first(ts, stem + ".ts"); const uint64_t tag = ts_model_tag(model.c_str());
+        for (const auto & n : ts) { uint64_t t = 0; if (!tag || !regular(folder + n, st)) continue; if (std::ifstream f(folder + n, std::ios::binary); f.seekg(TS_TAG_AT) && f.read((char *) &t, 8) && t == tag) { use("two-stage", n, "shorter output layer:"); break; } }
+    }
+    if (!draft) return;
+    // It only knows the size of its main model, so with several of them nobody can tell which is meant, unless one is named like the model.
+    static model_info mi; char err[4400]; if (mi_read(model.c_str(), &mi, err, sizeof err)) return;
+    const auto fitting = [&](const std::string & dir, std::vector<std::string> names) {
+        std::vector<std::string> fit; first(names, stem + ".df2");
+        for (const auto & n : names) {
+            uint8_t page[4096] = { 0 }; uint32_t mask = 0; struct stat books; char why[200]; if (!regular(dir + n, st) || !regular(dir + n.substr(0, n.size() - 4) + ".books", books)) continue;
+            std::ifstream f(dir + n, std::ios::binary); f.read((char *) page, sizeof page); if (df2_fit(page, (uint64_t) st.st_size, mi.vocab, 0, &mask, why, sizeof why)) fit.push_back(n);
+        }
+        return fit; };
+    const auto several = [&](const std::vector<std::string> & v, const char * where) { std::string all; for (size_t i = 0; i < v.size() && i < 5; i++) all += (i ? ", " : "") + printable(v[i]); c.notes.push_back(std::string("no drafting: several drafters ") + where + " fit it (" + all + (v.size() > 5 ? ", ..." : "") + "); --model-draft FILE says which"); };
+    const auto fit = fitting(folder, df);
+    if (fit.size() == 1 || (!fit.empty() && fit[0] == stem + ".df2")) return use("model-draft", fit[0], "drafting with");
+    if (!fit.empty()) return several(fit, "beside the model");
+    // None there. summon notes for which model each drafter is and what each model was made from. A drafter for a related model does, too: for the original,
+    // for a finetune of this one, or for another finetune of the same original. The nearest relative counts; its folder may be anywhere among the fetched ones.
+    char real[PATH_MAX]; std::string at = realpath(folder.empty() ? "." : folder.c_str(), real) ? real : ""; Kept own = kept_at(at); if (own.path.empty() && at.rfind('/') != std::string::npos) own = kept_at(at = at.substr(0, at.rfind('/')));
+    if (own.path.empty() || own.model.empty() || at.rfind('/') == std::string::npos) return;
+    const std::string up = at.substr(0, at.rfind('/')); if (up.rfind('/') == std::string::npos) return;
+    std::vector<std::string> line = own.from; line.insert(line.begin(), own.model);
+    struct Near { int steps; std::string file, of; }; std::vector<Near> made, raw;
+    for (const auto & k : kept_in(up.substr(0, up.rfind('/')))) {
+        std::vector<std::string> theirs = k.from; theirs.insert(theirs.begin(), k.model); int steps = steps_between(line, theirs); std::string whose = k.model; bool noted = false;
+        for (const auto & x : k.drafters) {
+            const int n = steps_between(line, x.line); if (n < 0) continue;
+            if (!noted || n < steps) { steps = n; whose = x.line[0]; noted = true; } // what is known of the drafter counts more than whose folder it is
+            const std::string & w = x.file; if (w.find('/') != std::string::npos && w.size() > 12 && !strcasecmp(w.c_str() + w.size() - 12, ".safetensors") && regular(k.path + "/" + w, st)) raw.push_back({ n, k.path + "/" + w.substr(0, w.rfind('/')), x.line[0] });
+        }
+        if (steps < 0) continue;
+        std::vector<std::string> names; for (const auto & p : folders_in(k.path)) if (p.size() > 4 && !p.compare(p.size() - 4, 4, ".df2")) names.push_back(p.substr(k.path.size() + 1));
+        for (const auto & n : fitting(k.path + "/", names)) made.push_back({ steps, k.path + "/" + n, whose });
+    }
+    const auto nearer = [](const Near & a, const Near & b) { return a.steps < b.steps; }; std::stable_sort(made.begin(), made.end(), nearer); std::stable_sort(raw.begin(), raw.end(), nearer);
+    if (!made.empty()) {
+        const Near & use_it = made[0]; std::vector<std::string> same; for (const auto & x : made) if (x.steps == use_it.steps) same.push_back(x.file);
+        if (same.size() > 1) return several(same, "for related models");
+        c.values["model-draft"] = { use_it.file, "for " + use_it.of }; c.beside.push_back("model-draft");
+        c.notes.push_back("drafting with " + printable(use_it.file) + ", made for " + printable(use_it.of) + (use_it.of == own.model ? "" : ", a relative of this model: the answers stay right, but fewer guesses may be accepted") + "; --model-draft \"\" leaves it out");
+    }
+    if (!raw.empty() && (made.empty() || raw[0].steps < made[0].steps)) c.notes.push_back(std::string(made.empty() ? "no drafting: a drafter" : "a closer drafter") + " for " + printable(raw[0].of) + " was fetched, but its files for hexed are not made yet: hexed brew " + printable(raw[0].file) + " --for " + printable(model));
+}
+
 void fit_to_model(Config & c, const ModelFile & m, int family) {
     if (family != MI_STEPS && family != MI_QWEN4) return;
     const bool general = family == MI_STEPS; const std::string who = general ? "the universal loader" : "Quasar";
@@ -159,7 +219,8 @@ void fit_to_model(Config & c, const ModelFile & m, int family) {
         if (c.has("cache-rotation")) { if (c.text("cache-rotation") == "off") c.notes.push_back("cache-rotation is ignored: Quasar's cached keys are never rotated"); c.values.erase("cache-rotation"); }
     }
     // the general settings can name one file, but each belongs to one model file
-    if (c.has("two-stage") && c.has("model") && !personal("two-stage") && !access(c.text("two-stage").c_str(), R_OK) && !access(c.text("model").c_str(), R_OK) && !ts_fits(c.text("two-stage").c_str(), c.text("model").c_str())) { c.notes.push_back("two-stage is ignored: the file was made for another model. hexed brew --two-stage makes one for this model, and --two-stage FILE names it for this model alone"); c.values.erase("two-stage"); }
+    if (c.has("two-stage") && c.has("model") && !personal("two-stage") && !access(c.text("two-stage").c_str(), R_OK) && !access(c.text("model").c_str(), R_OK) && !ts_fits(c.text("two-stage").c_str(), c.text("model").c_str())) { c.values.erase("two-stage"); look_beside(c, general); if (!c.has("two-stage")) c.notes.push_back("two-stage is ignored: the file was made for another model. hexed brew --two-stage makes one for this model"); }
+    else look_beside(c, general);
     if (c.has("expert-ram") && (!general || !m.has_experts)) {
         if (c.values.at("expert-ram").origin != "built-in" && c["expert-ram"] != "auto") c.notes.push_back(std::string("expert-ram is ignored: ") + (general ? "this model has no experts" : "Quasar's experts always lie in memory, for now"));
         c.values.erase("expert-ram");

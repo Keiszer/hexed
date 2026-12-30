@@ -34,7 +34,7 @@ if [[ ${HEXED:-} == 1 ]]; then
     for f in sampler engine_sampler; do g++ -std=c++17 -O2 -Wall -Wextra -Icli/hexed -Icli/quasar/vendor-jinja -c cli/hexed/$f.cpp -o "$O/hx-$f.o"; done
     E=("$O/hexed_engine.o")
     if has STEPS && [[ ${3:-} != mock ]]; then
-        gcc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter "${F[@]}" "${I[@]}" -Icli/hexed -DHEXED_ENGINE=1 -c cli/steps/steps_gen.c -o "$O/hexed_steps.o"
+        gcc -std=gnu11 -O2 -fno-math-errno -Wall -Wextra -Wno-unused-parameter "${F[@]}" "${I[@]}" -Icli/hexed -DHEXED_ENGINE=1 -c cli/steps/steps_gen.c -o "$O/hexed_steps.o"
         gcc -std=gnu11 -O2 -w -c cli/model_steps.c -o "$O/model_steps.o"; gcc -std=gnu11 -O2 -Wall -Wextra -Werror -c cli/engine/engine_main.c -o "$O/engine_main.o"
         for x in quasar:hexed_engine steps:hexed_steps; do objcopy --redefine-sym "main=${x%%:*}_main" "$O/${x#*:}.o" "$O/one-${x%%:*}.o"; objcopy --keep-global-symbol="${x%%:*}_main" "$O/one-${x%%:*}.o"; done
         E=("$O"/{engine_main,one-quasar,one-steps,model_steps}.o)

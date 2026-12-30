@@ -175,7 +175,10 @@ int brew_head(const HeadJob & job) {
     sc3_ts_file h = {}; h.magic = SC3_TS_MAGIC; h.version = 1; h.vocab = (uint32_t) N; h.K = (uint32_t) K; h.cols = (uint32_t) K; h.n8 = n8; h.n2 = n2; h.bytes = bytes; h.p_off = po; h.a_off = ao; h.p_strip = ps; h.a_strip = as; const uint64_t tag = ts_model_tag(job.model.c_str()); static_assert(sizeof h <= TS_TAG_AT, "the fingerprint lies behind the header"); memcpy(o, &h, sizeof h); memcpy(o + TS_TAG_AT, &tag, 8);
     const bool bad = msync(o, bytes, MS_SYNC) != 0; munmap(o, bytes); const bool bad2 = fsync(f) != 0; close(f); check(); if (!wrong.empty()) refuse(wrong); if (bad || bad2) refuse("cannot write the result to the disk"); if (!tag) refuse("cannot read " + printable(job.model) + " for its fingerprint");
     if (syscall(SYS_renameat2, AT_FDCWD, part.path.c_str(), AT_FDCWD, job.out.c_str(), RENAME_NOREPLACE)) refuse("cannot finish " + printable(job.out) + ": " + strerror(errno)); part.path.clear();
-    printf("wrote %s in %.0f s\nUse it: hexed here -m %s --two-stage %s\n", printable(job.out).c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), printable(job.model).c_str(), printable(job.out).c_str()); return OK;
+    const auto folder = [](const std::string & p) { char b[PATH_MAX]; const size_t e = p.rfind('/'); const std::string f = e == std::string::npos ? "." : p.substr(0, e + 1); return std::string(realpath(f.c_str(), b) ? b : f.c_str()); }; const bool beside = folder(job.out) == folder(job.model);
+    printf("wrote %s in %.0f s\n", printable(job.out).c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    if (beside) printf("hexed finds it there by itself, as long as it lies beside the model: hexed here -m %s\n", printable(job.model).c_str()); else printf("Use it: hexed here -m %s --two-stage %s\n", printable(job.model).c_str(), printable(job.out).c_str());
+    return OK;
 }
 
 } // namespace hexed

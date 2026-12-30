@@ -56,6 +56,7 @@ struct Config {
     std::vector<std::string> rest;          // what followed "--"
     // For remembering a start (remember_start):
     json typed = json::object(), last = json::object(), entry = json::object(); // values given as flags; noted by an older version at the last start; set for this model in the config file
+    std::vector<std::string> beside;        // settings whose file was found beside the model: if the engine refuses to start with them, it starts without
     std::vector<std::string> apart;         // which of the last ones stand there for this command only
     std::string named_file;                 // a config file given by its path, now or at the last start: it stands alone and is never changed
     std::string own, own_model;             // otherwise: the name of the model's own settings (models/NAME.json), which may not exist yet, and the model

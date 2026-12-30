@@ -818,6 +818,9 @@ if [ "${SC3_PP_BATCH:-0}" = "1" ]; then
   # experts that are read from the model file when they are needed (sc3_swap.h): on for v81 and v79, where they passed on an X2 and an 8 Elite (2026-12-29). Not measured on other chips. SC3_SWAP=0: without
   if [ "${SC3_STEPS:-0}" = "1" ] && [ "${sc3_fast:-0}" = "1" ] && { [ "$SC3_DSP" = v81 ] || [ "$SC3_DSP" = v79 ]; }; then : "${SC3_SWAP:=1}"; fi
   [ "${SC3_SWAP:-0}" = "1" ] && EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_SWAP=1"
+  # several streams, DeltaProduct, experts in fewer numbers (sc3_steps.h, SC3_STEPS_MULTI): on for v81, where NemoChonk ran and QUASAR kept its bytes and its speed on an X2 (2026-12-29). Not run on other chips. SC3_STEPS_MULTI=0: without
+  if [ "${SC3_STEPS:-0}" = "1" ] && [ "${sc3_fast:-0}" = "1" ] && [ "$SC3_DSP" = v81 ]; then : "${SC3_STEPS_MULTI:=1}"; fi
+  [ "${SC3_STEPS_MULTI:-0}" = "1" ] && EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_STEPS_MULTI=1"
   [ "${SC3_PP_INT_GDN:-1}" = "0" ] && EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_PP_INT_GDN=0" # GDN's input matrix in half precision
   [ "${SC3_PP_PROF:-0}" = "1" ] && EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_PP_PROF=1" # times of the expert step's parts
 fi

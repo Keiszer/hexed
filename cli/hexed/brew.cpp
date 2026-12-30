@@ -1,6 +1,7 @@
 // hexed-brew: "hexed brew", makes a smaller GGUF from a GGUF. llama.cpp does the quantizing, tensor by tensor, so the model never has to fit in
 // memory, and the result equals that of its own llama-quantize byte for byte. A program of its own; the server holds nothing of it.
 #include "engine_ask.h"
+#include "origin.h"
 #include "brew_drafter.h"
 #include "brew_head.h"
 #include "imatrix-loader.h"
@@ -98,6 +99,10 @@ static int run_drafter(const std::string & in, const std::string & model, std::s
         if (table.empty()) j.main_model = parts_of(m); else { // the parts that are there; the table may stand for one that is not
             std::smatch s; if (std::regex_match(m, s, std::regex("^(.*)-00001-of-([0-9]{5})\\.gguf$", std::regex::icase))) for (int i = 1; i <= std::stoi(s[2]); i++) { char b[40]; snprintf(b, sizeof b, "-%05d-of-%s.gguf", i, s[2].str().c_str()); if (access((s[1].str() + b).c_str(), R_OK) == 0) j.main_model.push_back(s[1].str() + b); } else j.main_model.push_back(m);
             struct stat a, b; bool there = false; if (stat(table.c_str(), &b)) throw Refusal("cannot open --table " + printable(table) + ": " + strerror(errno)); for (const auto & p : j.main_model) there |= stat(p.c_str(), &a) == 0 && a.st_ino == b.st_ino && a.st_dev == b.st_dev; if (!there) j.main_model.push_back(table); }
+    }
+    if (out.empty()) { // summon keeps a drafter's original weights in a folder within that of the model; what hexed drafts with belongs beside the model, where it is found
+        char real[PATH_MAX]; std::string s = realpath(j.drafter.c_str(), real) ? real : ""; struct stat st; if (!s.empty() && !stat(s.c_str(), &st) && !S_ISDIR(st.st_mode)) s.resize(s.rfind('/'));
+        const size_t k = s.rfind('/'); if (k != std::string::npos && k) { const std::string dir = s.substr(0, k), name = s.substr(k + 1); for (const auto & x : kept_at(dir).drafters) if (x.file.compare(0, name.size() + 1, name + "/") == 0) { const size_t d = name.find("--"); out = dir + "/" + (d == std::string::npos ? name : name.substr(d + 2)) + (j.four ? "-Q4" : ""); break; } }
     }
     if (out.empty()) { std::string s = j.drafter; if (s == ".") { char w[4096]; if (getcwd(w, sizeof w)) s = std::string(w) + "/" + std::string(w).substr(std::string(w).rfind('/') + 1); } j.out = std::regex_replace(s, std::regex("\\.(safetensors|df2)$", std::regex::icase), "") + (j.four ? "-Q4" : ""); } else j.out = std::regex_replace(expand_home(out), std::regex("\\.(df2|books)$", std::regex::icase), "");
     return brew_drafter(j);

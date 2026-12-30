@@ -104,7 +104,9 @@ Pi runs the commands the model asks for without asking you first. So Pi, all its
 | Your home network | never |
 
 `hexed here` refuses to start in your home folder, because that would open everything.
-`--no-sandbox` switches the sandbox off: then the model's commands can do whatever you can.
+`--no-sandbox` switches the sandbox off: then the model's commands can do whatever you can. If less than 4 GB of memory are free once the
+model is loaded, and `/tmp` lies in memory, Pi and its commands get `TMPDIR=/var/tmp`, so that what they download does not take the rest. A
+`TMPDIR` of your own stays as it is.
 
 **What a sandbox cannot do.** The model can change the project, and what it writes there may run later outside the sandbox:
 look at its changes before you build, run or commit them. It uses the same kernel as the rest of the system. And whatever it can

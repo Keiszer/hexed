@@ -68,6 +68,9 @@ struct sc3_ppt {
     const float *rope;             /* [M][rot]: rot / 2 cosines, then as many sines, from pos on; value i turns with value i + rot / 2 */
     const __fp16 *x; const float *gate_w; uint32_t W; /* GATE_HEAD: the layer's input [M][W] and the gate matrix [H][W] */
     float eps, scale; uint8_t *kc, *vc; uint8_t *work; uint64_t work_size; /* 0: SC3_PPT_WORK, and no more is known */ /* planes of all key/value heads, SC3_PPT_PLANE(wrap or seq_max, hd, kind) each; SC3_PPT_WORK */ uint32_t plain; /* 1: packed keys are not spread first */ uint32_t kinds; /* of the cache: SC3_KV_TYPES(keys, values), SC3_KV_HALF or SC3_KV_TILE* */
+#ifdef SC3_STEPS_MULTI
+    const uint32_t *keep; uint32_t kw; /* a bit a row, kw words a token, a multiple of 32: only these rows count, all of them rows the token may see (sc3_pp_rows.h); not with a window. NULL: all */
+#endif
     /* state */
     float *acc, *best, *gates; uint32_t first, chunks, last, kv, c0, nb, r0, units; /* first position seen by any token, a multiple of 32; the chunk at work: its first position, blocks, first unit row, units */
     atomic_int err; struct sc3_ppt_at phase, here, next, prep, soft, add, take /* pieces given out, one token */, ring[SC3_PPT_RING];

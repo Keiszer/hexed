@@ -303,4 +303,7 @@ int sc3_ppd_poll(struct sc3_ppd *o, uint32_t tid) {
     if (o->what == SC3_PPD_GATE) { const uint32_t e = (o->V + 7u) / 8u; if (k >= o->M * e) return 2; any_gate(o, k / e, k % e); return 1; }
     if (k >= nc * SC3_PPD_ROUNDS(o->V)) return 2; any_coef(o, k % nc, k / nc); return 1;
 }
+#ifdef SC3_STEPS_MULTI
+#include "sc3_pp_gdp.inc"
+#endif
 #endif

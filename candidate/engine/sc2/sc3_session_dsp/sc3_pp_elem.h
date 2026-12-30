@@ -2,6 +2,7 @@
 #define SC3_PP_ELEM_H
 /* What stands between the matrices of two steps (SC3_STEPS, sc3_steps.h), for a batch of prompt tokens. The matrices themselves go through sc3_pp_mat.h.
  *   SC3_PPC_GATED  a dense layer: b = act(a) b, both [M][W]; act: SiLU, or with act = SC3_PPC_GELU the tanh form of GELU. from, a multiple of 64: only so many columns count, b becomes 0 behind them whatever stands there; 0: all
+ *                  act = SC3_PPC_RELU2 (SC3_STEPS_MULTI): no gate, b = (relu(16 tanh(a / 16)))^2, whatever b held
  *   SC3_PPC_CONV   a short convolution: a = [M][3 W], the parts b, c, x of a token one after the other; out[t][i] = c[t][i] * sum over k < len of taps[k][i] (b x)[t - len + 1 + k][i].
  *                  The b x of the len - 1 tokens before the batch are the state, oldest first. It is read only: sc3_ppc_state gives the next one, once every thread has ended
  *   SC3_PPC_MOVE   after a convolution of one token: the state moves on by it, in place; instead of sc3_ppc_state, by all threads. b is not used
@@ -22,6 +23,7 @@
 #define SC3_PPC_ROWS(W, tid) (4096u + (tid) * SC3_PPC_ROWS_B * (W) * 4u)
 #define SC3_PPC_VTCM(W) SC3_PPC_ROWS(W, SC3_PP_VEC_MOST)
 #define SC3_PPC_GELU  2u
+#define SC3_PPC_RELU2 3u
 enum { SC3_PPC_GATED = 1, SC3_PPC_CONV, SC3_PPC_MOVE, SC3_PPC_TAKE, SC3_PPC_CLEAR, SC3_PPC_GIVE, SC3_PPC_HALF, SC3_PPC_ADD, SC3_PPC_PART, SC3_PPC_INPUTS };
 struct sc3_ppc {
     /* set by the caller; pointers 128-aligned */

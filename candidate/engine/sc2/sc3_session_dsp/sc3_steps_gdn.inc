@@ -3,7 +3,11 @@
 #define SC3_GDNX_WORK(cap, V, bs) ((uint64_t)(cap) * 2u * ((32u + 3u * (V)) * 128u + (bs)) + 2ull * SC3_PPD_ROUNDS(V) * SC3_PPD_COEF_B(cap) + 7ull * SC3_PPG_NEAR_B)
 #ifndef SC3_PPT_CTL
 static int sc3_steps_gdn_share(struct sc3_ctx *c, uint32_t kind, dma_ring *r, uint32_t tid) { /* thread 7 has HMX in the state step */
-    int rc; if (kind == 61u) { while ((rc = sc3_ppd_poll(&c->ppd, tid)) == 1) { SC3_YIELD(); } return rc < 0 ? rc : 0; }
+    int rc;
+#ifdef SC3_STEPS_MULTI
+    if (kind == 61u && c->dp) { while ((rc = sc3_ppdp_poll(&c->ppdp, tid)) == 1) { SC3_YIELD(); } return rc < 0 ? rc : 0; }
+#endif
+    if (kind == 61u) { while ((rc = sc3_ppd_poll(&c->ppd, tid)) == 1) { SC3_YIELD(); } return rc < 0 ? rc : 0; }
     struct sc3_ppg *o = &c->ppl.u.st; const int hmx = tid == SC3_PPG_HVX; int z = 0;
     if (hmx && HAP_compute_res_hmx_lock(c->vtcm_rctx) != 0) { atomic_compare_exchange_strong(&o->err, &z, -42); return -42; }
     uint64_t last = HAP_perf_get_qtimer_count();
@@ -14,8 +18,44 @@ static int sc3_steps_gdn_share(struct sc3_ctx *c, uint32_t kind, dma_ring *r, ui
     return rc < 0 ? rc : 0;
 }
 #endif
+#ifdef SC3_STEPS_MULTI
+__attribute__((used)) static const char sc3_steps_mark[] = SC3_STEPS_MARK;
+/* DeltaProduct, several updates of the state a token (struct sc3_gdnx_more, sc3_pp_gdp.h): the same steps. Work area for cap tokens: q, k and v as they come [H (128 + 192 r)], the gate [H 64], beta and alpha,
+ * then the rows by updates [r][H 320], the state step's result [H 64] and what the output matrix reads [H 64], all in halves; beta and decay in floats, and the threads' near memory */
+_Static_assert(SC3_STEPS_GDP_COEF(33) == SC3_PPD_COEF_B(33) && SC3_PPG_NEAR_B == 12288u && SC3_PPDP_C(24, 3) == 24u * (128u + 3u * 192u) && SC3_PPDP_ROW(24) == 24u * 320u, "the loader's sum is the step's");
+#define SC3_STEPS_GDP_WAS(c) ((c)->steps_half >> 17 & 1u) /* that bit, for tests: a token takes the way of batches around its state step */
+static int sc3_steps_gdp_phase(struct sc3_ctx *c, uint32_t what) { struct sc3_ppdp *o = &c->ppdp; int rc; o->what = what; if (sc3_main_hvx_enter(c) != 0) return -38; rc = sc3_ppdp_reset(o); if (!rc && what == SC3_PPDP_FINISH && o->M == 1u && !SC3_STEPS_GDP_WAS(c)) { while (sc3_ppdp_poll(o, 0u) == 1) ; sc3_main_hvx_exit(c); return 0; } /* one token is one unit: no thread needs waking for it */
+    sc3_main_hvx_exit(c); if (rc) return rc; c->dp = 1u; rc = sc3_tok_phase(c, 61u); c->dp = 0u; return rc; }
+/* not inlined, as sc3_steps_route */ __attribute__((noinline)) static int sc3_steps_gdp(struct sc3_ctx *c, const struct sc3_gdnx_layer *g, const struct sc3_gdnx_more *m, const struct sc3_steps_places *b, uint8_t *work, uint32_t M, uint32_t cap) {
+    const struct sc3_desc *D = c->hdr->desc; const uint32_t H = g->heads, r = m->updates, C = SC3_PPDP_C(H, r), Z = H * 64u, G = H * 128u, Y = SC3_PPDP_ROW(H), bs = SC3_STEPS_ROW(D[g->ba_desc].R), W = sc3_steps_width(c); const uint8_t *w = c->arena_base[g->w_arena]; uint8_t *st = c->arena_base[g->state_arena]; int rc;
+    __fp16 *x = (__fp16 *)work, *z = x + (size_t)cap * C, *ba = z + (size_t)cap * Z, *y = ba + (size_t)cap * bs, *s = y + (size_t)cap * r * Y, *out = s + (size_t)cap * Z; float *beta = (float *)(out + (size_t)cap * Z), *d = beta + SC3_PPD_COEF_B(cap * r) / 4u; uint8_t *near = (uint8_t *)(d + SC3_PPD_COEF_B(cap * r) / 4u);
+    if (work + SC3_STEPS_GDP_WORK(cap, H, r, bs, W) > (uint8_t *)b->res) return -77;
+#ifdef SC3_PP_SMALL
+    const int few = SC3_PPG_SMALL(M * r) && !SC3_STEPS_GDP_WAS(c); /* only states move by DMA then; the cache, empty when a request begins, never holds one */
+#else
+    const int few = 0;
+#endif
+    uint64_t t0 = HAP_perf_get_qtimer_count(), t1;
+#define DP_T(k) (t1 = HAP_perf_get_qtimer_count(), c->steps_t[34u + (k)] += M == 1u ? (uint32_t)(t1 - t0) : 0u, t0 = t1)
+    struct sc3_ppdp *o = &c->ppdp; memset(o, 0, sizeof *o); o->vtcm = c->vtcm_base; o->M = M; o->H = H; o->r = r; o->x = x; o->xs = C; o->y = y; o->ys = Y; o->taps = (const float *)(w + g->taps_off); o->ring = (float *)(st + g->ring_off); memcpy(&o->eps, &g->eps_bits, 4);
+    o->b = ba; o->al = ba + r * H; o->bs = bs; o->dt = (const float *)(w + g->dt_off); o->a = (const float *)(w + g->a_off); memcpy(&o->decay_min, &m->decay_min_bits, 4); o->beta = beta; o->d = d; o->s = s; o->ss = Z; o->z = z; o->zs = Z; o->norm = (const float *)(w + g->norm_off); memcpy(&o->eps_out, &m->eps_out_bits, 4); o->out = out; o->os = Z;
+    { const uint32_t dm[5] = { g->qkv_desc, m->k_desc, m->v_desc, g->gate_desc, g->ba_desc }, ys[5] = { C, C, C, Z, bs }; __fp16 *const to[5] = { x, x + G, x + G * (1u + r), z, ba }; c->dp = (uint32_t)few; /* the threads ask for taps and history on the way */ rc = sc3_steps_mats(c, b, dm, to, ys, 5u, b->x, M, (const uint8_t *)y); c->dp = 0u; if (rc) return rc; }
+    c->last_act_mode = 0u; DP_T(0);
+    if (few) { if ((rc = sc3_steps_gdp_phase(c, SC3_PPDP_ALONG)) != 0) return rc; }
+    else if ((rc = sc3_steps_gdp_phase(c, SC3_PPDP_COEF)) != 0 || (rc = sc3_steps_gdp_phase(c, SC3_PPDP_CONV)) != 0) return rc; /* decay first: what it refuses leaves the history alone */
+    DP_T(1); if (!few) sc3_ppl_flush(); /* the state step moves rows and states by DMA */
+    { struct sc3_ppg *t = &c->ppl.u.st; memset(t, 0, sizeof *t); t->vtcm = c->vtcm_base; t->M = M * r; t->heads = H; t->own = 1u; t->every = r; t->state = (float *)(st + g->state_off); t->q = y; t->k = y + G; t->v = y + 2u * G; t->qs = Y; t->near = near; t->beta = beta; t->d = d; t->eps = o->eps; t->out = s; t->os = Z;
+      if ((rc = sc3_ppg_reset(t, c->vtcm_size)) != 0 || (rc = sc3_tok_phase(c, 62u)) != 0) return rc; }
+    DP_T(2); if ((rc = sc3_steps_gdp_phase(c, SC3_PPDP_FINISH)) != 0) return rc;
+    DP_T(3); rc = sc3_steps_mat(c, b, g->out_desc, out, b->y, M, 0); DP_T(4); c->steps_t[39] += M == 1u; return rc;
+#undef DP_T
+}
+#endif
 static int sc3_steps_gdn(struct sc3_ctx *c, uint32_t index, const struct sc3_steps_places *b, uint8_t *work, uint32_t M, uint32_t cap) {
     const struct sc3_gdnx_layer *g = (const struct sc3_gdnx_layer *)SC3_STEPS_TAB(c->w_base, ((const struct sc3_steps_head *)(c->w_base + c->hdr->chain_tab_off))->gdn) + index; const struct sc3_desc *D = c->hdr->desc; int rc;
+#ifdef SC3_STEPS_MULTI
+    { const struct sc3_gdnx_more *m = sc3_steps_gdn_more_at(c->w_base, sc3_steps_head_of(c), index); if (m) return sc3_steps_gdp(c, g, m, b, work, M, M); /* a token takes about 100 KB, more than the area has for each it is made for: the loader asks for fewer (SC3_STEPS_GDP_WORK) */ }
+#endif
     const uint32_t V = g->heads, C = (32u + V) * 128u, G = V * 128u, S = C + G, bs = SC3_STEPS_ROW(D[g->ba_desc].R), nr = SC3_PPD_ROUNDS(V), W = sc3_steps_width(c); const uint8_t *w = c->arena_base[g->w_arena]; uint8_t *st = c->arena_base[g->state_arena];
     __fp16 *x = (__fp16 *)work, *ba = x + (size_t)cap * S, *out = ba + (size_t)cap * bs; float *beta = (float *)(out + (size_t)cap * G), *d = beta + nr * SC3_PPD_COEF_B(cap) / 4u; uint8_t *near = (uint8_t *)(d + nr * SC3_PPD_COEF_B(cap) / 4u);
     if (work + SC3_GDNX_WORK(cap, V, bs) + SC3_STEPS_ONE(W > G ? W : G, C) > (uint8_t *)b->res) return -77;
