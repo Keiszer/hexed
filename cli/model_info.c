@@ -37,6 +37,17 @@ static int harmless(const char *q, double d) {
     static const char *const n[] = { "vocab_size", "rope.scaling.finetuned", "rope.scaling.original_context_length", "attention.causal", "attention.layer_norm_epsilon", "leading_dense_block_count" }; for (size_t i = 0; i < sizeof n / sizeof *n; i++) if (!strcmp(q, n[i])) return strcmp(q, "attention.causal") || d == 1;
     const size_t l = strlen(q); return d == 1 && ((l > 5 && !strcmp(q + l - 5, "scale")) || (l > 6 && !strcmp(q + l - 6, "factor")) || (l > 6 && !strcmp(q + l - 6, "linear")));
 }
+static int part_of(const char *n);
+/* a tensor of the first draft layer */
+static void draft_of(struct model_info *m, uint32_t L, const char *k, const char *name, const uint64_t *dim, uint32_t type) {
+    struct mi_draft *d = &m->draft; const struct { const char *n; struct mi_matrix *x; } T[] = { {"nextn.eh_proj.weight", &d->eh}, {"nextn.enorm.weight", &d->e_norm}, {"nextn.hnorm.weight", &d->h_norm}, {"nextn.shared_head_norm.weight", &d->norm},
+        {"nextn.hc_head_norm.weight", &d->hc_norm}, {"nextn.hc_head_down.weight", &d->hc_down}, {"nextn.hc_head_up.weight", &d->hc_up}, {"nextn.shared_head_head.weight", &d->out} };
+    struct mi_matrix *x = NULL; for (size_t i = 0; i < sizeof T / sizeof *T; i++) if (!strcmp(name, T[i].n)) x = T[i].x;
+    if (!x) for (int t = 0; t < MI_T_N; t++) if (!strcmp(name, role_name[t])) { x = &m->lay[L].t[t]; d->part |= (uint32_t)part_of(name); break; }
+    if (!x) { if (!d->odd++) snprintf(d->odd_name, sizeof d->odd_name, "%.*s", (int)sizeof d->odd_name - 1, k); return; }
+    const uint64_t n = dim[2] * dim[3]; const int fits = dim[0] && dim[1] && n && dim[0] <= UINT32_MAX && dim[1] <= UINT32_MAX && dim[2] <= UINT32_MAX && dim[3] <= UINT32_MAX && n <= UINT32_MAX;
+    *x = fits ? (struct mi_matrix){ (uint32_t)dim[0], (uint32_t)dim[1], (uint32_t)n, type } : (struct mi_matrix){ UINT32_MAX, 0, 0, type };
+}
 static const uint8_t width[13] = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
 /* one value: numbers go to *d, strings to s; arrays: *d = first number, *n = length */
 static void value(struct rd *r, uint32_t t, double *d, char *s, size_t cap, uint64_t *n) {
@@ -67,7 +78,7 @@ static void decide(struct model_info *m) {
     int all = ~0, any = 0, mixed = 1; for (uint32_t i = 0; i < m->layers; i++) { all &= m->part[i]; any |= m->part[i]; mixed &= !(m->part[i] & MI_GDN) != !(m->part[i] & MI_ATTN); }
     if (!m->layers) { add(m->why, sizeof m->why, "it has no decoder layers"); return; }
     int none = 0; uint32_t first = 0; for (uint32_t i = 0; i < m->layers; i++) if (!m->part[i] && !none++) first = i;
-    if (none) { if (none == (int)m->layers) add(m->why, sizeof m->why, "it holds settings but no layer weights"); else add(m->why, sizeof m->why, "%d of its %u layers have no weights here, the first is layer %u%s", none, m->layers, first, m->tensors < m->tensors_all ? " (parts of the model are missing)" : ""); return; }
+    if (none) { if (none == (int)m->layers) add(m->why, sizeof m->why, m->extra && m->draft.eh.k ? "it holds only a draft layer (MTP), not the model" : "it holds settings but no layer weights"); else add(m->why, sizeof m->why, "%d of its %u layers have no weights here, the first is layer %u%s", none, m->layers, first, m->tensors < m->tensors_all ? " (parts of the model are missing)" : ""); return; }
     if (m->odd) add(m->why, sizeof m->why, "%d layers hold tensors the engine does not know, such as %s", m->odd, m->odd_name);
     const int q3 = MI_ATTN | MI_FFN | MI_QKNORM | MI_MIXER, q4 = MI_MOE | MI_HC;
     if (all == q3 && any == q3) { /* plain attention and dense feed-forward */
@@ -114,14 +125,15 @@ static int read_one(const char *gguf, struct model_info *m, char *err, size_t ca
         if (!strcmp(k, "per_layer_token_embd.weight") && nd == 2 && dim[0] < 65536 && dim[1] < 1ull << 40) m->table = dim[0] * dim[1] / 32u * (ty == 20 ? 18u : ty == 30 || ty == 1 ? 64u : 0u);
         { struct mi_matrix *x = !strcmp(k, "per_layer_token_embd.weight") ? &m->in_table : !strcmp(k, "per_layer_model_proj.weight") ? &m->in_proj : !strcmp(k, "per_layer_proj_norm.weight") ? &m->in_norm : NULL;
             if (x) *x = nd < 3 && dim[0] && dim[0] <= UINT32_MAX && dim[1] <= UINT32_MAX ? (struct mi_matrix){ (uint32_t)dim[0], (uint32_t)dim[1], 1u, ty } : (struct mi_matrix){ UINT32_MAX, 0, 0, ty }; }
-        unsigned L; int at = 0; if (sscanf(k, "blk.%u.%n", &L, &at) == 1 && at) { if (!blocks && m->split > 1 && L < 256) { m->part[L] |= (uint16_t)part_of(k + at); tensor_of(m, L, k, k + at, dim, ty); continue; } if (L >= blocks) { snprintf(why, sizeof why, "a tensor of layer %u, but it says %u layers", L, blocks); break; } if (L >= m->layers) continue; tensor_of(m, L, k, k + at, dim, ty); const int p = part_of(k + at); m->part[L] |= (uint16_t)p; if (!p && !bad[L]) { bad[L] = 1; if (!m->odd++) snprintf(m->odd_name, sizeof m->odd_name, "%.*s", (int)sizeof m->odd_name - 1, k); } }
-        else if (!strcmp(k, "token_embd.weight")) m->vocab = (uint32_t)dim[1]; else if (!strcmp(k, "output.weight")) m->has_output = 1; else if (!strcmp(k, "hc_head_read.weight")) m->head_read = dim[0] <= UINT32_MAX && nd == 1 ? (uint32_t)dim[0] : UINT32_MAX; else if (!strcmp(k, "rope_freqs.weight")) m->rope_freqs = dim[0] && dim[0] < 65536 && nd == 1 ? (uint32_t)dim[0] : 1u; else if (!at && !known_outside(k) && !m->strays++) snprintf(m->stray, sizeof m->stray, "%.*s", (int)sizeof m->stray - 1, k); }
+        unsigned L; int at = 0; if (sscanf(k, "blk.%u.%n", &L, &at) == 1 && at) { if (L < 256 && !strncmp(k + at, "nextn.", 6) && (!blocks || L == m->layers)) { draft_of(m, L, k, k + at, dim, ty); continue; } if (!blocks && m->split > 1 && L < 256) { m->part[L] |= (uint16_t)part_of(k + at); tensor_of(m, L, k, k + at, dim, ty); continue; } if (L >= blocks) { snprintf(why, sizeof why, "a tensor of layer %u, but it says %u layers", L, blocks); break; } if (L >= m->layers) { if (L == m->layers) draft_of(m, L, k, k + at, dim, ty); continue; } tensor_of(m, L, k, k + at, dim, ty); const int p = part_of(k + at); m->part[L] |= (uint16_t)p; if (!p && !bad[L]) { bad[L] = 1; if (!m->odd++) snprintf(m->odd_name, sizeof m->odd_name, "%.*s", (int)sizeof m->odd_name - 1, k); } }
+        else if (!strcmp(k, "token_embd.weight")) m->vocab = (uint32_t)dim[1]; else if (!strcmp(k, "output.weight")) m->has_output = 1; else if (!strcmp(k, "output_draft.weight") || !strcmp(k, "d2t")) { if (dim[0] <= UINT32_MAX && dim[1] <= UINT32_MAX) *(k[0] == 'd' ? &m->draft.map : &m->draft.out) = (struct mi_matrix){ (uint32_t)dim[0], (uint32_t)dim[1], 1u, ty }; } else if (!strcmp(k, "hc_head_read.weight")) m->head_read = dim[0] <= UINT32_MAX && nd == 1 ? (uint32_t)dim[0] : UINT32_MAX; else if (!strcmp(k, "rope_freqs.weight")) m->rope_freqs = dim[0] && dim[0] < 65536 && nd == 1 ? (uint32_t)dim[0] : 1u; else if (!at && !known_outside(k) && !m->strays++) snprintf(m->stray, sizeof m->stray, "%.*s", (int)sizeof m->stray - 1, k); }
     m->weights = r.size; fclose(r.f); if (!why[0] && r.bad) snprintf(why, sizeof why, "it is cut short or damaged"); if (why[0]) { snprintf(err, cap, "%s: %s", gguf, why); return -1; }
     if (!m->tensors_all) m->tensors_all = m->tensors; if (!m->split) m->split = 1; return 0;
 }
 /* what another file of the same model adds: its tensors, and the settings if it has them */
 static void join(struct model_info *m, const struct model_info *o) {
     for (int L = 0; L < 256; L++) for (int t = 0; t < MI_T_N; t++) if (!m->lay[L].t[t].k) m->lay[L].t[t] = o->lay[L].t[t];
+    { struct mi_matrix *a = &m->draft.eh; const struct mi_matrix *b = &o->draft.eh; for (int i = 0; i < 9; i++) if (!a[i].k) a[i] = b[i]; m->draft.part |= o->draft.part; if (o->draft.odd && !m->draft.odd) memcpy(m->draft.odd_name, o->draft.odd_name, sizeof m->draft.odd_name); m->draft.odd += o->draft.odd; } /* its nine matrices stand first */
     if (o->strays && !m->strays) memcpy(m->stray, o->stray, sizeof m->stray);
     if (!m->in_table.k) m->in_table = o->in_table; if (!m->in_proj.k) m->in_proj = o->in_proj; if (!m->in_norm.k) m->in_norm = o->in_norm;
     m->strays += o->strays; m->has_output |= o->has_output; if (!m->rope_freqs) m->rope_freqs = o->rope_freqs; if (!m->head_read) m->head_read = o->head_read;
@@ -138,11 +150,24 @@ int mi_read(const char *gguf, struct model_info *m, char *err, size_t cap) {
             else { join(m, &o); if (o.vocab) m->vocab = o.vocab; for (int i = 0; i < 256; i++) m->part[i] |= o.part[i]; if (o.odd && !m->odd) memcpy(m->odd_name, o.odd_name, sizeof o.odd_name); m->odd += o.odd; } } }
     m->table = table; memcpy(m->gone, gone, sizeof gone); decide(m); return 0;
 }
+int mi_draft_in(const struct model_info *m) {
+    if (!m->extra || !m->draft.eh.k) return MI_DRAFT_NONE; for (uint32_t i = 0; i < m->layers; i++) if (m->part[i]) return MI_DRAFT_INSIDE; return MI_DRAFT_ALONE;
+}
+int mi_draft_fits(const struct model_info *h, const struct model_info *m, char *why, size_t cap) {
+    if (cap) why[0] = 0; if (mi_draft_in(h) == MI_DRAFT_NONE) { snprintf(why, cap, "it holds no draft layer"); return 0; }
+    if (strcmp(h->arch, m->arch)) { snprintf(why, cap, "it was made for %s, the model is %s", h->arch[0] ? h->arch : "an unnamed architecture", m->arch[0] ? m->arch : "of an unnamed one"); return 0; }
+    const struct { const char *n; uint32_t a, b; } S[] = { {"layers", h->layers, m->layers}, {"width", h->dim, m->dim}, {"residual streams", h->hc, m->hc}, {"vocabulary", h->vocab, m->vocab} };
+    for (size_t i = 0; i < sizeof S / sizeof *S; i++) if (S[i].a != S[i].b && !(i == 3 && !S[i].a)) { snprintf(why, cap, "it was made for a model with %s %u, this one has %u", S[i].n, S[i].a, S[i].b); return 0; } /* a head may leave out the embedding, and with it the vocabulary */
+    const uint32_t W = h->dim * (h->hc > 1 ? h->hc : 1); const struct mi_draft *d = &h->draft;
+    if (d->eh.k != 2ull * h->dim || d->eh.r != h->dim || d->e_norm.k != h->dim || d->h_norm.k != W || (d->out.k && (d->out.k != h->dim || (d->map.k ? d->map.k != d->out.r : d->out.r != m->vocab)))) { snprintf(why, cap, "its matrices have sizes that do not go together"); return 0; }
+    if (d->odd) { snprintf(why, cap, "it holds tensors that are not known here, such as %s", d->odd_name); return 0; }
+    return 1;
+}
 void mi_print(const struct model_info *m, void *file) {
     FILE *f = file; int n[9] = {0}; for (uint32_t i = 0; i < m->layers; i++) for (int b = 0; b < 9; b++) n[b] += m->part[i] >> b & 1;
     uint32_t kv = m->kv_heads, at = 0; for (uint32_t i = 0; i < m->layers; i++) if (m->part[i] & MI_ATTN && m->lay[i].kv_heads) { at++; if (m->lay[i].kv_heads > kv) kv = m->lay[i].kv_heads; } if (at) n[1] = (int)at; /* layers without heads for keys and values are of another kind */
     fprintf(f, "model      %s (%s), %.1f GB%s\n", m->name[0] ? m->name : "unnamed", m->arch[0] ? m->arch : "no architecture", (double)m->weights / 1e9, m->tensors < m->tensors_all ? ", some parts not here" : "");
-    fprintf(f, "shape      %u layers, width %u, vocabulary %u\n", m->layers, m->dim, m->vocab); if (m->extra) fprintf(f, "not used   %u draft layer%s\n", m->extra, m->extra > 1 ? "s" : "");
+    fprintf(f, "shape      %u layers, width %u, vocabulary %u\n", m->layers, m->dim, m->vocab); if (m->extra) { const int in = mi_draft_in(m); fprintf(f, "%s   %u draft layer%s%s\n", in == MI_DRAFT_ALONE ? "drafting" : "not used", m->extra, m->extra > 1 ? "s" : "", in == MI_DRAFT_ALONE ? " (MTP) and nothing else: a head for a model of this shape" : in ? " (MTP)" : ", without weights here"); }
     if (n[1]) fprintf(f, "attention  %d layers, %u heads, %u for keys and values%s\n", n[1], m->heads, kv, n[6] ? "; sparse in long contexts" : ""); if (n[0]) fprintf(f, "GDN        %d layers\n", n[0]);
     if (n[3]) fprintf(f, "dense      %d layers, width %u\n", n[3], m->ffn); if (n[2]) fprintf(f, "experts    %d layers, %u experts, %u per token\n", n[2], m->experts, m->experts_used);
     if (n[4]) fprintf(f, "hyper-connections  %d layers, %u streams\n", n[4], m->hc); if (n[5]) { fprintf(f, "engram     %d layer%s, ", n[5], n[5] > 1 ? "s" : ""); if (m->table) fprintf(f, "with its table (%.1f of the %.1f GB)\n", (double)m->table / 1e9, (double)m->weights / 1e9); else fputs("needs its table file\n", f); }

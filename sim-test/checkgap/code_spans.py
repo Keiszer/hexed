@@ -26,6 +26,7 @@ def check(S,say):
             if M and a<=M[-1][1]: M[-1][1]=max(b,M[-1][1])
             else: M.append([a,b])
         for f in w:
+            if f not in at and f.endswith('4') and f[:-1] in at: f=f[:-1] # few_in4 is few_in in a library without SC3_STEPS_MULTI (BOTH in sc3_pp_gdn.c)
             if f not in at: bad+=1; say and print(name,f,'NOT IN THE LIBRARY'); continue
             ok=any(any(a<=x and y<=b for a,b in M) for x,y in at[f]); bad+=not ok
             if say and not ok: print(name,f,'%x to %x'%tuple(at[f][0]),'is NOT COVERED')

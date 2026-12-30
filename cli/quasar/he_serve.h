@@ -149,7 +149,7 @@ static int hx_generate(uint64_t id, const struct hx_generate *g, const uint32_t 
     uint32_t first = 1; while (first < n && p[first] != p[0]) first++; /* a prompt begins with the sign that begins a turn; where it comes again, the first turn has ended */
     if (first < HX_FIRST) first = 0;
     const uint32_t tail = n > HX_TAIL ? n - HX_TAIL : 0u; sh->want = HX_SUMS || HX_DRAFT(g_dr ||) !g_fast || g->temp > 0 || (g->repeat_last_n > 0 && (g->repeat_penalty != 1 || g->presence_penalty != 0));
-    sh->some = ts_turn(!HX_SUMS && !getenv("HX_DUMP") ? ts_place(g->temp, g->top_k, g->repeat_last_n, g->repeat_penalty, g->presence_penalty) : 0u);
+    sh->some = ts_turn(!HX_SUMS && !getenv("HX_DUMP") ? ts_need(g->temp, g->top_k, g->top_p, g->min_p, g->repeat_last_n, g->repeat_penalty, g->presence_penalty, 1., 0.) : 0u);
 #ifdef SC3_PP_DRAFT
 usual: /* also from below, when the library does not take the end in one step */
 #endif

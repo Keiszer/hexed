@@ -70,6 +70,7 @@ struct sc3_ppx {
 #endif
 #if defined SC3_STEPS && defined SC3_PP_INT
     uint32_t half;              /* before reset, for tests: 1: in half precision after all */
+    uint32_t odd;               /* before reset, for tests: 1: an odd number of strips a chunk stays, which means half precision, too */
     uint32_t wide;              /* by reset: SC3_PPX_WBK and so on */
 #endif
     /* set by reset */

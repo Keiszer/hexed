@@ -41,7 +41,7 @@ static void dr_back(uint32_t at) { if (at < dr_low()) dr_reset(at); else if (at 
 static struct { uint32_t steps, single, drafted, kept, hist[DR_M + 1], again, ahead, stay; double draft, dsp, check, pick, all; } ds; /* again: steps with a draft from the text itself, ahead: tokens in them, stay: kept */
 /* Drafts from the text itself: what followed the last place that ends as the text does now. hit, all: how often such a token stayed, by the length of what is alike; it begins with a careful guess and learns
  * during an answer (chosen by replaying recorded texts). got, cost: what the drafter's steps brought lately, in tokens and in the ms they are known to take. Nothing measured goes in: with the same seed the same text comes out */
-enum { DC_N = 7, DC_MOST = 64 };
+#include "../draft_text.h"
 /* What requests take, in ms, fitted on each NPU: a single token, a check of n tokens (base + each n), the drafter. X2 Elite: nine runs at full clock, 2026-12-26, within 5 %. 8 Elite (AYN Odin 3, IQ2_XXS, four sessions): 208 checks, 2026-12-28 */
 static const struct dc_costs { double one, base, each, draft, worth; } dc_x2 = { 26.2, 26., 5.1, 5., 5.4 }, dc_v79 = { 41.5, 41.9, 6.1, 7.5, 6.1 + .3 };
 #define DC_NOW (g_near_dsp == 79 ? &dc_v79 : &dc_x2)
@@ -64,22 +64,15 @@ static int dc_go(double f, uint32_t k, uint32_t most) {
     const double ms = dc.scost / dc.sgot, next = (dc.was + 12 * .7) / (dc.tried + 12); /* how often one behind it stays */ double sum = 0; for (uint32_t m = k + 1u; m <= most && m < DR_M; m++) { sum += f; f *= next; if (sum * ms >= DC_MS[m + 1u] - DC_MS[k + 1u] + DC_PICK * (m - k)) return 1; } return 0; }
 static double dc_sure(double c) { c *= (dc.was + 12) / (dc.thought + 12); return c < .98 ? c : .98; }
 static void dc_judged(const double *c, uint32_t k, uint32_t kept) { for (uint32_t i = 0; i < k && i <= kept; i++) { dc.tried = .97 * dc.tried + 1; dc.thought = .97 * dc.thought + c[i]; dc.was = .97 * dc.was + (i < kept); } }
-static void dc_reset(void) { static const double a[DC_N] = { .10, .25, .40, .55, .72, .88, .95 }; for (int i = 0; i < DC_N; i++) { dc.all[i] = 4; dc.hit[i] = 4 * a[i]; } dc_which(); dc.was = dc.thought = dc.tried = 0; dc.got = dr.most ? 4 * 2.6 : 4; dc.cost = 4 * (dc_rule ? dr.most ? g_near_dsp == 79 ? 62. : 42. : DC_MS[1] : dr.most ? g_near_dsp == 79 ? 69. : 49. : g_near_dsp == 79 ? 41.5 : 26.); dc.sgot = 4 * dc.got; dc.scost = 4 * dc.cost; const char *e = getenv("QUASAR_DRAFT_AGAIN"); dc.off = e && !atoi(e); }
-static int dc_class(uint32_t n) { return n < 3u ? 0 : n < 4u ? 1 : n < 6u ? 2 : n < 9u ? 3 : n < 16u ? 4 : n < 32u ? 5 : 6; }
+static void dc_reset(void) { dc_begin(dc.hit, dc.all); dc_which(); dc.was = dc.thought = dc.tried = 0; dc.got = dr.most ? 4 * 2.6 : 4; dc.cost = 4 * (dc_rule ? dr.most ? g_near_dsp == 79 ? 62. : 42. : DC_MS[1] : dr.most ? g_near_dsp == 79 ? 69. : 49. : g_near_dsp == 79 ? 41.5 : 26.); dc.sgot = 4 * dc.got; dc.scost = 4 * dc.cost; const char *e = getenv("QUASAR_DRAFT_AGAIN"); dc.off = e && !atoi(e); }
 static double dc_check(uint32_t n) { return dc_rule ? DC_MS[n < DR_M ? n : DR_M] : n < 2u ? DC_NOW->one : DC_NOW->base + DC_NOW->each * n; } /* ms of a request with n tokens */
-/* the longest run (up to DC_MOST, 2 or more; of equals the last) that ends before the text's end and equals its end, known included. at: where it goes on */
-static uint32_t dc_find(const uint32_t *txt, uint32_t pos, uint32_t known, uint32_t *at) {
-    uint32_t best = 1; if (pos < 2u) return 0; const uint32_t before = txt[pos - 1u];
-    for (uint32_t e = pos - 1u; e >= 1u; e--) { if (txt[e] != known || txt[e - 1u] != before) continue; uint32_t n = 2; while (n < DC_MOST && n <= e && txt[e - n] == txt[pos - n]) n++; if (n > best) { best = n; *at = e + 1u; if (n == DC_MOST) break; } }
-    return best > 1u ? best : 0u;
-}
 /* how many tokens to take from there: as long as all of them together are likely enough to stay; 0 if the drafter promises more */
 static uint32_t dc_take(const uint32_t *txt, uint32_t pos, uint32_t known, uint32_t most, uint32_t *d, uint32_t *like) {
     uint32_t at = 0, k = 0; const double extra = dc_rule ? .1 : 1., pick = dc_rule ? DC_PICK : .3; if (dc.off || !most || !(*like = dc_find(txt, pos, known, &at))) return 0; double f = 1, sum = 1;
     for (; k < most && at + k <= pos; k++) { const int c = dc_class(*like + k); f *= dc.hit[c] / dc.all[c]; if (f < (dc_rule ? DC_PICK + (k ? dc_check(k + 2u) - dc_check(k + 1u) : 3.4) : DC_WORTH) * dc.got / dc.cost) break; const uint32_t x = at + k == pos ? known : txt[at + k]; sum += f; d[k] = x; if (he_vocab_is_eog(he.v, x)) { k++; break; } }
     return k && sum / (dc_check(k + 1u) + extra + pick * k) > 1.05 * dc.got / dc.cost ? k : 0u;
 }
-static void dc_learn(uint32_t like, uint32_t k, uint32_t kept) { for (uint32_t i = 0; i < k && i <= kept; i++) { const int c = dc_class(like + i); dc.all[c] = .97 * dc.all[c] + 1; dc.hit[c] = .97 * dc.hit[c] + (i < kept); } }
+static void dc_learn(uint32_t like, uint32_t k, uint32_t kept) { dc_seen(dc.hit, dc.all, like, k, kept); }
 static float dr_bf(uint16_t v) { const uint32_t u = (uint32_t)v << 16; float f; memcpy(&f, &u, 4); return f; }
 /* how likely a guess is to stay, by the drafter's highest q: 3,520 guesses in six answers at temperature 1, 2026-12-26. It is too sure of itself between .5 and .95 */
 static double dr_stays(float q) { static const float e[] = { .3f, .4f, .5f, .6f, .7f, .9f, .999f }; static const double c[] = { .16, .30, .34, .46, .49, .54, .65, .94 }, o[] = { .22, .30, .37, .43, .48, .56, .67, .93 }; /* o: IQ2_XXS on the Odin, 24 answers of 400 tokens with drafts of 7, 2026-12-28 */ int i = 0; while (i < 7 && q >= e[i]) i++; return (g_near_dsp == 79 ? o : c)[i]; }

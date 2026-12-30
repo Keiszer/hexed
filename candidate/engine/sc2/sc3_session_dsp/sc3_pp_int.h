@@ -60,12 +60,13 @@ INL void int_norm(const HVX_Vector *restrict x, uint32_t step, uint32_t nv, HVX_
 INL HVX_Vector to16(HVX_Vector x, HVX_Vector f) { return Q6_V_vxor_VV(Q6_Vh_vcvt_Vhf(FMULH(x, f)), SGN16); }
 #ifndef SC3_PPM_SOFT_HMX
 /* nt output tiles, even; two at a time: their weights lie in turns, 1,024 bytes each for 32 inputs */
-static void hmx_int(uint8_t *out, const uint8_t *act, const uint8_t *wgt, const uint8_t *bank, uint32_t mt, uint32_t nt, uint32_t kt) {
+/* pitch: tiles from a row of results to the next */
+INL void hmx_int_to(uint8_t *out, const uint8_t *act, const uint8_t *wgt, const uint8_t *bank, uint32_t mt, uint32_t nt, uint32_t kt, uint32_t pitch) {
     const uint32_t loops = kt / 32u, rem = kt % 32u, rng = rem ? TILE * rem - 1u : 0u;
     asm volatile("mxclracc" ::: "memory");
     for (uint32_t n = 0; n < nt; n += 2u) {
         asm volatile("bias = mxmem2(%0)" :: "r"(bank + n * 256u) : "memory"); asm volatile("bias = mxmem2(%0)" :: "r"((uint32_t)(uintptr_t)(bank + (n + 1u) * 256u) | 2u) : "memory");
-        for (uint32_t m = 0; m < mt; m++) { const uint8_t *a = act + m * kt * TILE, *w = wgt + n / 2u * kt * TILE; uint8_t *d = out + (m * nt + n) * TILE;
+        for (uint32_t m = 0; m < mt; m++) { const uint8_t *a = act + m * kt * TILE, *w = wgt + n / 2u * kt * TILE; uint8_t *d = out + (m * pitch + n) * TILE;
             for (uint32_t l = 0; l < loops; l++, a += 65536u, w += 65536u) asm volatile("{ activation.ub = mxmem(%0, %1):deep:cm\n weight.b = mxmem(%2, %1):deep }" :: "r"(a), "r"(65535u), "r"(w) : "memory");
             if (rem) asm volatile("{ activation.ub = mxmem(%0, %1):deep:cm\n weight.b = mxmem(%2, %1):deep }" :: "r"(a), "r"(rng), "r"(w) : "memory");
             asm volatile("cvt.uh = acc(%0):2x1" :: "r"(1u << 15) : "memory"); asm volatile("mxmem(%0, %1) = cvt" :: "r"(d), "r"(0u) : "memory");
@@ -73,7 +74,9 @@ static void hmx_int(uint8_t *out, const uint8_t *act, const uint8_t *wgt, const 
     }
     asm volatile("syncht" ::: "memory");
 }
+static __attribute__((unused)) void hmx_int(uint8_t *out, const uint8_t *act, const uint8_t *wgt, const uint8_t *bank, uint32_t mt, uint32_t nt, uint32_t kt) { hmx_int_to(out, act, wgt, bank, mt, nt, kt, nt); }
 #else
 void hmx_int(uint8_t *out, const uint8_t *act, const uint8_t *wgt, const uint8_t *bank, uint32_t mt, uint32_t nt, uint32_t kt);
+INL void hmx_int_to(uint8_t *out, const uint8_t *act, const uint8_t *wgt, const uint8_t *bank, uint32_t mt, uint32_t nt, uint32_t kt, uint32_t pitch) { for (uint32_t m = 0; m < mt; m++) hmx_int(out + m * pitch * 2048u, act + m * kt * 2048u, wgt, bank, 1u, nt, kt); }
 #endif
 #endif

@@ -170,9 +170,9 @@ static void judge(struct sc3_ts *o, uint32_t m) { /* is the best at place `top` 
     struct sc3_ts_out *u = &o->out[m]; if (!u->certain) return; float b[20], e = 0; uint32_t n = 0, top = 0;
     for (uint32_t k = 0; k < o->K; k++) { const uint32_t s = o->cid[m][k] / 32u; const float x = u->v[o->item[o->at[s]].slot[m]][o->cid[m][k] % 32u], d = x - o->cand[m][k]; e += d * d; }
     for (uint32_t k = 0; k < u->n; k++) for (uint32_t i = 0; i < 32u; i++) { const float x = u->v[k][i]; if (!(x - x == 0.f)) { u->certain = 0u; return; } const uint32_t id = u->strip[k] * 32u + i; if (!n || x > b[0] || (x == b[0] && id < top)) top = id; if (n == 20u && x <= b[19]) continue; uint32_t j = n < 20u ? n++ : 19u; for (; j && b[j - 1u] < x; j--) b[j] = b[j - 1u]; b[j] = x; }
-    u->err = sqrtf(e / (float)o->K); u->th = b[19]; u->best = b[0]; u->top = top; if (!(e < INFINITY) || (o->far > 0.f && !(u->th - u->left > o->far * u->err))) u->certain = 0u;
+    u->err = sqrtf(e / (float)o->K); u->th = b[19]; u->best = b[0]; u->top = top; if (!(e < INFINITY) || (o->far > 0.f && !((o->span > 0.f ? u->best - o->span : u->th) - u->left > o->far * u->err))) u->certain = 0u;
     /* further down than the 20th: as many exact scores as that have to be so far above what was left out; no need to sort them */
-    if (o->far > 0.f && o->top > 20u && u->certain) { const HVX_Vector lim = fl(u->left + o->far * u->err), one = Q6_V_vsplat_R(1); HVX_Vector c = Q6_V_vzero(); for (uint32_t k = 0; k < u->n; k++) c = Q6_Vw_condacc_QVwVw(Q6_Q_vcmp_gt_VsfVsf(V(u->v[k]), lim), c, one);
+    if (o->far > 0.f && o->top > 20u && !(o->span > 0.f) && u->certain) { const HVX_Vector lim = fl(u->left + o->far * u->err), one = Q6_V_vsplat_R(1); HVX_Vector c = Q6_V_vzero(); for (uint32_t k = 0; k < u->n; k++) c = Q6_Vw_condacc_QVwVw(Q6_Q_vcmp_gt_VsfVsf(V(u->v[k]), lim), c, one);
         for (int r = 64; r >= 4; r >>= 1) c = Q6_Vw_vadd_VwVw(c, Q6_V_vror_VR(c, r)); if ((uint32_t)Q6_R_vextract_VR(c, 0) < o->top) u->certain = 0u; }
 }
 int sc3_ts_run(struct sc3_ts *o, dma_ring *r, uint32_t tid) {

@@ -89,8 +89,16 @@ struct sc3_mats {
     uint8_t *vtcm; const float *x; uint32_t K, n;                                       /* the caller's; x [K] and every out 128-byte aligned */
     struct { uint64_t w; float *out; uint32_t mode, R, act; } m[SC3_MATS];              /* R a multiple of 32; act: the plan's, the staged x, one for equal formats */
     uint32_t slot, depth, slot_t; atomic_uint met; atomic_int err;
+#ifdef SC3_STEPS_AHEAD
+    struct { uint32_t sent, at; } early[SC3_POOL_THREADS]; /* sc3_mats_ahead: transfers a thread has queued before the job, and one; its queue's end then. The plan clears both */
+#endif
 };
 int sc3_mats_plan(struct sc3_mats *o, uint32_t vtcm_size); /* 0, or -77: not in one go. Before every use */
+#ifdef SC3_STEPS_AHEAD
+/* Queues a thread's first weights of a planned job, once however often it is called; x need not be there yet. Until the thread runs sc3_mats_worker for that job, what else uses its queue takes its own transfers
+ * and these out again, all of them, or uses none; and nobody writes to the job's memory. If the job is not to run after all, every thread empties its queue. Without HVX */
+void sc3_mats_ahead(struct sc3_mats *o, dma_ring *r, uint32_t tid);
+#endif
 int sc3_mats_worker(struct sc3_mats *o, dma_ring *r, uint32_t tid); /* as sc3_moea_worker */
 #endif
 #endif

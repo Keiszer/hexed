@@ -7,7 +7,9 @@
 #include <hexagon_sim_timer.h>
 #include "sc3_pp_mat.h"
 #define A __attribute__((aligned(4096)))
-#if defined SC3_STEPS && defined SC3_PP_INT && MK > 4096 /* the wide map */
+#ifdef FEW /* the way for 1 to 8 tokens takes all of it */
+#define VT_END 0x800000u
+#elif defined SC3_STEPS && defined SC3_PP_INT && MK > 4096 /* the wide map */
 #define VT_END SC3_PPX_WEND
 #else
 #define VT_END SC3_PPX_VTCM
@@ -22,6 +24,20 @@ bool sim_push(dma_ring *r, dma_addr_t d, dma_addr_t s, size_t n) { const int i =
 bool sim_push2(dma_ring *r, dma_addr_t d, dma_addr_t s, size_t n, size_t ss, size_t ds, size_t c) { const int i = rid(r), k = (int)r->push_idx; if (((k + 1) & r->idx_mask) == r->pop_idx) return false; if ((n | ss | ds | c) >> 16 || (uintptr_t)d + (c - 1) * ds + n > (uintptr_t)vt + VT_END) { printf("FAIL transfer\n"); exit(7); } sim_push(r, d, s, n); P[i][k].ss = ss; P[i][k].ds = ds; P[i][k].c = c; for (size_t j = 0; j < c; j++) memset(P[i][k].d + j * ds, 0xFF, n); return true; } /* not a number until waited for */
 int sim_pop(dma_ring *r, uint64_t us) { const int i = rid(r), k = (int)r->pop_idx; if (r->push_idx == r->pop_idx) { printf("FAIL waiting with nothing queued\n"); exit(5); } for (uint32_t j = 0; j < P[i][k].c; j++) memcpy(P[i][k].d + j * P[i][k].ds, (const void *)(uintptr_t)(P[i][k].s + j * P[i][k].ss), P[i][k].n); r->pop_idx = (r->pop_idx + 1) & r->idx_mask; return 1; }
 unsigned int sim_dmpoll(void) { return 0; }
+#ifdef FEW
+int sim_landed(dma_ring *r) { static uint32_t n; return ++n % 3u == 0u; } int sim_pop_few(dma_ring *r) { return sim_pop(r, 1) > 0 ? 0 : -41; }
+static __fp16 y0[MM * MR + 64] A; static struct sc3_pxf few;
+/* the same product once more by sc3_pp_mat_few.h, the threads in several orders: every byte the same */
+static int by_few(void) { int bad = 0; memcpy(y0, y, sizeof y);
+    for (uint32_t w = 0; w < 5u; w++) { uint32_t done = 0, idle = 0, rs = 77u + w, last = 0; memset(vt, 0xA5, sizeof vt); memset(y, 0x7E, sizeof y); if (sc3_ppx_reset(&o, 8u << 20)) return 1; o.dma = w == 4u; if (sc3_pxf_reset_any(&few, &o, 8u << 20)) { printf("FAIL refused\n"); return 1; }
+        if (!w) printf("places %u of %u, %u strips each\n", few.ns, few.np, few.q);
+        while (done != 255u) { rs = rs * 1103515245u + 12345u; const uint32_t t = w == 0u ? last++ % 8u : w == 1u ? 7u - last++ % 8u : w == 2u ? (rs >> 16) % 8u : (rs >> 16) % 4u ? last : (last = (rs >> 20) % 8u); if (done >> t & 1u) { if (w == 3u || w == 4u) last = (rs >> 20) % 8u; continue; }
+            const int rc = sc3_pxf_poll(&few, R[t], t); if (rc < 0) { printf("FAIL rc %d\n", rc); return 1; } if (rc == 2) done |= 1u << t; idle = rc ? 0u : idle + 1u; if (idle > 20000u) { printf("FAIL no thread can go on, order %u\n", w); return 1; } }
+        for (int i = 0; i < 8; i++) if (R[i]->push_idx != R[i]->pop_idx) { printf("FAIL transfers left\n"); return 1; }
+        for (int i = 0; i < 128; i++) if (vt[VT_END + i] != 0xA5) { printf("FAIL wrote past the map\n"); return 1; }
+        if (memcmp(y, y0, sizeof y)) { uint32_t i = 0; while (((uint16_t *)y)[i] == ((uint16_t *)y0)[i]) i++; printf("FAIL order %u: token %u, output %u is another\n", w, i / MR, i % MR); bad = 1; } }
+    memcpy(y, y0, sizeof y); return bad; }
+#endif
 /* rows beyond the batch are skipped after a look at them; infinities do not come out, as on the DSP */
 void hmx_mul(uint8_t *out, const uint8_t *act, const uint8_t *w, const uint8_t *scl, uint32_t mt, uint32_t nt, uint32_t kt) { const unsigned long long t0 = hexagon_sim_read_pcycles(); if (*(const uint32_t *)scl != 0x3C00u) { printf("FAIL scale\n"); exit(9); }
     for (uint32_t m = 0; m < mt; m++) for (uint32_t r = 0; r < 32; r++) { const uint16_t *a = (const uint16_t *)(act + m * kt * 2048) + r / 2 * 64 + (r & 1); int nz = 0; for (uint32_t k = 0; k < kt && !nz; k++) for (int c = 0; c < 32; c += 5) nz |= a[k * 1024 + 2 * c];
@@ -42,7 +58,11 @@ void hmx_mul(uint8_t *out, const uint8_t *act, const uint8_t *w, const uint8_t *
 #endif
 int main(void) { const uint32_t *h = (const uint32_t *)kase, K = h[1], RR = h[2], M = h[3]; const uint8_t *w = kase + 128; const float *fx = (const float *)(((uintptr_t)w + h[4] + 127) & ~127ul), *fy = fx + M * K; int fails = 0; MORE; SIM_ACQUIRE_HVX; SIM_SET_HVX_DOUBLE_MODE; for (int i = 0; i < 8; i++) R[i] = gg_ring_init(rm[i], 256);
     const uint32_t ys = (RR + 63u) & ~63u; for (uint32_t i = 0; i < M * K; i++) x[i] = (__fp16)fx[i]; memset(vt, 0xA5, sizeof vt); memset(y, 0x7E, sizeof y);
-    o.vtcm = vt; o.M = M; o.K = o.xs = K; o.R = RR; o.ys = ys; o.mode = h[0]; o.w = (uintptr_t)w; o.x = x; o.y = y; o.check = 1; if (!sc3_ppx_reset(&o, SC3_PPX_VTCM - 1u) || sc3_ppx_reset(&o, 8u << 20)) { printf("FAIL reset\n"); return 1; }
+    o.vtcm = vt; o.M = M; o.K = o.xs = K; o.R = RR; o.ys = ys; o.mode = h[0]; o.w = (uintptr_t)w; o.x = x; o.y = y; o.check = 1;
+#ifdef FEW
+    o.half = FEW == 1;
+#endif
+    if (!sc3_ppx_reset(&o, SC3_PPX_VTCM - 1u) || sc3_ppx_reset(&o, 8u << 20)) { printf("FAIL reset\n"); return 1; }
 #ifdef LONG
     { const uint32_t p0 = o.P; sc3_ppx_long(&o); if (!o.one || o.P != 2u * p0) { printf("FAIL no long passes\n"); return 1; } }
 #endif
@@ -65,11 +85,14 @@ int main(void) { const uint32_t *h = (const uint32_t *)kase, K = h[1], RR = h[2]
     if (rc < 0) { printf("FAIL rc %d\n", rc); return 1; }
     { uint32_t b = 2166136261u; for (uint32_t i = 0; i < M * ys; i++) b = (b ^ ((uint16_t *)y)[i]) * 16777619u; printf("BITS %08x%s\n", b, o.w2 ? " and the second matrix" : ""); }
     if (o.w2) for (uint32_t m = 0; m <= M; m++) for (int i = 0; i < 64; i++) if (((uint16_t *)y2)[m * 64 + i] != (m < M ? ((uint16_t *)y)[m * ys + i] : 0x7E7E)) { printf("FAIL second matrix, token %u\n", m); fails++; m = M; break; }
+#ifdef FEW
+    fails += by_few();
+#endif
     double worst = 0; for (uint32_t m = 0; m < M; m++) { double n = 0, d = 0; for (uint32_t i = 0; i < RR; i++) { const double g = y[m * ys + i], e = fy[m * RR + i]; n += (g - e) * (g - e); d += e * e; } const double q = sqrt(n / d); if (!(q < 1e9)) worst = 1e9; worst = fmax(worst, q); for (uint32_t i = RR; i < ys; i++) if (((uint16_t *)y)[m * ys + i] != 0x7E7E) { printf("FAIL wrote beside a row\n"); fails++; break; } }
     for (int i = 0; i < 64; i++) if (((uint16_t *)y)[M * ys + i] != 0x7E7E) { printf("FAIL wrote past the result\n"); fails++; break; }
     for (int i = 0; i < 128; i++) if (vt[VT_END + i] != 0xA5) { printf("FAIL wrote past the map\n"); fails++; break; }
 #ifdef SC3_PP_INT
-    printf("integers %u order %u, format %u, largest result %d of 32768, clipped %u\n", o.ints, o.ord, h[0], (int)peak, clipped); if (clipped || !o.ints) { printf("FAIL integers\n"); fails++; }
+    printf("integers %u order %u, format %u, largest result %d of 32768, clipped %u\n", o.ints, o.ord, h[0], (int)peak, clipped); if (clipped || (o.half ? o.ints : !o.ints && sc3_ppx_ints(o.mode, o.K, o.R)) /* a format without bytes goes in half precision */) { printf("FAIL integers\n"); fails++; }
 #define WORST 0.06
 #else
 #define WORST 3e-3

@@ -222,6 +222,7 @@ int sc3_ppx_reset(struct sc3_ppx *o, uint32_t vtcm_size) {
     if (GAP(o)) { const uint32_t sb = kt * o->tb; o->nt = sb >> 16 ? 1u : le(o->nt, SC3_PPX_RAW_B / (sb + GAP(o))); if (!o->nt) return -77; }
 #endif
 #if defined SC3_STEPS && defined SC3_PP_INT
+    if (sc3_qk_more && o->nt > 1u && o->nt % 2u && !o->odd && !o->half && o->ys % 64u == 0u && sc3_ppx_ints(o->mode, o->K, o->R)) o->nt--; /* integers take strips in pairs: at 1,152, 1,408, 1,536 and 2,560 inputs a chunk would have 7, 5, 5 and 3 */
     { const uint32_t sb = kt * o->tb; o->wide = o->K > 4096u && !o->half && sc3_ppx_ints(o->mode, o->K, o->R) && o->ys % 64u == 0u && vtcm_size >= SC3_PPX_WEND && 2u * (sb + GAP(o)) <= SC3_PPX_WRAW_B && (!GAP(o) || !(sb >> 16)); if (o->wide) o->nt = 2u; }
 #endif
     o->P = le(SC3_PPX_MAX_P, SC3_PPX_ACT_B / (o->K * 64u) * 32u);

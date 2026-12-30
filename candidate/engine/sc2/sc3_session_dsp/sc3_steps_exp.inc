@@ -28,15 +28,36 @@ static int sc3_steps_parts(struct sc3_ctx *c, const struct sc3_exp_layer *g, con
 #ifdef SC3_SWAP
 #define SC3_EXP_LAYER uint32_t layer; /* in the table of experts */
 #define SC3_EXP_INDEX index,
+#define SC3_EXP_LAYER_IS(i) (i),
 #else
 #define SC3_EXP_LAYER
 #define SC3_EXP_INDEX
+#define SC3_EXP_LAYER_IS(i)
 #endif
 struct sc3_steps_choice { struct sc3_ctx *c; const struct sc3_exp_layer *g; SC3_EXP_LAYER const float *bias, *times; float *s; uint32_t *ids; float *wg; };
+#define SC3_EXP_T(k) do { const uint64_t t1_ = HAP_perf_get_qtimer_count(); if (M > 1u) c->steps_t[k] += (uint32_t)(t1_ - tb); tb = t1_; } while (0) /* the parts of a batch */
 static int sc3_steps_choose(const struct sc3_steps_choice *u) {
     const struct sc3_exp_layer *g = u->g; const int rc = sc3_exp_route(u->s, u->bias, g->n, g->used, g->gating, u->ids, u->wg); if (rc) return rc == -45 ? -55 : rc;
     if (u->times) for (uint32_t j = 0; j < g->used; j++) u->wg[j] *= u->times[u->ids[j]];
     return 0;
+}
+/* job 65, a thread's part: rows are independent, and each goes through the same function as a single one, so who takes which changes nothing */
+static int sc3_steps_picks_share(struct sc3_ctx *c, uint32_t tid) {
+    struct sc3_steps_picks *j = &c->picks; const uint32_t k = j->g->used; int rc; if (tid >= j->places) return 0;
+    float *s = j->room + (size_t)tid * j->wide;
+    for (uint32_t t; (t = atomic_fetch_add_explicit(&j->next, j->step, memory_order_relaxed)) < j->M; )
+        for (const uint32_t end = j->M - t < j->step ? j->M : t + j->step; t < end; t++) { const __fp16 *z = j->sc + (size_t)t * j->ys; for (uint32_t i = 0; i < j->g->n; i++) s[i] = z[i];
+            const struct sc3_steps_choice u = { c, j->g, SC3_EXP_LAYER_IS(j->index) j->bias, j->times, s, j->ids + (size_t)t * k, j->wg + (size_t)t * k }; if ((rc = sc3_steps_choose(&u)) != 0) return rc; }
+    return 0;
+}
+/* ids and weights [M][k] from M rows of ys scores. The scores of a row a thread go between lo and hi, which nobody else uses meanwhile; with less room fewer threads take part. Not inlined: its stack would add to that of the matrices, or of every other step */
+__attribute__((noinline)) static int sc3_steps_chosen(struct sc3_ctx *c, uint32_t index, const float *bias, const float *times, const __fp16 *sc, uint32_t ys, uint8_t *lo, const uint8_t *hi, uint32_t *ids, float *wg, uint32_t M) {
+    struct sc3_steps_picks *j = &c->picks; const struct sc3_exp_layer *g = sc3_steps_exp_of(c, index); lo = (uint8_t *)(((uintptr_t)lo + 127u) & ~(uintptr_t)127u);
+    j->g = g; j->bias = bias; j->times = times; j->sc = sc; j->room = (float *)lo; j->ids = ids; j->wg = wg; j->index = index; j->ys = ys; j->wide = (g->n + 31u) & ~31u; j->M = M;
+    const size_t fit = hi > lo ? (size_t)(hi - lo) / (j->wide * 4u) : 0u; if (!fit) return -77;
+    j->places = fit < 8u ? (uint32_t)fit : 8u; j->step = M < 64u ? 1u : M < 1024u ? M / 64u : 16u; atomic_store_explicit(&j->next, 0u, memory_order_relaxed);
+    if (M == 1u || j->places == 1u || c->steps_half >> 16 & 1u) return sc3_steps_picks_share(c, 0u); /* that bit, for tests: one thread for all rows */
+    return sc3_tok_phase(c, 65u);
 }
 /* the same on one of the threads (sc3_moea_choice), which then go on with these experts */
 static int sc3_steps_pick(void *v) {
@@ -51,22 +72,22 @@ static int sc3_steps_pick(void *v) {
 /* What an SC3_STEP_ROUTE leaves for the experts' step of the same row: what they read [L] in halves, ids and weights a token [k] */
 struct sc3_steps_kept { __fp16 *x; uint32_t *ids; float *wg; };
 static struct sc3_steps_kept sc3_steps_kept_at(struct sc3_ctx *c, uint32_t area, uint32_t cap, uint32_t L, uint32_t k) { struct sc3_steps_kept t; t.x = (__fp16 *)SC3_S_PTR(c, SC3_STEPS_KEPT_OFF(c->hdr, area)); t.ids = (uint32_t *)(t.x + (size_t)cap * L); t.wg = (float *)((uint8_t *)t.ids + (((size_t)cap * k * 4u + 127u) & ~(size_t)127u)); return t; }
-/* The choice from M rows of ys scores, over s[n]. Neither this nor sc3_steps_route is inlined: their stack would add to that of the matrices, or of every other step */
-__attribute__((noinline)) static int sc3_steps_chosen(struct sc3_ctx *c, uint32_t index, const float *bias, const float *times, const __fp16 *sc, uint32_t ys, float *s, const struct sc3_steps_kept *to, uint32_t M) {
-    const struct sc3_exp_layer *g = sc3_steps_exp_of(c, index); const uint32_t N = g->n, k = g->used; int rc;
-    for (uint32_t t = 0; t < M; t++) { const __fp16 *z = sc + (size_t)t * ys; for (uint32_t i = 0; i < N; i++) s[i] = z[i];
-        const struct sc3_steps_choice u = { c, g, SC3_EXP_INDEX bias, times, s, to->ids + (size_t)t * k, to->wg + (size_t)t * k }; if ((rc = sc3_steps_choose(&u)) != 0) return rc; }
-    return 0;
-}
+#ifdef SC3_SWAP /* one token: what is missing of its experts comes from the file while the steps before theirs run. Bit 27: nothing ahead, for comparisons. Every choice forgets what a token that broke off had asked for. Not inlined, for its stack */
+__attribute__((noinline)) static int sc3_steps_ask(struct sc3_ctx *c, uint32_t index, const uint32_t *ids, uint32_t k, uint32_t M) { c->sw.asked = 0u; return M != 1u || c->steps_half >> 27 & 1u ? 0 : sc3_sw_early(&c->sw, index, ids, k); }
+#endif
+/* Not inlined, for its stack */
 __attribute__((noinline)) static int sc3_steps_route(struct sc3_ctx *c, uint32_t index, const struct sc3_steps_places *b, uint32_t M, uint32_t cap, uint32_t area) {
     const struct sc3_exp_layer *g = sc3_steps_exp_of(c, index); const struct sc3_exp_more *m = sc3_steps_exp_more_at(c->w_base, sc3_steps_head_of(c), index); const struct sc3_desc *D = c->hdr->desc; int rc; const uint64_t t0 = HAP_perf_get_qtimer_count(); uint64_t t1 = t0;
     const uint32_t N = g->n, k = g->used, L = D[m->in_desc].R, d[2] = { g->router_desc, m->in_desc }, ys[2] = { SC3_STEPS_ROW(N), L }; const float *bias = g->bias_off == SC3_STEP_NO_NORM ? NULL : (const float *)(c->arena_base[g->w_arena] + g->bias_off), *times = g->scale_off ? (const float *)(c->arena_base[g->w_arena] + g->scale_off) : NULL;
-    const struct sc3_steps_kept to = sc3_steps_kept_at(c, area, cap, L, k); __fp16 *sc = (__fp16 *)b->work, *const y[2] = { sc, to.x }; float *s = (float *)(sc + (size_t)cap * ys[0]);
-    if (SC3_STEPS_KEPT(cap, L, k) > (uint64_t)area * SC3_PP_ENG_B(c->hdr->ma_flags) || (uint8_t *)(s + N) + SC3_STEPS_ONE(sc3_steps_width(c), ys[0] > L ? ys[0] : L) > (uint8_t *)b->res) return -77;
-    if ((rc = sc3_steps_mats(c, b, d, y, ys, 2u, b->x, M, (const uint8_t *)(s + N))) != 0) return rc;
+    const struct sc3_steps_kept to = sc3_steps_kept_at(c, area, cap, L, k); __fp16 *sc = (__fp16 *)b->work, *const y[2] = { sc, to.x }; uint8_t *lo = (uint8_t *)(sc + (size_t)cap * ys[0]);
+    if (SC3_STEPS_KEPT(cap, L, k) > (uint64_t)area * SC3_PP_ENG_B(c->hdr->ma_flags) || lo + N * 4u + 256u + SC3_STEPS_ONE(sc3_steps_width(c), ys[0] > L ? ys[0] : L) > (uint8_t *)b->res) return -77;
+    if ((rc = sc3_steps_mats(c, b, d, y, ys, 2u, b->x, M, lo + N * 4u + 256u)) != 0) return rc;
     t1 = HAP_perf_get_qtimer_count();
-    if ((rc = sc3_steps_chosen(c, index, bias, times, sc, ys[0], s, &to, M)) != 0) return rc;
-    if (M == 1u) { c->steps_t[16] += (uint32_t)(t1 - t0); c->steps_t[0] += (uint32_t)(HAP_perf_get_qtimer_count() - t0); }
+    if ((rc = sc3_steps_chosen(c, index, bias, times, sc, ys[0], lo, (const uint8_t *)b->res, to.ids, to.wg, M)) != 0) return rc;
+#ifdef SC3_SWAP
+    if ((rc = sc3_steps_ask(c, index, to.ids, k, M)) != 0) return rc;
+#endif
+    { const uint32_t at = M == 1u ? 16u : 40u; const uint64_t t2 = HAP_perf_get_qtimer_count(); c->steps_t[at] += (uint32_t)(t1 - t0); c->steps_t[M == 1u ? 0u : 41u] += (uint32_t)(t2 - (M == 1u ? t0 : t1)); }
     return 0;
 }
 /* such experts' sum, M rows of L floats, normalized and made as wide as the model. tmp: room for the rows in halves */
@@ -86,6 +107,88 @@ static int sc3_steps_widen(struct sc3_ctx *c, const struct sc3_exp_layer *g, con
 #define SC3_EXP_CAP
 #define SC3_EXP_AREA
 #define SC3_EXP_M 0
+#endif
+#define SC3_EXP_EACH 8u
+/* 2 to SC3_EXP_EACH tokens whose experts are chosen, one after the other, each as a single token goes: with so few nearly every expert has one token, and expert by expert each of its matrices is a hand-off of its own.
+ * sum: NULL, or M rows of W floats: there go the sums, and b->y is left alone. 1: these sizes or formats do not stream, nothing is done. Not inlined, as sc3_steps_route */
+__attribute__((noinline)) static int sc3_steps_each(struct sc3_ctx *c, uint32_t index, const struct sc3_steps_places *b, const uint32_t d3[3], const uint32_t *ids, const float *wg, float *sum, uint32_t W, uint32_t M) {
+    const struct sc3_exp_layer *g = sc3_steps_exp_of(c, index); const uint32_t k = g->used; struct sc3_steps_places one = *b; int rc;
+    for (uint32_t t = 0; t < M; t++) { const uint32_t *lies = ids + (size_t)t * k;
+#ifdef SC3_SWAP
+        uint32_t places[32]; if ((rc = sc3_sw_places(&c->sw, index, lies, k, places)) != 0) return rc;
+        lies = places;
+#endif
+        one.x = b->x + (size_t)t * W; if (!sum) one.y = b->y + (size_t)t * W;
+        if ((rc = sc3_steps_stream(c, &one, d3, &g->stride_gate, lies, wg + (size_t)t * k, k, g->act, g->own, NULL)) != 0) return rc;
+        if (sum) memcpy(sum + (size_t)t * W, b->res - 2u * W, W * 4u); /* where the stream left it */
+    }
+    return 0;
+}
+#ifdef SC3_SWAP
+struct sc3_exps_file { struct sc3_ctx *c; const struct sc3_desc *d[3]; const uint32_t *stride; uint32_t index, first, held; uint64_t since; };
+#endif
+#ifdef SC3_PP_INT
+/* job 66: all experts of a batch in one stream (sc3_pp_exps.h) */
+/* nobody could go on: what everybody waits for goes to the host in place of the times, for steps_gen. First 0x53544C4C, passes, those that are there and spent, chunks a pass, the matrix unit's chunk, who is busy, the next expert's slot, its order and the last one that ended there; then a thread's chunk, its state and its inputs, hidden values and results */
+static void sc3_steps_exps_stuck(struct sc3_ctx *c) {
+    struct sc3_pps *o = &c->pps; int z = 0; if (!atomic_compare_exchange_strong(&o->err, &z, -38)) return;
+    uint32_t *t = c->steps_t, h = atomic_load(&o->here.v); *t++ = 0x53544C4Cu; *t++ = o->np; *t++ = h; *t++ = o->gone; *t++ = o->nc; *t++ = atomic_load(&o->hmx.v); *t++ = atomic_load(&o->busy);
+#ifdef SC3_SWAP
+    if (o->fetch && h < o->np && c->sw.h) { const struct sc3_sw_layer *y = c->sw.h->layer + ((const struct sc3_exps_file *)o->who)->index; const uint32_t s = SC3_SW_AT(&c->sw, y, map_at, uint16_t)[o->pass[h].e], no = s == SC3_SW_NONE ? 0u : SC3_SW_AT(&c->sw, y, fill_at, uint32_t)[s]; t[0] = s; t[1] = no; t[2] = c->sw.h->done[no % SC3_SW_RING]; }
+#endif
+    t += 3; for (uint32_t i = 0; i < SC3_PP_VEC; i++) { *t++ = o->th[i].c; *t++ = o->th[i].sub; *t++ = o->th[i].act << 20 | (o->th[i].hid & 1023u) << 10 | (o->th[i].out & 1023u); }
+}
+static int sc3_steps_exps_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) {
+    struct sc3_pps *o = &c->pps; uint64_t last; int rc; const int hmx = tid == SC3_PP_VEC;
+    if (hmx && HAP_compute_res_hmx_lock(c->vtcm_rctx) != 0) { sc3_pps_fail(o, -42); return -42; }
+    last = HAP_perf_get_qtimer_count(); SC3_CALM_ON;
+    for (;;) {
+        rc = sc3_pps_poll(o, r, tid);
+        SC3_CALM(rc, last, sc3_steps_exps_stuck(c));
+        const uint64_t n = HAP_perf_get_qtimer_count(); if (rc == 1) { last = n; continue; }
+        if (rc != 0) break;
+        if (n - last > SC3_PP_STALL) sc3_steps_exps_stuck(c);
+        SC3_YIELD(); asm volatile("pause(#64)");
+    }
+    if (hmx) HAP_compute_res_hmx_unlock(c->vtcm_rctx);
+    if (rc < 0 && !hmx && sc3_moeo_drain(r)) return -41;
+    return rc < 0 ? rc : 0;
+}
+#define SC3_EXPS 1
+#else
+static int sc3_steps_exps_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) { return -77; }
+#endif
+#ifdef SC3_EXPS /* a test defines it with a stream of its own */
+#ifndef SC3_EXPS_LEAST
+#define SC3_EXPS_LEAST 32u /* tokens of a batch: with fewer most experts have one, whose packed weights are faster past the vector threads */
+#endif
+#ifdef SC3_SWAP
+/* the stream's way to experts that come from the file: struct sc3_pps, fetch and spent */
+static int sc3_exps_fetch(void *who, uint32_t p, uint64_t w[3]) {
+    struct sc3_exps_file *f = who; struct sc3_ctx *c = f->c; const uint32_t e = c->pps.pass[p].e; uint32_t slot = 0u; int rc = sc3_sw_try(&c->sw, f->index, e, &slot); if (rc == SC3_SW_E_FULL && f->held) rc = 1;
+    if (rc == 1) { const uint64_t n = SC3_SW_NOW(); if (!f->since) f->since = n; return n - f->since > SC3_SW_WAIT ? SC3_SW_E_LATE : 1; } if (rc) return rc;
+    if (f->since) { const uint64_t t = SC3_SW_NOW() - f->since; c->sw.h->waits++; c->sw.h->waited += t; c->steps_t[47] += (uint32_t)t; f->since = 0u; }
+    for (uint32_t m = f->first; m < 3u; m++) if ((rc = sc3_moe_slice_va(c, f->d[m], (uint64_t)slot * f->stride[m], &w[m])) != 0) return rc;
+    f->held++; return 0;
+}
+static void sc3_exps_spent(void *who, uint32_t p) { struct sc3_exps_file *f = who; const struct sc3_pps *o = &f->c->pps; f->held--; if (p + 1u == o->np || o->pass[p + 1u].e != o->pass[p].e) sc3_sw_past(&f->c->sw, f->index, o->pass[p].e); }
+#endif
+/* at[e]: the end of expert e's tokens in list. tab to end: room for the passes. 1: these sizes or formats go expert by expert. Not inlined, for its stack */
+__attribute__((noinline)) static int sc3_steps_exps(struct sc3_ctx *c, const struct sc3_exp_layer *g, uint32_t index, int file, uint32_t W, const __fp16 *x, const uint32_t *list, const float *wgt, const uint32_t *at, float *sum, uint8_t *tab, const uint8_t *end) {
+    const struct sc3_desc *D = c->hdr->desc, *d[3] = { &D[SC3_STEPS_FIRST(g)], &D[g->up_desc], &D[g->down_desc] }; const uint32_t stride[3] = { g->stride_gate, g->stride_up, g->stride_down }; struct sc3_pps *o = &c->pps; int rc;
+    if ((c->steps_half ^ SC3_STEPS_HALF) >> c->steps_kind & 1u) return 1; /* in half precision for a test */
+    memset(o, 0, sizeof *o); o->vtcm = c->vtcm_base; o->W = W; o->F = d[0]->R; o->own = sc3_steps_own(c, g->own, o->F); o->act = g->act; for (uint32_t m = 0; m < 3u; m++) o->mode[m] = d[m]->mode;
+    if (d[0]->K != W || d[1]->K != W || d[2]->R != W || d[2]->K != o->F || sc3_pps_plan(o, c->vtcm_size) != 0) return 1;
+    o->x = x; o->sum = sum; o->list = list; o->wgt = wgt; o->pass = (struct sc3_pps_pass *)(((uintptr_t)tab + 127u) & ~(uintptr_t)127u);
+    for (uint32_t e = 0, p = 0; e < g->n; p = at[e++]) { uint64_t w[3] = { 0, 0, 0 }; if (at[e] == p) continue;
+        for (uint32_t m = g->act == SC3_ACT_RELU2; m < 3u && !file; m++) if ((rc = sc3_moe_slice_va(c, d[m], (uint64_t)e * stride[m], &w[m])) != 0) return rc;
+        for (uint32_t f = p; f < at[e]; f += o->P) { struct sc3_pps_pass *q = o->pass + o->np++; if ((const uint8_t *)(q + 1) > end) return -77; *q = (struct sc3_pps_pass){ { w[0], w[1], w[2] }, f, at[e] - f < o->P ? at[e] - f : o->P, e, 0u }; } }
+#ifdef SC3_SWAP
+    struct sc3_exps_file from = { c, { d[0], d[1], d[2] }, stride, index, g->act == SC3_ACT_RELU2, 0u, 0u }; if (file) { o->fetch = sc3_exps_fetch; o->spent = sc3_exps_spent; o->who = &from; }
+#endif
+    if ((rc = sc3_pps_reset(o)) != 0) return rc;
+    c->last_act_mode = 0u; return sc3_tok_phase(c, 66u);
+}
 #endif
 static int sc3_steps_exp(struct sc3_ctx *c, uint32_t index, const struct sc3_steps_places *b, uint8_t *work, uint32_t M, uint32_t cap SC3_EXP_AREA) {
     const struct sc3_exp_layer *g = sc3_steps_exp_of(c, index); const struct sc3_desc *D = c->hdr->desc; int rc;
@@ -109,13 +212,13 @@ static int sc3_steps_exp(struct sc3_ctx *c, uint32_t index, const struct sc3_ste
     if (!SC3_EXP_M && M == 1u && !(c->steps_half >> 20 & 1u) && (size_t)(cap - 1u) * W >= SC3_MOEA_SCORES(N)) { /* floats where a batch has its sums: the router's own input, then the scores */
         struct sc3_steps_choice u = { c, g, SC3_EXP_INDEX bias, times, sum + W, ids, wg }; struct sc3_moea_choice h = { .pick = sc3_steps_pick, .u = &u, .mode = D[g->router_desc].mode, .n = N, .xh = g->router_norm ? x : NULL, .x = sum, .scores = u.s };
         if ((rc = sc3_moe_slice_va(c, &D[g->router_desc], 0, &h.w)) != 0 || (rc = sc3_steps_stream(c, b, d3, &g->stride_gate, NULL, NULL, k, g->act, g->own, &h)) != 1) return rc; }
-    const uint64_t t0 = HAP_perf_get_qtimer_count();
+    const uint64_t t0 = HAP_perf_get_qtimer_count(); uint64_t tb = t0;
     if (!SC3_EXP_M) { const uint32_t ys = SC3_STEPS_ROW(N); if ((rc = sc3_steps_mats(c, b, &g->router_desc, &sc, &ys, 1u, g->router_norm ? x : b->x, M, work + SC3_EXP_WORK(cap, W, F, N, k))) != 0) return rc; } /* a token: the shorter way for small matrices */
     if (M == 1u) c->steps_t[16] += (uint32_t)(HAP_perf_get_qtimer_count() - t0);
-    memset(at, 0, (N + 1u) * 4u); float *s = (float *)(at + ((N + 32u) & ~31u)); /* a token's scores; not on the stack, of which a thread has 16 KB */
-    for (uint32_t t = 0; t < M; t++) { const __fp16 *z = sc + (size_t)t * SC3_STEPS_ROW(N); for (uint32_t i = 0; i < N; i++) s[i] = z[i];
-        const struct sc3_steps_choice u = { c, g, SC3_EXP_INDEX bias, times, s, ids + (size_t)t * k, wg + (size_t)t * k }; if (!SC3_EXP_M && (rc = sc3_steps_choose(&u)) != 0) return rc;
-        for (uint32_t j = 0; j < k; j++) at[ids[(size_t)t * k + j] + 1u]++; }
+    SC3_EXP_T(40); memset(at, 0, (N + 1u) * 4u);
+    if (!SC3_EXP_M && (rc = sc3_steps_chosen(c, index, bias, times, sc, SC3_STEPS_ROW(N), (uint8_t *)(at + ((N + 32u) & ~31u)), (const uint8_t *)b->res, ids, wg, M)) != 0) return rc; /* scores not on the stack, of which a thread has 16 KB */
+    SC3_EXP_T(41); if (M > 1u) c->steps_t[49]++;
+    for (size_t i = 0; i < (size_t)M * k; i++) at[ids[i] + 1u]++;
     if (M == 1u) { c->steps_t[0] += (uint32_t)(HAP_perf_get_qtimer_count() - t0); const uint32_t *lies = ids;
 #ifdef SC3_SWAP
         uint32_t places[32]; if ((rc = sc3_sw_places(&c->sw, index, ids, k, places)) != 0) return rc;
@@ -126,34 +229,54 @@ static int sc3_steps_exp(struct sc3_ctx *c, uint32_t index, const struct sc3_ste
             if (m && !rc) return sc3_steps_widen(c, g, m, b, b->res - 2u * W, x, 1u); /* where the stream left the sum */
 #endif
             return rc; } }
+    else if (M <= SC3_EXP_EACH && !(c->steps_half >> 15 & 1u) && (rc = sc3_steps_each(c, index, b, d3, ids, wg, SC3_EXP_M ? sum : NULL, W, M)) != 1) { /* that bit, for tests: as many tokens go */
+#ifdef SC3_STEPS_MULTI
+        if (m && !rc) return sc3_steps_widen(c, g, m, b, sum, x, M);
+#endif
+        return rc; }
     for (uint32_t e = 0; e < N; e++) at[e + 1u] += at[e]; /* at[e]: the first place of expert e; while sorting, its next one */
 #ifdef SC3_SWAP
     const int sw = sc3_sw_on(&c->sw, index); if (sw) sc3_sw_begin(&c->sw, index, at);
+#define SC3_EXPS_FILE sw
 #define SC3_EXP_LEAVE(rc) do { if (sw) sc3_sw_end(&c->sw, index); return rc; } while (0)
 #else
+#define SC3_EXPS_FILE 0
 #define SC3_EXP_LEAVE(rc) return rc
 #endif
     for (uint32_t t = 0; t < M; t++) for (uint32_t j = 0; j < k; j++) { const uint32_t p = at[ids[(size_t)t * k + j]]++; list[p] = t; lw[p] = wg[(size_t)t * k + j]; }
     if ((rc = sc3_steps_rows(c, SC3_PPC_CLEAR, W, M, NULL, NULL, NULL, NULL, sum)) != 0) SC3_EXP_LEAVE(rc);
-    for (uint32_t e = 0, p = 0; e < N; p = at[e++]) { const uint32_t n = at[e] - p; if (!n) continue; /* at[e] is now the end of e */
+    /* at[e] is now the end of e */
+#ifdef SC3_EXPS
+    if (M >= SC3_EXPS_LEAST && !(c->steps_half >> 18 & 1u)) { SC3_EXP_T(46); if ((rc = sc3_steps_exps(c, g, index, SC3_EXPS_FILE, W, b->x, list, lw, at, sum, (uint8_t *)ga, (const uint8_t *)dn)) < 0) SC3_EXP_LEAVE(rc); /* that bit, for tests: expert by expert */
+        SC3_EXP_T(43); if (!rc) { for (uint32_t e = 0, p = 0; e < N; p = at[e++]) c->steps_t[48] += at[e] != p; goto summed; } }
+#endif
+    for (uint32_t e = 0, p = 0; e < N; p = at[e++]) { const uint32_t n = at[e] - p; if (!n) continue;
+        SC3_EXP_T(46); if (M > 1u) c->steps_t[48]++;
         uint32_t lies = e;
 #ifdef SC3_SWAP
         if (sw && (rc = sc3_sw_next(&c->sw, index, e, &lies)) != 0) SC3_EXP_LEAVE(rc);
+        SC3_EXP_T(47);
 #endif
         const __fp16 *in = M == 1u ? b->x : x; struct sc3_desc dg = D[SC3_STEPS_FIRST(g)], du = D[g->up_desc], dd = D[g->down_desc]; dg.blob_off += lies * g->stride_gate; du.blob_off += lies * g->stride_up; dd.blob_off += lies * g->stride_down;
         if (M > 1u && (rc = sc3_steps_rows(c, SC3_PPC_TAKE, W, n, b->x, x, list + p, NULL, NULL)) != 0) SC3_EXP_LEAVE(rc);
-        if ((rc = sc3_steps_gated(c, b, &dg, &du, in, ga, up, n, g->act, g->own)) != 0 || (rc = sc3_steps_mat_at(c, b, &dd, up, dn, n, 0)) != 0 ||
-            (rc = sc3_steps_rows(c, SC3_PPC_GIVE, W, n, dn, NULL, list + p, lw + p, sum)) != 0) SC3_EXP_LEAVE(rc);
+        SC3_EXP_T(42); if ((rc = sc3_steps_gated(c, b, &dg, &du, in, ga, up, n, g->act, g->own)) != 0) SC3_EXP_LEAVE(rc);
+        SC3_EXP_T(43); if ((rc = sc3_steps_mat_at(c, b, &dd, up, dn, n, 0)) != 0) SC3_EXP_LEAVE(rc);
+        SC3_EXP_T(44); if ((rc = sc3_steps_rows(c, SC3_PPC_GIVE, W, n, dn, NULL, list + p, lw + p, sum)) != 0) SC3_EXP_LEAVE(rc);
+        SC3_EXP_T(45);
 #ifdef SC3_SWAP
         if (sw) sc3_sw_past(&c->sw, index, e);
 #endif
     }
+#ifdef SC3_EXPS
+summed:
+#endif
 #ifdef SC3_SWAP
     if (sw) sc3_sw_end(&c->sw, index);
 #endif
 #undef SC3_EXP_LEAVE
 #ifdef SC3_STEPS_MULTI
-    if (m) return sc3_steps_widen(c, g, m, b, sum, x, M);
+    if (m) rc = sc3_steps_widen(c, g, m, b, sum, x, M); else
 #endif
-    return sc3_steps_rows(c, SC3_PPC_HALF, W, M, NULL, b->y, NULL, NULL, sum);
+    rc = sc3_steps_rows(c, SC3_PPC_HALF, W, M, NULL, b->y, NULL, NULL, sum);
+    SC3_EXP_T(46); return rc;
 }

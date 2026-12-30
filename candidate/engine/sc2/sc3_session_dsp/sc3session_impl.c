@@ -451,6 +451,7 @@ static uint64_t sc3_tile_bytes(uint32_t mode) {
 #ifdef SC3_QWEN4_PLE
 #include "sc3_qwen4_ple.h"
 #endif
+#include "sc3_steps_ahead.h"
 #ifdef SC3_FMT_DESC
 #define SC3_PREP_MODE(h, i, m) ((h)->desc[i].mode)
 #else
@@ -901,7 +902,7 @@ struct sc3_ctx {
 #ifdef SC3_TWO_STAGE
     struct sc3_ts *ts; struct sc3_ts_file ts_head; uint32_t ts_k, ts_id, ts_rows, ts_whole, ts_top; float ts_far; /* job kind 57; ts_rows: rows of the running request that have been answered so */
 #endif
-    struct sc3_ppm ppm; struct sc3_ppl ppl; struct sc3_pph pph; struct sc3_ppa ppa; struct sc3_ppx ppx; struct sc3_ppe ppe; SC3_STEPS_CTX
+    struct sc3_ppm ppm; struct sc3_ppl ppl; struct sc3_pph pph; struct sc3_ppa ppa; struct sc3_ppx ppx; struct sc3_ppe ppe; SC3_STEPS_CTX SC3_STEPS_EARLY_CTX
 #if defined SC3_PP_SMALL && defined SC3_PP_INT
     struct sc3_pxf pxf; uint32_t pxf_on; /* job kind 52 runs pxf instead of ppx */
     uint32_t few_users[SC3_MOEF_M + 1u]; /* a request's experts by the number of its tokens that chose them; [0]: layers */
@@ -1391,7 +1392,7 @@ static int sc3_tok_share(struct sc3_ctx *c, uint32_t kind, dma_ring *r, uint32_t
     if (kind == 56u) return sc3_moeo_drain(r); /* sc3_ahead_drain */
 #endif
     if (kind == 52u) return sc3_pp_mat_share(c, r, tid);
-    if (kind == 53u) return sc3_pp_ie_share(c, r, tid); SC3_STEPS_SHARE
+    if (kind == 53u) return sc3_pp_ie_share(c, r, tid); SC3_STEPS_EARLY_SHARE SC3_STEPS_SHARE
 #ifdef SC3_DFLASH2
     if (kind == 55u) return sc3_df2_share(c, r, tid);
 #endif

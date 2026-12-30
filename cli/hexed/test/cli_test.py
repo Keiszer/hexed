@@ -174,7 +174,7 @@ drafter(X, 'own'); x = seen(X+'/M.gguf'); check('its own first', x[1] == X+'/own
 os.mkdir(a2+'/up--mod'); shutil.move(a2+'/M.gguf', a2+'/up--mod/M.gguf'); check('a model one folder down', seen(a2+'/up--mod/M.gguf')[1] == a1+'/zebra.df2'); json.dump({'model': 7, 'from': [None, {}], 'files': {'x': 3, 'y': {'drafter': 1, 'for': []}}}, open(a1+'/hexed-origin.json', 'w')); check('a note full of nonsense', seen(a2+'/up--mod/M.gguf')[1] is None and seen(a1+'/M.gguf')[1] == a1+'/zebra.df2')
 d, g = lay('other', q3, M=151936); x = seen(g); check('drafters are for Quasar only', x[1] is None and 'draft' not in x[2], x)
 v = values('-m', m); check('no guessing from the text by itself', v['draft-text'] == (False, 'built-in'), v.get('draft-text')); v = values('-m', m, '--draft-text'); check('guessing from the text', v['draft-text'] == (True, 'flag'), v.get('draft-text'))
-r = run('config', 'show', '-m', q3, '--draft-text'); check('no guessing for Qwen3', r[0] == 0 and 'draft-text is ignored' in r[2], r)
+r = run('config', 'show', '-m', q3, '--draft-text'); check('guessing from the text for Qwen3', r[0] == 0 and 'draft-text is ignored' not in r[2], r)
 refused('level for loading', 'load-power-mode', 'config', 'show', '--load-power-mode', 'zz')
 r = run('config', 'show', '-m', q3, '--config', conf({'args': {'ctx-size': 65536, 'ubatch-size': 4096, 'table': 't'}})); check('values for all models are adapted', r[0] == 0 and r[2].count('instead of') == 1 and 'no engram' in r[2] and ' 40960 ' in r[1], r)
 refused('an entry for this model is not', 'does not fit this model', 'config', 'show', '-m', q3, '--config', conf({'models': {'q3.gguf': {'args': {'ctx-size': 65536}}}}))

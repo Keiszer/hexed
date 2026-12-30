@@ -27,18 +27,18 @@ static void sc3_code_ahead(uint32_t step, uint32_t part) {
         att[] = { { AT(sc3_ppe_score_reset), 100, SC3_BY(91, 93) }, /* sc3_ppe_mat_poll sc3_ppe_share hk_pair */
                   { AT(sc3_ppe_score_reset), 0, 24 }, /* sc3_ppe_score_poll hk_queries */
                   { AT(sc3_ppa_reset), 0, 96 }, { AT(sc3_ppa_reset), 96, 96 }, { AT(sc3_ppa_reset), 192, SC3_BY(195, 203) }, /* sc3_ppa_poll_lists step matrix plan_blocks ai_soft ai_gate ai_group list_load list_tile plan_sets */
-                  { AT(sc3_ppx_reset), 0, SC3_ALL(135, 126) } }, /* sc3_pxf_poll sc3_pxf_reset hmx_int push_chunk feed act_share */
+                  { AT(sc3_ppx_reset), 0, SC3_ALL(140, 131) } }, /* sc3_pxf_poll sc3_pxf_reset sc3_pxf_reset_any hmx_int push_chunk feed act_share */
         ex[] = { { AT(sc3_moef_poll), 0, 64 }, { AT(sc3_moef_poll), 64, 66 }, /* sc3_moef_poll sc3_moef_step stage_few router_few swiglu_few sc3_moef_run */
                  { AT(sc3_moeu_gu_strip), 0, 26 }, /* sc3_moeu_gu_strip sc3_moeu_gu_mul sc3_moeu_x sc3_moeu_h sc3_moeu_gu sc3_moeu_dn */
                  { AT(sc3_moeo_pick), 0, 10 } }, /* sc3_moeo_pick */
         gdn[] = { { AT(sc3_ppl_reset), 0, SC3_BY(32, 33) }, /* sc3_ppl_reset sc3_ppl_poll prepare early_load early_set next_load */
-                  { AT(sc3_pxf_reset), 0, SC3_BY(SC3_ALL(98, 96), 99) }, /* sc3_pxf_poll act_share few_to few_ask few_unit */
+                  { AT(sc3_pxf_reset), 0, SC3_BY(SC3_ALL(104, 102), 105) }, /* sc3_pxf_poll act_share few_to few_ask few_unit */
                   { AT(sc3_ib_752), 0, 161 }, /* sc3_ib_752 sc3_ib_756 sc3_ib_753 */
                   { AT(sc3_qk_bytes), SC3_BY(SC3_ALL(176, 158), SC3_ALL(170, 151)), SC3_BY(75, 65) }, /* ib_strips_756 sc3_qk_bytes_few sc3_qk_bytes_kept ib_few_752 ib_kept_752 ib_few_753 */
                   { AT(sc3_ppl_ba_side), 0, SC3_BY(34, 35) }, /* sc3_ppl_ba_side sc3_ppl_tiles */
-                  { AT(sc3_ppl_conv_few), 0, SC3_BY(SC3_ALL(71, 42), SC3_ALL(74, 52)) }, /* sc3_ppl_conv_few norms_few sc3_ppl_conv_ahead sc3_ppl_coef */
+                  { AT(sc3_ppl_conv_few), 0, SC3_BY(SC3_ALL(112, 42), SC3_ALL(74, 52)) }, /* sc3_ppl_conv_few norms_few sc3_ppl_conv_ahead sc3_ppl_coef */
                   { AT(sc3_ppg_poll), 0, 38 }, /* sc3_ppg_poll */
-                  { AT(sc3_ppg_poll), 88, SC3_BY(45, 48) } }; /* few_in few_mid */
+                  { AT(sc3_ppg_poll), SC3_BY(SC3_ALL(132, 88), 88), SC3_BY(SC3_ALL(83, 45), 48) } }; /* few_in4 few_mid4 */
 #undef AT
     static const struct { const struct sc3_code *p; uint32_t n; } all[] = { { NULL, 0 }, { mix, sizeof mix / sizeof *mix }, { att, sizeof att / sizeof *att }, { ex, sizeof ex / sizeof *ex }, { gdn, sizeof gdn / sizeof *gdn } };
     if (step > SC3_CODE_GDN || part >= all[step].n) return;

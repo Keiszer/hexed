@@ -15,16 +15,16 @@ Y
   bld $n/t $O/$n/sc3_pp_mat.c || { echo "$n DOES NOT BUILD"; return; }
   for s in $(seq 1 12); do for c in "5 2048 12288 720 0x750800" "6 4096 2048 1088 ${GAP:+0x7F0000}${GAP:-0x620000}"; do c=${c/%0x7F00001/0x7F0000}; x=$(${CALM:-} timeout 30 $n/t $c $s || echo "FAIL ended"); grep -q FAIL <<< "$x" && { echo "$n caught: $(head -1 <<< "$x")"; return; }; done; done; echo "$n MISSED"; }; export -f bug
 r=$(cat <<'L' | tr '\n' '\0' | xargs -0 -P 4 -I{} bash -c 'bug "$1"' _ {}
-place~GETF(&o->mul) >= few_free(o, s / 2u)~1
-place-one~GETF(&o->mul) >= few_free(o, s / 2u)~GETF(&o->mul) + 1u >= few_free(o, s / 2u)
-half~GETF(&o->ready[p + n]) == 2u~GETF(&o->ready[p + n]) >= 1u
-inputs~ || GETF(&o->acts) < (o->m->M + 1u) / 2u) return 0;~) return 0;
+place~GETF(&o->mul) >= few_free(o, s / o->q)~1
+place-one~GETF(&o->mul) >= few_free(o, s / o->q)~GETF(&o->mul) + 1u >= few_free(o, s / o->q)
+half~GETF(&o->ready[p + n]) == o->q~GETF(&o->ready[p + n]) >= 1u
+inputs~ || GETF(&o->acts) < o->na) return 0;~) return 0;
 unmultiplied~u >= o->nu || GETF(&o->mul) < le(o->np, (u + 1u) * o->ps)~u >= o->nu || GETF(&o->mul) < le(o->np, u * o->ps)
 unloaded~if ((rc = few_to(o, r, tid, o->th[tid].wq[b]))) return rc;~
 side-early~GETF(&o->loaded) == SC3_PXF_T && ~
 wrap~(!n || few_place(o, p + n) == few_place(o, p) + n) && ~
-early-count~few_unpack(o, tid, b, s); few_add(&o->ready[s / 2u]);~few_add(&o->ready[s / 2u]); few_unpack(o, tid, b, s);
-no-acquire~GETF(&o->ready[p + n]) == 2u~atomic_load_explicit(&o->ready[p + n], memory_order_relaxed) == 2u
+early-count~few_unpack(o, tid, b, s); few_add(&o->ready[s / o->q]);~few_add(&o->ready[s / o->q]); few_unpack(o, tid, b, s);
+no-acquire~GETF(&o->ready[p + n]) == o->q~atomic_load_explicit(&o->ready[p + n], memory_order_relaxed) == o->q
 no-acquire-2~u >= o->nu || GETF(&o->mul)~u >= o->nu || atomic_load_explicit(&o->mul, memory_order_relaxed)
 no-acquire-3~GETF(&o->mul) >= few_free~atomic_load_explicit(&o->mul, memory_order_relaxed) >= few_free
 buffer~k = o->th[tid].nload % SC3_PXF_NRAW;~k = o->th[tid].nload & 1u;
@@ -32,6 +32,16 @@ unit-twice~while (!atomic_compare_exchange_weak_explicit(&o->unit, &u, u + 1u, m
 ends-early~return atomic_load_explicit(&o->unit, memory_order_relaxed) < o->nu || ~return 
 L
 ); echo "$r"; [ $(grep -c ' caught' <<< "$r") = 15 ] || fail=1
+# in half precision a strip stands alone (the general engine's attention and GDN), inputs by DMA or through the cache
+h=$(for m in 1 2 3 5 8; do for f in 408 552 720 1088; do for s in 1 2 3; do echo "$m 2048 12288 $f 0x800000 $s"; echo "$m 4096 2048 $f 0x800000 $s"; done; done; done | xargs -P ${JOBS:-4} -I{} bash -c 'echo "{}: $(HALF=1 timeout 100 ./good {} || echo "FAIL ended")"'); grep -v PASS <<< "$h"; n=$(grep -c PASS <<< "$h"); echo "in half precision: $n of 120 right"; [ $n = 120 ] || fail=1
+export HALF=1; r=$(cat <<'L' | tr '\n' '\0' | xargs -0 -P 4 -I{} bash -c 'bug "$1"' _ {}
+h-ready~GETF(&o->ready[p + n]) == o->q~1
+h-place~GETF(&o->mul) >= few_free(o, s / o->q)~1
+h-ones~if (!tid && o->q == 1u) few_ones(o);~
+h-rest~GETF(&o->acts) < o->na) return 0;~GETF(&o->acts) < (o->m->M + 1u) / 2u) return 0;
+h-unloaded~if ((rc = few_to(o, r, tid, o->th[tid].wq[b]))) return rc;~
+L
+); echo "$r"; [ $(grep -c ' caught' <<< "$r") = 5 ] || fail=1; unset HALF
 export GAP=1; r=$(cat <<'L' | tr '\n' '\0' | xargs -0 -P 4 -I{} bash -c 'bug "$1"' _ {}
 g-early~ && GETF(&o->mul) >= o->ns) { o->th[tid].sent~) { o->th[tid].sent
 g-almost~GETF(&o->mul) >= o->ns) { o->th[tid].sent~GETF(&o->mul) + 1u >= o->ns) { o->th[tid].sent

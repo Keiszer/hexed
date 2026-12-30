@@ -8,6 +8,7 @@
  *   without it y waits, and the next step's y is added to it before that one's own SC3_STEP_ADD (SC3_STEP_SUM: no operation, norm_out of what waits).
  * SC3_STEP_OUT, only as the last record and only with SC3_MA_FLAG_HEAD: norm_in for SC3_OP_QWEN4_HEAD, before the output matrix (header: head_desc, vocab x width). No request runs it as a step.
  * Needs sc3_session_layout.h before it. Everything here is plain C for both sides. */
+#include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
 #include "sc3_kv_rows.h"
@@ -15,6 +16,7 @@
 #ifdef __hexagon__
 #include "sc3_pp_norm.h"
 #include "sc3_pp_elem.h"
+#include "sc3_pp_exps.h"
 #include "sc3_pp_att.h"
 #ifdef SC3_STEPS_MULTI
 #include "sc3_pp_rows.h"
@@ -43,11 +45,11 @@ enum { SC3_STEP_GDN = 1, SC3_STEP_FA, SC3_STEP_MOE, SC3_STEP_SUM, SC3_STEP_DENSE
 /* ticks of a batch request spent in feed-forward layers of one token, u32 each at SC3_PP_USE_OFF: choosing experts, before the stream, its phases (inputs, gate and up, products, down), after it, how many layers;
  * from 8 on in attention layers of one token: input matrices, before the threads, norms and turning, storing, pieces of the cache, joining, output matrix, how many layers;
  * 16: of the choice of experts, the matrix */
-#ifdef SC3_STEPS_KNOWS_MORE
-#define SC3_STEPS_TIMES   40u /* 33: of one token, choosing the rows attention reads; from 34 on DeltaProduct of one token: input matrices, beta to convolution, state step, norm and gate, output matrix, how many layers */
-#else
-#define SC3_STEPS_TIMES   33u /* 17: of 12, how long a thread waited for data; 18: between two steps; of steps with an input from the host 19: the gate matrix, 20: the product, 21: the down matrix, 22: how many; 23 to 32: head_t */
-#endif
+#define SC3_STEPS_TIMES   58u /* 33: of one token, choosing the rows attention reads; from 34 on DeltaProduct of one token: input matrices, beta to convolution, state step, norm and gate, output matrix, how many layers;
+ * from 40 on layers of experts of MORE than one token: the matrices before the choice, the choice, rows taken, gate and up, down, rows given, sorting and sums, waiting for the model file, how many experts, how many layers;
+ * from 50 on attention of MORE than one token: choosing the rows, input matrices, attention itself, output matrix, how long a thread waited for the cache; with test bit 26 different rows that 32 neighbours read, how many such groups; how many layers;
+ * 17: of 12, how long a thread waited for data; 18: between two steps; of steps with an input from the host 19: the gate matrix, 20: the product, 21: the down matrix, 22: how many; 23 to 32: head_t */
+#define SC3_STEPS_OF_BATCH 40u
 #define SC3_STEP_NO_NORM  0xFFFFFFFFu
 struct sc3_steps_tab { uint16_t at, n; }; /* rows from 128 at in arena 0 on */
 #ifdef SC3_STEPS_KNOWS_MORE /* the same bytes: `more` is 0 in all other tables, and a library that does not know it finds more than 64 experts used */
@@ -349,7 +351,7 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
     return waits ? 100 * ((int)n - 1) + 10 : 0;
 }
 /* the places in sc3session_impl.c where steps come in; nothing without SC3_STEPS (sc3_session_layout.h) */
-#define SC3_STEPS_DECL       static int sc3_steps_share(struct sc3_ctx *c, uint32_t kind, uint32_t tid); static int sc3_steps_att_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid); static int sc3_steps_gdn_share(struct sc3_ctx *c, uint32_t kind, dma_ring *r, uint32_t tid); static int sc3_steps_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint32_t pos, uint32_t *at); \
+#define SC3_STEPS_DECL       static int sc3_steps_share(struct sc3_ctx *c, uint32_t kind, uint32_t tid); static int sc3_steps_picks_share(struct sc3_ctx *c, uint32_t tid); static int sc3_steps_exps_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid); static int sc3_steps_att_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid); static int sc3_steps_gdn_share(struct sc3_ctx *c, uint32_t kind, dma_ring *r, uint32_t tid); static int sc3_steps_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint32_t pos, uint32_t *at); \
                              static int32_t sc3_steps_range(const struct sc3_ctx *c, uint32_t first, uint32_t n, uint32_t pos); static void sc3_steps_batch(struct sc3_ctx *c, const struct sc3_req *req, struct sc3_rsp *rsp); static int sc3_steps_head_in(struct sc3_ctx *c, float *x);
 #ifdef SC3_SWAP
 #define SC3_STEPS_BLK        | SC3_MA_FLAG_STEPS | SC3_MA_FLAG_SWAP
@@ -378,7 +380,9 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
 #define SC3_STEPS_MORE_CTX
 #define SC3_STEPS_DP_NEAR
 #endif
-#define SC3_STEPS_CTX        SC3_STEPS_MORE_CTX struct sc3_ppn ppn; struct sc3_ppc ppc; struct sc3_ppt ppt; struct sc3_moea ffn; struct sc3_mats mats; struct sc3_ppd ppd; SC3_SWAP_CTX uint32_t steps_half, steps_kind, steps_t[SC3_STEPS_TIMES], head_t[10] /* the output matrix of the last token: each thread's ticks, then its address */; /* K of a batch request: a bit for every SC3_STEP_* whose matrices are multiplied in halves, not in integers; bit 20, for tests: experts are chosen in a step of its own, and padding is loaded; the step at work */
+/* job 65: the experts of M rows of ys scores. A thread takes `step` rows at a time from `next`, and has room for the scores of one, `wide` floats, at room + its number x wide; threads from `places` on have none and do nothing */
+struct sc3_steps_picks { const struct sc3_exp_layer *g; const float *bias, *times; const __fp16 *sc; float *room; uint32_t *ids; float *wg; uint32_t index, ys, wide, places, step, M; atomic_uint next; };
+#define SC3_STEPS_CTX        SC3_STEPS_MORE_CTX struct sc3_steps_picks picks; struct sc3_ppn ppn; struct sc3_ppc ppc; struct sc3_pps pps; struct sc3_ppt ppt; struct sc3_moea ffn; struct sc3_mats mats; struct sc3_ppd ppd; SC3_SWAP_CTX uint32_t steps_half, steps_kind, steps_t[SC3_STEPS_TIMES], head_t[10] /* the output matrix of the last token: each thread's ticks, then its address */; /* K of a batch request: a bit for every SC3_STEP_* whose matrices are multiplied in halves, not in integers; bit 16, for tests: one thread chooses the experts of a batch; bit 20: experts are chosen in a step of its own, and padding is loaded; the step at work */
 /* the output matrix: its address (sess_gemv_qk_add) and each thread's ticks (sc3_qk_share) */
 #define SC3_STEPS_HEAD_JOB   if (top) { c->head_t[8] = (uint32_t)c->qk_job.w; c->head_t[9] = (uint32_t)(c->qk_job.w >> 32); }
 #define SC3_STEPS_HEAD_T0    const uint64_t head_t0 = HAP_perf_get_qtimer_count();
@@ -389,8 +393,8 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
 #else
 #define SC3_STEPS_FIVE
 #endif
-#define SC3_STEPS_SHARE      SC3_STEPS_FIVE if (kind == 64u || kind == 59u) return sc3_steps_share(c, kind, tid); if (kind == 58u) return sc3_steps_att_share(c, r, tid); if (kind == 60u) return sc3_moea_worker(&c->ffn, r, tid); if (kind == 63u) { SC3_STEPS_DP_NEAR return sc3_mats_worker(&c->mats, r, tid); } if (kind == 61u || kind == 62u) return sc3_steps_gdn_share(c, kind, r, tid);
-#define SC3_STEPS_POOL(k)    || ((k) >= 58u && (k) <= 64u) /* the pool's threads take part in them; 56 is sc3_ahead_drain, 57 the output layer in two stages */
+#define SC3_STEPS_SHARE      SC3_STEPS_FIVE if (kind == 65u) return sc3_steps_picks_share(c, tid); if (kind == 66u) return sc3_steps_exps_share(c, r, tid); if (kind == 64u || kind == 59u) return sc3_steps_share(c, kind, tid); if (kind == 58u) return sc3_steps_att_share(c, r, tid); if (kind == 60u) return sc3_moea_worker(&c->ffn, r, tid); if (kind == 63u) { SC3_STEPS_DP_NEAR return sc3_mats_worker(&c->mats, r, tid); } if (kind == 61u || kind == 62u) return sc3_steps_gdn_share(c, kind, r, tid);
+#define SC3_STEPS_POOL(k)    || ((k) >= 58u && (k) <= 66u) /* the pool's threads take part in them; 56 is sc3_ahead_drain, 57 the output layer in two stages */
 #define SC3_STEPS_RANGE      if (SC3_STEPS_ON(hdr)) return sc3_steps_range(c, first, n, pos);
 #define SC3_STEPS_OR(run)    SC3_STEPS_ON(c->hdr) ? sc3_steps_run(c, first, n, pos, at) : run
 #define SC3_STEPS_BATCH      if (SC3_STEPS_ON(c->hdr)) sc3_steps_batch(c, &req, &rsp); else

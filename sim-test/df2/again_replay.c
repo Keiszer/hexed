@@ -8,6 +8,7 @@
 #include <math.h>
 enum { DR_M = 8 };
 static struct { uint32_t most; } dr = { 5 }; static struct { void *v; } he; static int he_vocab_is_eog(void *v, uint32_t x) { (void)v; return x == 248046 || x == 248044; }
+static int g_near_dsp = 81; /* the prices of the X2 Elite */
 #include "again_part.h"
 static uint32_t t[1 << 18]; static int st[1 << 16][2]; static int ns;
 int main(int c, char **v) {

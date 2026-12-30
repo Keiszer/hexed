@@ -108,19 +108,69 @@ static int sc3_steps_mat_rows(struct sc3_ctx *c, const struct sc3_steps_places *
     o->vtcm = c->vtcm_base; o->M = M; o->K = d->K; o->R = d->R; o->mode = d->mode; o->check = 1u; o->x = x; o->xs = xs; o->y = y; o->ys = ys; c->last_act_mode = 0u;
 #ifdef SC3_PP_INT
     o->half = (c->steps_half ^ SC3_STEPS_HALF) >> c->steps_kind & 1u; /* a test bit turns a kind of step round */
+    o->odd = c->steps_half >> 19 & 1u;
 #endif
     if ((rc = sc3_ppx_reset(o, c->vtcm_size)) == -77 && sc3_qk_tile_bytes(d->mode)) { /* a format the batch step does not unpack, such as Q4_1: row by row, as single tokens go */
         for (uint32_t t = 0; t < M; t++) if ((rc = sc3_steps_mat_rows(c, b, d, x + (size_t)t * xs, xs, y + (size_t)t * ys, ys, 1u, 0)) != 0) return rc;
         return 0; }
     if (rc) return rc;
+#ifdef SC3_PXF /* a few tokens, as when guesses are checked: every thread takes strips of its own, the same results (sc3_pp_mat_few.h). That bit, for tests: as many tokens go */
+    if (M <= SC3_PXF_M && !(c->steps_half >> 15 & 1u) && sc3_pxf_reset_any(&c->pxf, o, c->vtcm_size) == 0) { c->pxf_on = 1u; rc = sc3_tok_phase(c, 52u); c->pxf_on = 0u; return rc; }
+#endif
     if (M > o->P && !(c->steps_half >> 23 & 1u)) sc3_ppx_long(o); /* more than one pass: twice as many tokens in each, so the weights are loaded and unpacked half as often; that bit, for tests: as before */
     return sc3_tok_phase(c, 52u);
 }
 static int sc3_steps_mat_at(struct sc3_ctx *c, const struct sc3_steps_places *b, const struct sc3_desc *d, const __fp16 *x, __fp16 *y, uint32_t M, int again) { return sc3_steps_mat_rows(c, b, d, x, d->K, y, SC3_STEPS_ROW(d->R), M, again); }
-static int sc3_steps_mat(struct sc3_ctx *c, const struct sc3_steps_places *b, uint32_t desc, const __fp16 *x, __fp16 *y, uint32_t M, int again) { return sc3_steps_mat_at(c, b, &c->hdr->desc[desc], x, y, M, again); }
+#ifdef SC3_STEPS_AHEAD
+static int sc3_steps_mats(struct sc3_ctx *c, const struct sc3_steps_places *b, const uint32_t *desc, __fp16 *const *y, const uint32_t *ys, uint32_t n, const __fp16 *x, uint32_t M, const uint8_t *lo);
+#endif
+static int sc3_steps_mat(struct sc3_ctx *c, const struct sc3_steps_places *b, uint32_t desc, const __fp16 *x, __fp16 *y, uint32_t M, int again) {
+#ifdef SC3_STEPS_AHEAD
+    if (M == 1u && c->nx.on && c->nx.n == 1u && c->nx.desc[0] == desc) { const uint32_t ys = SC3_STEPS_ROW(c->hdr->desc[desc].R); return sc3_steps_mats(c, b, &desc, &y, &ys, 1u, x, 1u, NULL); }
+#endif
+    return sc3_steps_mat_at(c, b, &c->hdr->desc[desc], x, y, M, again); }
+#ifdef SC3_STEPS_AHEAD
+/* the job of these matrices, above the rows of the norms, may ask for its weights from now on. Bit 27, for tests: never */
+static void sc3_steps_early(struct sc3_ctx *c, const struct sc3_steps_places *b, const uint32_t *desc, uint32_t n) {
+    struct sc3_steps_early *a = &c->nx; struct sc3_mats *o = &a->m; const struct sc3_desc *D = c->hdr->desc; if (a->on || !n || n > SC3_MATS || c->vtcm_size <= SC3_STEPS_EARLY_AT || c->steps_half >> 27 & 1u) return;
+    const uint32_t K = D[desc[0]].K; float *f = b->res - K; o->vtcm = c->vtcm_base + SC3_STEPS_EARLY_AT; o->x = f; o->K = K; o->n = n;
+    for (uint32_t i = 0; i < n; i++) { const struct sc3_desc *d = &D[desc[i]]; f -= SC3_STEPS_ROW(d->R); if (d->K != K || sc3_moe_slice_va(c, d, 0, &o->m[i].w) != 0) return; o->m[i].out = f; o->m[i].mode = d->mode; o->m[i].R = d->R; a->desc[i] = desc[i]; }
+    if (sc3_mats_plan(o, c->vtcm_size - SC3_STEPS_EARLY_AT) != 0) return;
+    a->low = f; a->n = n; a->on = 1u;
+}
+static int sc3_steps_early_drop(struct sc3_ctx *c) { if (!c->nx.on) return 0; c->nx.on = 0u; return sc3_tok_phase(c, 56u); }
+/* the matrices step q begins with, in the order in which it asks for them; 0: none that can be loaded ahead */
+static uint32_t sc3_steps_first(const struct sc3_ctx *c, const struct sc3_step *q, uint32_t d[SC3_MATS]) {
+    const struct sc3_steps_head *h = (const struct sc3_steps_head *)(c->w_base + c->hdr->chain_tab_off); uint32_t n = 0;
+    if (q->kind == SC3_STEP_GDNX) { const struct sc3_gdnx_layer *g = (const struct sc3_gdnx_layer *)SC3_STEPS_TAB(c->w_base, h->gdn) + q->index; d[n++] = g->qkv_desc;
+#ifdef SC3_STEPS_MULTI
+        const struct sc3_gdnx_more *m = sc3_steps_gdn_more_at(c->w_base, h, q->index); if (m) { d[n++] = m->k_desc; d[n++] = m->v_desc; }
+#endif
+        d[n++] = g->gate_desc; d[n++] = g->ba_desc; }
+    else if (q->kind == SC3_STEP_ATT) { const struct sc3_att_layer *g = sc3_steps_att_of(c, q->index);
+#ifdef SC3_STEPS_MULTI
+        const struct sc3_att_more *m = sc3_steps_att_more_at(c->w_base, h, q->index); if (m) { d[0] = m->k_desc; return 1u; }
+#endif
+        d[n++] = g->q_desc; if (!g->reads) { d[n++] = g->k_desc; if (g->v_desc != g->k_desc) d[n++] = g->v_desc; } if (g->z_own) d[n++] = g->z_desc; }
+#ifdef SC3_STEPS_MULTI
+    else if (q->kind == SC3_STEP_ROUTE) { d[n++] = sc3_steps_exp_of(c, q->index)->router_desc; d[n++] = sc3_steps_exp_more_at(c->w_base, h, q->index)->in_desc; }
+#endif
+    return n;
+}
+/* not inlined, as sc3_steps_route */ __attribute__((noinline)) static void sc3_steps_early_next(struct sc3_ctx *c, const struct sc3_steps_places *b, const struct sc3_step *q) { uint32_t d[SC3_MATS]; sc3_steps_early(c, b, d, sc3_steps_first(c, q, d)); }
+#endif
 /* n matrices times the same x of M rows, a result a row of ys[i] values in y[i]. One row: in one go, where the formats and the room between `lo` and the residual allow it */
 static int sc3_steps_mats(struct sc3_ctx *c, const struct sc3_steps_places *b, const uint32_t *desc, __fp16 *const *y, const uint32_t *ys, uint32_t n, const __fp16 *x, uint32_t M, const uint8_t *lo) {
     const struct sc3_desc *D = c->hdr->desc; const uint32_t W = sc3_steps_width(c); struct sc3_mats *o = &c->mats; int rc;
+#ifdef SC3_STEPS_AHEAD
+    if (M == 1u && c->nx.on) { struct sc3_steps_early *a = &c->nx;
+        if (a->n == n && !memcmp(a->desc, desc, n * sizeof *desc) && (const uint8_t *)a->low >= lo) { /* its first weights are here or on their way */
+            memcpy(o, &a->m, sizeof *o); a->on = 0u;
+            c->last_act_mode = 0u; if (sc3_main_hvx_enter(c) != 0) return -38; sc3_ppc_wide((float *)(uintptr_t)o->x, x, o->K); sc3_main_hvx_exit(c);
+            if ((rc = sc3_tok_phase(c, 63u)) != 0) return rc;
+            if (sc3_main_hvx_enter(c) != 0) return -38; for (uint32_t i = 0; i < n; i++) sc3_ppc_half(y[i], o->m[i].out, SC3_STEPS_ROW(o->m[i].R)); sc3_main_hvx_exit(c); return 0; }
+        if ((rc = sc3_steps_early_drop(c)) != 0) return rc; }
+#endif
     if (M == 1u && n <= SC3_MATS && !(c->steps_half >> 30 & 1u)) { /* that bit, for tests: matrix by matrix */
         float *f = b->res - W; o->vtcm = c->vtcm_base; o->x = f; o->K = W; o->n = n;
         for (uint32_t i = 0; i < n; i++) { const struct sc3_desc *d = &D[desc[i]]; f -= SC3_STEPS_ROW(d->R); if (d->K != W) return -77; o->m[i].out = f; o->m[i].mode = d->mode; o->m[i].R = d->R; if ((rc = sc3_moe_slice_va(c, d, 0, &o->m[i].w)) != 0) return rc; }
@@ -253,13 +303,22 @@ static int sc3_steps_visible_phase(struct sc3_ctx *c, uint32_t what) { struct sc
     *keep = o->keep; return 0;
 }
 #endif
+#ifdef SC3_STEPS_MULTI
+/* for tests: how many different rows 32 neighbouring tokens read together. So many would have to be fetched if attention left the others out */
+__attribute__((noinline)) static void sc3_steps_union(struct sc3_ctx *c, const uint32_t *keep, uint32_t kw, uint32_t M) {
+    for (uint32_t t = 0; t < M; t += 32u, c->steps_t[56]++) for (uint32_t i = 0; i < kw; i += 2u) { uint64_t z = 0;
+#pragma clang loop vectorize(disable)
+        for (uint32_t k = t; k < M && k < t + 32u; k++) z |= *(const uint64_t *)(keep + (size_t)k * kw + i); c->steps_t[55] += (uint32_t)__builtin_popcountll(z); }
+}
+#endif
 /* rows of the cache from pos on are written; after an error they are to be written again, as with every other cache */
 static int sc3_steps_att(struct sc3_ctx *c, uint32_t index, const struct sc3_steps_places *b, uint8_t *work, uint32_t pos, uint32_t M, uint32_t cap) {
     const struct sc3_att_layer *g = sc3_steps_att_of(c, index); struct sc3_ppt *o = &c->ppt; const uint8_t *w = c->arena_base[g->w_arena]; const uint32_t Q = g->heads * g->hd, K = g->kv_heads * g->hd, qs = g->gate == SC3_ATT_GATE_VALUE ? 2u * Q : c->hdr->desc[g->o_desc].K; int rc; uint64_t t0 = HAP_perf_get_qtimer_count(), t1;
-#define SC3_STEPS_T(k) (t1 = HAP_perf_get_qtimer_count(), c->steps_t[k] += M == 1u ? (uint32_t)(t1 - t0) : 0u, t0 = t1)
+#define SC3_STEPS_T(k, more) (t1 = HAP_perf_get_qtimer_count(), c->steps_t[M == 1u ? (k) : (more)] += (uint32_t)(t1 - t0), t0 = t1)
 #ifdef SC3_STEPS_MULTI
     const struct sc3_att_more *m = sc3_steps_att_more_at(c->w_base, sc3_steps_head_of(c), index); const uint32_t *keep = NULL;
-    if (m) { if ((rc = sc3_steps_visible(c, g, m, b, work, pos, M, &keep)) != 0) return rc; if (keep) work += SC3_STEPS_ROWS_BITS(M, pos + M); SC3_STEPS_T(33); }
+    if (m) { if ((rc = sc3_steps_visible(c, g, m, b, work, pos, M, &keep)) != 0) return rc; if (keep) work += SC3_STEPS_ROWS_BITS(M, pos + M); SC3_STEPS_T(33, 50);
+        if (keep && M > 1u && c->steps_half >> 26 & 1u) { sc3_steps_union(c, keep, SC3_PPR_WORDS(pos + M), M); t0 = HAP_perf_get_qtimer_count(); } }
 #endif
     /* a gate a value: a row of queries, then as many gates */
     __fp16 *q = (__fp16 *)work, *k = q + (size_t)cap * qs, *v = k + (size_t)cap * K; uint8_t *rest = (uint8_t *)(v + (size_t)cap * K);
@@ -267,7 +326,7 @@ static int sc3_steps_att(struct sc3_ctx *c, uint32_t index, const struct sc3_ste
     if (g->reads) { const uint32_t d[2] = { g->q_desc, g->z_desc }, ys[2] = { qs, qs }; __fp16 *const y[2] = { q, q + Q }; if ((rc = sc3_steps_mats(c, b, d, y, ys, g->z_own ? 2u : 1u, b->x, M, rest)) != 0) return rc; }
     else { const uint32_t one = g->v_desc == g->k_desc, d[4] = { g->q_desc, g->k_desc, one ? g->z_desc : g->v_desc, g->z_desc }, ys[4] = { qs, SC3_STEPS_ROW(K), one ? qs : SC3_STEPS_ROW(K), qs }; __fp16 *const y[4] = { q, k, one ? q + Q : v, q + Q }; if ((rc = sc3_steps_mats(c, b, d, y, ys, (g->z_own ? 4u : 3u) - one, b->x, M, rest)) != 0) return rc;
       if (one) memcpy(v, k, (size_t)M * K * sizeof *v); } /* one matrix makes both: its rows once more, before the keys are normalized in their place */
-    SC3_STEPS_T(8);
+    SC3_STEPS_T(8, 51);
     if (g->gate != SC3_ATT_GATE_VALUE && qs > Q) for (uint32_t t = 0; t < M; t++) memset(q + (size_t)t * qs + Q, 0, (qs - Q) * sizeof *q); /* no head writes there; the matrix behind reads it */
     { const uint32_t bo[3] = { g->q_bias_off, g->k_bias_off, g->v_bias_off }, br[3] = { qs, K, K }; __fp16 *const y[3] = { q, k, v };
       for (int i = 0; i < 3; i++) if (bo[i]) { struct sc3_ppc *a = &c->ppc; memset(a, 0, sizeof *a); a->vtcm = c->vtcm_base; a->vtcm_size = c->vtcm_size; a->what = SC3_PPC_ADD; a->M = M; a->W = br[i]; a->b = y[i]; a->taps = (const float *)(w + bo[i]); if ((rc = sc3_ppc_reset(a)) != 0 || (rc = sc3_tok_phase(c, 64u)) != 0) return rc; } }
@@ -280,11 +339,11 @@ static int sc3_steps_att(struct sc3_ctx *c, uint32_t index, const struct sc3_ste
     if (g->gate == SC3_ATT_GATE_HEAD) { o->x = b->x; o->gate_w = (const float *)(w + g->gate_off); o->W = sc3_steps_width(c); }
     memcpy(&o->eps, &g->eps_bits, 4); memcpy(&o->scale, &g->scale_bits, 4); o->kc = c->arena_base[g->kv_arena] + g->k_off; o->vc = c->arena_base[g->kv_arena] + g->v_off; o->work = rest; o->work_size = (uint64_t)((uint8_t *)b->res - rest) - SC3_STEPS_ONE(qs, sc3_steps_width(c)); c->last_act_mode = 0u;
     if ((rc = sc3_ppt_reset(o)) != 0) return rc;
-    SC3_STEPS_T(9); const uint32_t had = c->steps_t[10] + c->steps_t[11] + c->steps_t[12];
+    SC3_STEPS_T(9, 52); const uint32_t had = c->steps_t[10] + c->steps_t[11] + c->steps_t[12];
     if ((rc = sc3_tok_phase(c, 58u)) != 0) return rc;
-    SC3_STEPS_T(13); if (M == 1u) c->steps_t[13] -= c->steps_t[10] + c->steps_t[11] + c->steps_t[12] - had; if (M == 1u) { uint32_t z = 0; for (uint32_t i = 0; i < SC3_PPT_HVX; i++) z += o->th[i].wait; c->steps_t[17] += z / SC3_PPT_HVX; } /* a thread's mean */
+    SC3_STEPS_T(13, 52); if (M == 1u) c->steps_t[13] -= c->steps_t[10] + c->steps_t[11] + c->steps_t[12] - had; { uint32_t z = 0; for (uint32_t i = 0; i < SC3_PPT_HVX; i++) z += o->th[i].wait; c->steps_t[M == 1u ? 17 : 54] += z / SC3_PPT_HVX; } /* a thread's mean */
     if ((rc = sc3_steps_mat_rows(c, b, &c->hdr->desc[g->o_desc], q, qs, b->y, SC3_STEPS_ROW(sc3_steps_width(c)), M, 0)) != 0) return rc;
-    SC3_STEPS_T(14); c->steps_t[15] += M == 1u; return 0;
+    SC3_STEPS_T(14, 53); c->steps_t[M == 1u ? 15 : 57]++; return 0;
 #undef SC3_STEPS_T
 }
 #include "sc3_steps_exp.inc"
@@ -312,6 +371,7 @@ SC3_STEPS_RUN int sc3_steps_batch_run(struct sc3_ctx *c, uint32_t first, uint32_
     };
     uint32_t *tk = (uint32_t *)SC3_S_PTR(c, SC3_CHAIN_TICKS_OFF(hdr)); *at = first;
     if (p->kind == SC3_STEP_IN) { const uint64_t t0 = HAP_perf_get_qtimer_count(); c->steps_kind = p->kind; if ((rc = sc3_steps_in(c, p, &b, work, M, cap)) != 0) return rc; tk[0] = (uint32_t)(HAP_perf_get_qtimer_count() - t0); tk++; p++; first++; if (!--n) return 0; }
+    SC3_STEPS_EARLY(if (M == 1u) sc3_steps_early_next(c, &b, p);)
     if ((rc = sc3_steps_between(c, NULL, p, &b, M, &waits)) != 0) return rc;
     for (uint32_t i = 0; i < n; i++, p++) {
         const uint64_t t0 = HAP_perf_get_qtimer_count(); *at = first + i;
@@ -324,6 +384,7 @@ SC3_STEPS_RUN int sc3_steps_batch_run(struct sc3_ctx *c, uint32_t first, uint32_
 #ifdef SC3_STEPS_MULTI
         else if (p->kind == SC3_STEP_ROUTE) { c->steps_kind = SC3_STEP_EXP; rc = sc3_steps_route(c, p->index, &b, M, tc, cap); }
 #endif
+        SC3_STEPS_EARLY(if (!rc && M == 1u && i + 1u < n) sc3_steps_early_next(c, &b, p + 1);)
         if (rc || (rc = sc3_steps_between(c, p, i + 1u < n || SC3_STEPS_LAST(i) ? p + 1 : NULL, &b, M, &waits)) != 0) return rc;
         tk[i] = (uint32_t)(HAP_perf_get_qtimer_count() - t0);
     }
@@ -343,13 +404,14 @@ static void sc3_steps_batch(struct sc3_ctx *c, const struct sc3_req *req, struct
     { const struct sc3_step *f = sc3_steps_of(c); if (req->token && f->kind == SC3_STEP_IN) sc3_lean_in(SC3_S_PTR(c, SC3_STEPS_IN_OFF(hdr, cap)), (size_t)M * hdr->desc[f->index].R * 2u); } /* the program may have moved a token's numbers to the first row */
     sc3_moe_pool_wake(c); c->pp_awake = 1u; c->pp_opt = 0u;
     c->steps_half = req->K; memset(c->steps_t, 0, sizeof c->steps_t); memcpy(c->steps_t + 23, c->head_t, sizeof c->head_t); /* the output layer of the token before */
-    SC3_PP_VEC_SET(0);
+    SC3_PP_VEC_SET(0); SC3_STEPS_EARLY(c->nx.on = 0u;)
 #ifdef SC3_SWAP
     int rc = sc3_steps_slots(c, !req->token);
     if (!rc) rc = sc3_steps_batch_run(c, req->token, req->flags, req->pos, M, cap, &at);
 #else
     const int rc = sc3_steps_batch_run(c, req->token, req->flags, req->pos, M, cap, &at);
 #endif
+    SC3_STEPS_EARLY((void)sc3_steps_early_drop(c); /* after an error */)
     if (!rc && M == 1u && req->K & SC3_STEPS_HEAD_NEXT) memcpy(SC3_S_PTR(c, SC3_HC_RES_OFF(hdr)), res, rb); /* an SC3_OP_QWEN4_HEAD is already waiting */
     c->pp_awake = 0u; atomic_store_explicit(&c->pool_active, 0u, memory_order_release); memcpy(SC3_S_PTR(c, SC3_PP_USE_OFF(hdr, cap)), c->steps_t, sizeof c->steps_t);
     qurt_mem_cache_clean((qurt_addr_t)0, 0, QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL, QURT_MEM_DCACHE); /* residual, times, caches of keys and values */

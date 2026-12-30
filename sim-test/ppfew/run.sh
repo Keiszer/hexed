@@ -18,11 +18,11 @@ for f in sc3_pp_gdn sc3_pp_gdn_in sc3_pp_gdn_layer sc3_pp_mat; do ! new $f.o $P 
 for x in ref gk.o qk.o el.o sc3_pp_gdn.o sc3_pp_gdn_in.o sc3_pp_gdn_layer.o sc3_pp_mat.o; do [ -s $x ] || { echo "build failed: $x"; exit 8; }; done
 fault() { # name file old new
 cat <<'L'
-place~sc3_pp_mat_few.inc~GETF(&o->mul) >= few_free(o, s / 2u)~1
+place~sc3_pp_mat_few.inc~GETF(&o->mul) >= few_free(o, s / o->q)~1
 other-strip~sc3_pp_mat_few.inc~int_bank(m->vtcm + o->o_bank + s * 256u,~int_bank(m->vtcm + o->o_bank + (s ^ 1u) * 256u,
 unloaded~sc3_pp_mat_few.inc~if ((rc = few_to(o, r, tid, o->th[tid].wq[b]))) return rc;~
-half~sc3_pp_mat_few.inc~GETF(&o->ready[p + n]) == 2u~GETF(&o->ready[p + n]) >= 1u
-inputs~sc3_pp_mat_few.inc~ || GETF(&o->acts) < (o->m->M + 1u) / 2u) return 0;~) return 0;
+half~sc3_pp_mat_few.inc~GETF(&o->ready[p + n]) == o->q~GETF(&o->ready[p + n]) >= 1u
+inputs~sc3_pp_mat_few.inc~ || GETF(&o->acts) < o->na) return 0;~) return 0;
 unmultiplied~sc3_pp_mat_few.inc~u >= o->nu || GETF(&o->mul) < le(o->np, (u + 1u) * o->ps)~u >= o->nu || GETF(&o->mul) < le(o->np, u * o->ps)
 side-early~sc3_pp_mat_few.inc~GETF(&o->loaded) == SC3_PXF_T && ~
 factor~sc3_pp_mat_few.inc~Q6_Vh_vsplat_R(m->kf[0][r + 1u])~Q6_Vh_vsplat_R(m->kf[0][r])

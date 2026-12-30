@@ -21,6 +21,7 @@ static int sc3_pp_mat_share(struct sc3_ctx *c, dma_ring *r, uint32_t tid) {
         const uint32_t kind = sc3_ppx_kind(o, tid);
 #ifdef SC3_PXF
         rc = c->pxf_on ? sc3_pxf_poll(&c->pxf, r, tid) : sc3_ppx_poll(o, r, tid);
+        if (c->pxf_on && rc <= 0) { if (rc) sc3_ppx_fail(o, rc); else rc = atomic_load_explicit(&o->err, memory_order_acquire); } /* sc3_pxf_poll knows nothing of the others' errors */
 #else
         rc = sc3_ppx_poll(o, r, tid);
 #endif

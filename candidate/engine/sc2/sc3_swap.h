@@ -89,7 +89,7 @@ static inline uint32_t sc3_sw_slots(const void *w0, uint32_t flags, uint32_t l, 
 #if SC3_SWAP && defined(__hexagon__)
 __attribute__((used)) static const char sc3_sw_mark[] = SC3_SW_MARK;
 #endif
-struct sc3_sw { struct sc3_sw_head *h; uint32_t sent; float gain; uint16_t at_layer[SC3_SW_RING], at_slot[SC3_SW_RING]; }; /* at_*: whom an order that has not been settled yet belongs to; at_slot SC3_SW_NONE: nobody */
+struct sc3_sw { struct sc3_sw_head *h; uint32_t sent; float gain; uint32_t asked; uint16_t at_layer[SC3_SW_RING], at_slot[SC3_SW_RING]; }; /* asked: 1 + the layer of the last sc3_sw_early(), 0: none; at_*: whom an order that has not been settled yet belongs to; at_slot SC3_SW_NONE: nobody */
 #define SC3_SW_AT(w, y, what, type) ((type *)((uint8_t *)(w)->h + (y)->what))
 /* base NULL: all experts are in memory, nothing here is ever used */
 static inline int sc3_sw_open(struct sc3_sw *w, void *base, uint64_t room) {
@@ -150,7 +150,12 @@ static inline uint32_t sc3_sw_victim(const struct sc3_sw *w, const struct sc3_sw
 /* orders expert e of layer l; 1: there is no slot for it now */
 static inline int sc3_sw_send(struct sc3_sw *w, uint32_t l, uint32_t e, int later) {
     const struct sc3_sw_layer *y = w->h->layer + l; const uint32_t no = w->sent + 1u, i = no % SC3_SW_RING; if (no & SC3_SW_FAILED) return SC3_SW_E_TABLE;
-    const uint32_t s = sc3_sw_victim(w, y, e, later); if (s == SC3_SW_NONE) return 1;
+    uint32_t s = sc3_sw_victim(w, y, e, later);
+    if (s == SC3_SW_NONE) { /* read long ago, but nobody has looked: experts of a token that broke off. One that is needed now (use 1) is left alone: whoever needs it has to hear if it failed */
+        const uint8_t *use = SC3_SW_AT(w, y, use_at, uint8_t); const uint16_t *own = SC3_SW_AT(w, y, owner_at, uint16_t);
+        for (uint32_t j = 0; j < SC3_SW_RING; j++) if (w->at_slot[j] != SC3_SW_NONE && w->at_layer[j] == l && use[own[w->at_slot[j]]] != 1u) (void)sc3_sw_settle(w, j);
+        s = sc3_sw_victim(w, y, e, later); }
+    if (s == SC3_SW_NONE) return 1;
     if (w->at_slot[i] != SC3_SW_NONE) { const int rc = sc3_sw_wait(w, i); if (rc == SC3_SW_E_LATE) return rc; } /* its place in the ring; whoever needs that expert finds out that it failed */
     uint16_t *map = SC3_SW_AT(w, y, map_at, uint16_t), *own = SC3_SW_AT(w, y, owner_at, uint16_t); if (own[s] != SC3_SW_NONE) map[own[s]] = SC3_SW_NONE;
     own[s] = (uint16_t)e; map[e] = (uint16_t)s; SC3_SW_AT(w, y, fill_at, uint32_t)[s] = no; w->at_layer[i] = (uint16_t)l; w->at_slot[i] = (uint16_t)s;
@@ -173,21 +178,34 @@ static inline int sc3_sw_want(struct sc3_sw *w, uint32_t l, const uint32_t *ids,
 }
 /* the same token, right before its experts are read; slots: k numbers. Until the layer's next call nobody takes them away */
 static inline int sc3_sw_have(struct sc3_sw *w, uint32_t l, const uint32_t *ids, uint32_t k, uint32_t *slots) { for (uint32_t j = 0; j < k; j++) { const int rc = sc3_sw_there(w, l, ids[j], slots + j); if (rc) return rc; } return 0; }
+/* one token whose experts are known before other steps run: what is missing is read meanwhile, and sc3_sw_places() of this layer, with the same ids, only waits. No step in between may use this layer */
+static inline int sc3_sw_early(struct sc3_sw *w, uint32_t l, const uint32_t *ids, uint32_t k) { if (!sc3_sw_on(w, l)) return 0; const int rc = sc3_sw_want(w, l, ids, k); w->asked = rc ? 0u : l + 1u; return rc; }
 /* one token, both at once: at[j] is where expert ids[j] lies, its number if the layer has all */
-static inline int sc3_sw_places(struct sc3_sw *w, uint32_t l, const uint32_t *ids, uint32_t k, uint32_t *at) { if (!sc3_sw_on(w, l)) { for (uint32_t j = 0; j < k; j++) at[j] = ids[j]; return 0; } const int rc = sc3_sw_want(w, l, ids, k); return rc ? rc : sc3_sw_have(w, l, ids, k, at); }
+static inline int sc3_sw_places(struct sc3_sw *w, uint32_t l, const uint32_t *ids, uint32_t k, uint32_t *at) {
+    if (!sc3_sw_on(w, l)) { for (uint32_t j = 0; j < k; j++) at[j] = ids[j]; return 0; }
+    int rc = 0; if (w->asked == l + 1u) w->asked = 0u; else rc = sc3_sw_want(w, l, ids, k);
+    return rc ? rc : sc3_sw_have(w, l, ids, k, at);
+}
 /* A batch: at[e] to at[e + 1] are the tokens that chose expert e. Then for every expert with tokens, in ascending order, sc3_sw_next() before its weights are read and sc3_sw_past() when they have been, and sc3_sw_end(), after an error, too */
 static inline int sc3_sw_begin(struct sc3_sw *w, uint32_t l, const uint32_t *at) {
     const struct sc3_sw_layer *y = w->h->layer + l; float *heat = SC3_SW_AT(w, y, heat_at, float); uint8_t *use = SC3_SW_AT(w, y, use_at, uint8_t); const float all = (float)(at[y->n] - at[0]), g = all > SC3_SW_CAP ? w->gain * SC3_SW_CAP / all : w->gain; uint32_t p = 0;
+    if (w->asked == l + 1u) w->asked = 0u; /* that token never got to its experts */
     for (uint32_t e = 0; e < y->n; e++) { const uint32_t c = at[e + 1u] - at[e]; heat[e] += (float)c * g; use[e] = c != 0u; p += c != 0u; }
     w->h->picks += p; return 0;
 }
-static inline int sc3_sw_next(struct sc3_sw *w, uint32_t l, uint32_t e, uint32_t *slot) {
+static inline int sc3_sw_ask(struct sc3_sw *w, uint32_t l, uint32_t e) { /* orders e and those behind it */
     const struct sc3_sw_layer *y = w->h->layer + l; const uint8_t *use = SC3_SW_AT(w, y, use_at, uint8_t); const uint16_t *map = SC3_SW_AT(w, y, map_at, uint16_t); const uint32_t *fill = SC3_SW_AT(w, y, fill_at, uint32_t); int rc;
     if (e >= y->n || use[e] != 1u) return SC3_SW_E_TABLE;
     if (map[e] == SC3_SW_NONE && (rc = sc3_sw_send(w, l, e, 1)) != 0) return rc == 1 ? SC3_SW_E_FULL : rc;
     uint32_t most = y->slots / 2u < SC3_SW_AHEAD ? y->slots / 2u : SC3_SW_AHEAD; /* those that come are never given away: the rest has to leave a choice */
     for (uint32_t f = e + 1u; f < y->n && most; f++) if (use[f] == 1u) { if (map[f] == SC3_SW_NONE) { if ((rc = sc3_sw_send(w, l, f, 1)) == 1) break; if (rc) return rc; most--; } else if (fill[map[f]] && sc3_sw_settle(w, fill[map[f]] % SC3_SW_RING) == 1) most--; }
-    return sc3_sw_there(w, l, e, slot);
+    return 0;
+}
+static inline int sc3_sw_next(struct sc3_sw *w, uint32_t l, uint32_t e, uint32_t *slot) { const int rc = sc3_sw_ask(w, l, e); return rc ? rc : sc3_sw_there(w, l, e, slot); }
+/* the same without waiting; 1: it is on its way. SC3_SW_E_FULL: no slot before sc3_sw_past() of an earlier one. For threads that take turns, one at a time */
+static inline int sc3_sw_try(struct sc3_sw *w, uint32_t l, uint32_t e, uint32_t *slot) {
+    int rc = sc3_sw_ask(w, l, e); if (rc) return rc; const struct sc3_sw_layer *y = w->h->layer + l; const uint32_t s = SC3_SW_AT(w, y, map_at, uint16_t)[e]; if (s == SC3_SW_NONE) return SC3_SW_E_READ;
+    const uint32_t no = SC3_SW_AT(w, y, fill_at, uint32_t)[s]; if (no && (rc = sc3_sw_settle(w, no % SC3_SW_RING)) != 0) return rc; *slot = s; return 0;
 }
 static inline void sc3_sw_past(struct sc3_sw *w, uint32_t l, uint32_t e) { SC3_SW_AT(w, w->h->layer + l, use_at, uint8_t)[e] = 2u; }
 static inline void sc3_sw_end(struct sc3_sw *w, uint32_t l) { const struct sc3_sw_layer *y = w->h->layer + l; memset(SC3_SW_AT(w, y, use_at, uint8_t), 0, y->n); }

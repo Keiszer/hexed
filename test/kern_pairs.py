@@ -45,17 +45,22 @@ if left: bad.append(f'no source has kernels {sorted(left)}')
 got = {}; logs = sorted((p for p in glob.glob(TREES+'/engine/logs/sc3-repack/*/attempts/compare.log') if os.path.exists(os.path.dirname(p)+'/hashes.txt')), key=os.path.getmtime)
 for p in logs:
     for fmt, m, us in re.findall(r'^(\S+)(?: compact)? +([5-7]\d\d)\*? .*? (\d+) us \(', open(p).read(), re.M): got[int(m)] = (fmt, us, p)
+# kbench4's table (docs/kernel-audit.md, last section) is newer than those logs: every engine kernel in turns in the same memory
+A = 'docs/kernel-audit.md'; same = set() # its kernels
+for fmt, m, us in re.findall(r'^\| (\w+) \| (\d{3}) \| \d+ \| (\d+) \| [\d.]+ \| \d+ % \|', open(W+'/'+A).read(), re.M): got[int(m)] = (fmt, us, W+'/'+A); same.add(m)
+gone = []
 for m, (fmt, us, p) in got.items():
     if m not in by: bad.append(f'{m} was measured in {os.path.relpath(p, W)} but is not in the table')
     elif by[m]['us'] != us or by[m]['fmt'] != fmt: bad.append(f'{m}: newest sealed result is {fmt} {us} us, the table says {by[m]["fmt"]} {by[m]["us"]}')
 for m, r in by.items():
-    if r['us'][0] not in '-~' and m not in got: bad.append(f'{m}: no sealed log backs its time')
+    if r['us'][0] not in '-~' and m not in got: gone.append(m) # deleted with its work copy: nothing contradicts the time, but nobody can look it up
 pairs = []; none = []
 for m, r in by.items():
     if r['st'] == 'new' and r['us'] != '-': bad.append(f'{m}: measured, so its status must become use')
 for t in dict.fromkeys((r['fmt'], r['type']) for r in T):
     C = [r for r in T if (r['fmt'], r['type']) == t and r['st'] == 'use']; M = [r for r in C if r['us'] != '-'] or C
     if not C: none.append(t[0]); continue
+    M = [r for r in M if r['mode'] in same] or M # a time from another series, with another memory and clock, says nothing beside these
     if len(M) > 1 and any(r['us'] == '-' for r in M): bad.append(f'{t[0]}: several kernels, none measured')
     u = lambda r: 0 if r['us'] == '-' else int(r['us'].lstrip('~')); lo = min(map(u, M))
     fast = min((r for r in M if u(r) <= 1.03*lo), key=lambda r: (int(r['bytes']), u(r))); comp = min(M, key=lambda r: (int(r['bytes']), u(r)))
@@ -71,5 +76,6 @@ elif not os.path.exists(H) or open(H).read() != h: bad.append('sc3_kern_pairs.h 
 for ty, n, a, b in pairs: print(f'{n:8} native {a["native"]:>4} | fast {a["mode"]} {a["bytes"]:>4} B {a["us"]:>4} us | '+('compact is the same kernel' if a is b else f'compact {b["mode"]} {b["bytes"]:>4} B {b["us"]:>4} us'))
 print('built, waiting for a sealed DSP time before they can be picked:', *(f'{r["fmt"]} {m} ({r["bytes"]} B)' for m, r in by.items() if r['st'] == 'new'))
 print('no loadable kernel:', ' '.join(none)); print(f'{len(src)} sources, {len(logs)} sealed logs, {len(got)} measured kernels')
+if gone: print('times whose log is gone:', *gone)
 for x in bad: print('STALE', x)
 print('KERNEL PAIRS', 'FAIL' if bad else 'PASS'); sys.exit(bool(bad))

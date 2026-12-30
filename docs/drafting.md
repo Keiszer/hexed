@@ -6,8 +6,8 @@ those it agrees with. Checking five tokens at once takes less than twice as long
 **The text does not get worse.** Every guess is kept or replaced by a rule (speculative sampling) that gives each token
 exactly the chance the main model gives it. All sampling settings of a request still count.
 
-Drafting is **off** unless a drafter is set. It works for one model so far: Quasar, on the Snapdragon X2 Elite and, new in `v0.1.0-pre.4` and
-little tested, on the [8 Elite](#snapdragon-8-elite).
+Drafting with a second model is **off** unless a drafter is set. It works for one model so far: Quasar, on the Snapdragon X2 Elite and, little tested,
+on the [8 Elite](#snapdragon-8-elite). Guessing from the text itself (`--draft-text`) also works for other models, see below.
 
 ## Models
 
@@ -28,6 +28,8 @@ guesses that it goes on in the same way. That needs no files and hardly any memo
 - With a drafter it is always on: where the text repeats itself, the guesses come from there, otherwise from the drafter.
 - Without a drafter `--draft-text` turns it on. It is off by default.
 - It learns during an answer how reliable such guesses are, so a text without repetitions costs next to nothing.
+- **Other models:** it works where all a model remembers is keys and values, such as Gemma 4, Muse, Llama and Qwen3. At the start hexed times checks of 1 to 8 tokens and guesses only as many as pay.
+  LFM, Qwen3.8 and NemoChonk also have states that cannot be counted back after a wrong guess yet; hexed says so at the start and writes without guesses. Measured on the X2 Elite with Gemma 4 26B: 44.9 -> 70.6 tokens/s for printing a file again with one name changed; three other questions as fast as without, and the same texts. The other models have not run on the NPU with it.
 
 First measurement, one run each: a file of 75 lines printed again with a class renamed took 108.9 tokens per second with both, 93.4 with the drafter alone.
 

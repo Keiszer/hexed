@@ -209,7 +209,7 @@ void fit_to_model(Config & c, const ModelFile & m, int family) {
         if (c.integer("ubatch-size") > 8192) adapt("ubatch-size", 8192, "the universal loader reads at most 8192 tokens at a time");
         adapt("threads", 0, "the universal loader packs the weights in its own way");
         const auto drop = [&](const char * k, const std::string & why) { if (!c.has(k)) return; const json v = c[k]; if (v != "" && v != false) c.notes.push_back(std::string(k) + " is ignored: " + why); c.values.erase(k); };
-        for (const char * k : { "model-draft", "draft-text" }) drop(k, "drafting works with Quasar only");
+        drop("model-draft", "a drafter works with Quasar only; --draft-text guesses without one");
         drop("compact", "the universal loader has no smaller kernels");
         drop("load-power-mode", "the universal loader has no level of its own for loading"); drop("table", "this model has no engram layers");
         if (c.has("ssd-awake")) adapt("ssd-awake", "off", "the universal loader does not keep the SSD awake");

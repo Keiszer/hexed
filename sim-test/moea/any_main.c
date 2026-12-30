@@ -89,6 +89,28 @@ static int mats_test(const uint32_t *h) { int bad = 0; const uint32_t n = h[1] *
     x[7] = INFINITY; if (sc3_mats_plan(&T, VTCM)) bad++; mats = 1; const int rc = together(0); mats = 0; x[7] = ((const float *)(kase + 256))[7];
     if (rc != -55) { printf("FAIL mats, not finite: rc %d\n", rc); bad++; }
     printf("mats %u: %s\n", (unsigned)n, bad ? "different" : "the same bytes"); return bad; }
+#ifdef SC3_STEPS_AHEAD
+/* sc3_mats_ahead: the job T in the upper half of the memory, whose first weights are queued before it begins, against the same job without that. What happens in between, by `how`:
+ * 0 nothing; 1 a phase that takes out all that is in the queues, its own transfers too; 2 thread t has taken out t % 5; 3 only every second thread was asked, twice; 4 and 5 something else is still in thread 3's queue: -41. Everything is loaded once */
+static float plain[SC3_MATS][SC3_MOEA_FFN + 64] A;
+static int ahead_put(struct sc3_mats *o, const uint32_t *h, uint32_t n, float (*out)[SC3_MOEA_FFN + 64], uint32_t from, uint32_t to) { memset(o, 0xEE, sizeof *o); o->vtcm = vt + from; o->x = x; o->K = h[2]; o->n = n;
+    for (uint32_t k = 0; k < n; k++) { const uint32_t i = k; o->m[k].w = (uintptr_t)ex[i / 2u][i % 2u]; o->m[k].out = out[i]; o->m[k].mode = J.z.mode[SC3_MOEA_GATE + i % 2u]; o->m[k].R = i == 1u ? h[3] - 32u * (h[3] > 256u) : i == 2u ? 96u : h[3]; }
+    return sc3_mats_plan(o, to - from); }
+static int run_one(int up) { mats = 1; const int rc = together(up); mats = 0; return rc; }
+static int ahead_test(const uint32_t *h) { const uint32_t n = h[1] * 2u < SC3_MATS ? h[1] * 2u : SC3_MATS, half = VTCM / 2u; int bad = 0, p, did = 0; static uint8_t other[256] A;
+    memset(plain, 0xA5, sizeof plain);
+    if ((p = ahead_put(&T, h, n, plain, half, VTCM)) != 0) { printf("ahead: no room in half the memory\n"); return p == -77 ? 0 : 1; }
+    unsigned long long m = moved; if (run_one(1)) return 1; const unsigned long long once = moved - m;
+    for (int up = 0; up < 2; up++) for (int how = 0; how < 6; how++) { memset(vt, 0xA5, VTCM); memset(my, 0xA5, sizeof my); m = moved; unsigned extra = 0; int rc;
+        if (ahead_put(&T, h, n, my, half, VTCM)) { bad++; continue; }
+        for (int t = 0; t < 8; t++) if (how != 3 || t % 2) { sc3_mats_ahead(&T, R[t], t); if (how == 3) sc3_mats_ahead(&T, R[t], t); }
+        for (int t = 0; t < 8; t++) { if (how == 1) { sim_push(R[t], (uintptr_t)vt + t * 256u, (uintptr_t)other, 256u); extra += 256u; while (sim_pop(R[t], 0) > 0) ; } if (how == 2) for (int k = 0; k < t % 5; k++) sim_pop(R[t], 0); }
+        if (how == 5) while (sim_pop(R[3], 0) > 0) ; if (how == 4 || how == 5) sim_push(R[3], (uintptr_t)vt, (uintptr_t)other, 256u);
+        rc = run_one(up); did++;
+        if (how == 4 || how == 5) { if (rc != -41) { printf("FAIL ahead %d: rc %d, not -41\n", how, rc); bad++; } for (int t = 0; t < 8; t++) if (R[t]->push_idx != R[t]->pop_idx) { printf("FAIL ahead %d: transfers left\n", how); bad++; } continue; }
+        if (rc || memcmp(my, plain, sizeof my) || moved - m != once + extra) { printf("FAIL ahead %d, order %d: rc %d, %s, %llu bytes, not %llu\n", how, up, rc, memcmp(my, plain, sizeof my) ? "other numbers" : "same numbers", moved - m, once + extra); bad++; } }
+    printf("ahead, %d ways: %s\n", did, bad ? "different" : "the same bytes"); return bad; }
+#endif
 #endif
 static int block(const uint32_t *h, int up) { uint32_t id[32]; float w[32], scr[512]; int rc; memset(vt, 0xA5, VTCM); memset(mo, 0xA5, sizeof mo); memset(lg, 0xA5, sizeof lg);
     if ((rc = phase(SC3_MOEA_PH_ROUTER0, up)) != 0) { phase(SC3_MOEA_PH_CANCEL, up); return rc; } if ((rc = phase(SC3_MOEA_PH_ROUTER, up)) != 0 || (rc = phase(SC3_MOEA_PH_STAGE, up)) != 0 || (rc = sc3_moe_route_row(lg, h[0], h[1], id, w, scr)) != 0) return rc;
@@ -112,12 +134,18 @@ int main(void) { const uint32_t *h = (const uint32_t *)kase; const uint32_t D = 
 #define NO(field, val, code) do { b = z; b.field = (val); if (sc3_moea_plan(&b, VTCM, &m) != (code)) { printf("FAIL plan %s\n", #field); bad++; } } while (0)
       NO(n_experts, 0, 1); NO(n_experts, 513, 1); NO(topk, 0, 2); NO(topk, 33, 2); NO(D, 2000, 3); NO(D, SC3_MOEA_STREAM + 256u, 3); NO(FF, 384, 4); NO(SH, 100, 5); NO(mode[1], 701, 6); NO(mode[3], 999, 6); NO(mode[0], 999, 7); b = z; b.n_experts = 64; b.topk = 32; b.D = b.FF = 4096; b.SH = 0; b.mode[3] = 700; if (sc3_moea_plan(&b, VTCM, &m) != 8) { printf("FAIL plan too big\n"); bad++; } if (sc3_moea_plan(&z, 0x100000u, &m) == 0) { printf("FAIL plan fits 1 MiB\n"); bad++; } }
     memset(vt + VTCM, 0x5A, 256); J.vtcm = vt; J.x = x; J.logits = lg; J.out = mo; J.gate_vec = h[5] ? gv : NULL; J.router = (uintptr_t)one; J.sh_gate = (uintptr_t)ex[h[1]][0]; J.sh_up = (uintptr_t)ex[h[1]][1]; J.sh_down = (uintptr_t)ex[h[1]][2];
+#if defined SC3_STEPS_AHEAD && defined ONLY_MATS
+    bad += mats_test(h) + ahead_test(h); printf("%s\n", bad ? "FAIL" : "PASS"); return bad != 0;
+#endif
     const int rc = block(h, 0); const double a = rel(ref, D), b = rel(exact, D); memcpy(sv, mo, D * 4); const int rc2 = block(h, 1);
     printf("rc %d/%d error vs reference %.2e, vs exact math %.2e, other thread order %s, slots %u x %u\n", rc, rc2, a, b, memcmp(sv, mo, D * 4) ? "DIFFERS" : "same", (unsigned)J.m.depth, (unsigned)J.m.slot); if (rc || rc2 || !(a < 3e-3) || memcmp(sv, mo, D * 4)) bad++;
 #ifdef SC3_STEPS
     if (!h[4]) for (int up = 0; up < 2; up++) { const int r1 = in_one(up); if (r1 || memcmp(sv, mo, D * 4)) { printf("FAIL in one go: rc %d, order %d\n", r1, up); bad++; } x[7] = INFINITY; const int r2 = in_one(up); x[7] = ((const float *)(kase + 256))[7]; if (r2 != -55) { printf("FAIL in one go, not finite: rc %d\n", r2); bad++; } }
     if (!h[4]) bad += choice_test(h);
     if (!h[4]) bad += mats_test(h);
+#ifdef SC3_STEPS_AHEAD
+    if (!h[4]) bad += ahead_test(h);
+#endif
 #endif
     uint32_t junk; memset(&junk, 0xA5, 4); if (memcmp(mo + D, &junk, 4)) { printf("FAIL wrote past the result\n"); bad++; } for (int i = 0; i < 256; i++) if (vt[VTCM + i] != 0x5A) { printf("FAIL wrote past the map\n"); bad++; break; }
     x[D - 1] = NAN; const int n1 = block(h, 0); x[D - 1] = ((const float *)(kase + 256))[D - 1]; const int n2 = block(h, 0); if (n1 != -55 || n2 || memcmp(sv, mo, D * 4)) { printf("FAIL NaN rc %d, then %d\n", n1, n2); bad++; }

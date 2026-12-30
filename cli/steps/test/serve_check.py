@@ -1,12 +1,14 @@
-"""serve_check.py DIR MODEL: two engines get the same requests; one keeps its conversation, the other forgets it before every request. The answers must be the same tokens."""
-import os, random, socket, struct, subprocess, sys
-D, M = sys.argv[1:3]; READY, FAILED, READING, TOKENS, DONE, LOADING = 2, 3, 4, 5, 6, 1; GEN, CANCEL, FORGET, QUIT = 32, 33, 34, 35; R = random.Random(7); id_ = 0
+"""serve_check.py DIR MODEL [draft]: two engines get the same requests; one keeps its conversation, the other forgets it before every request. The answers must be the same tokens.
+draft: the first one guesses tokens from the text, too, which must change nothing."""
+import os, random, re, socket, struct, subprocess, sys
+D, M = sys.argv[1:3]; DRAFT = 'draft' in sys.argv[3:]; LOG = '.draft.log' if DRAFT else '.log'; READY, FAILED, READING, TOKENS, DONE, LOADING = 2, 3, 4, 5, 6, 1; GEN, CANCEL, FORGET, QUIT = 32, 33, 34, 35; R = random.Random(7); id_ = 0
 class Engine:
-    def __init__(s):
-        s.a, b = socket.socketpair(); s.p = subprocess.Popen([D+'/hexed-engine', '--model', M, '--ctx-size', '4096', '--conversations', '2', '--ubatch-size', '256', '--ram-headroom', '0'], env={**os.environ, 'HEXED_ENGINE_FD': str(b.fileno())}, pass_fds=[b.fileno()], stdout=open(D+"/"+os.path.basename(M)+".log","w")); b.close(); s.load = 0
+    def __init__(s, more=()):
+        s.a, b = socket.socketpair(); s.p = subprocess.Popen([D+'/hexed-engine', '--model', M, '--ctx-size', '4096', '--conversations', '2', '--ubatch-size', '256', '--ram-headroom', '0', *more], env={**os.environ, **({'MOCK_REPEAT': '1'} if DRAFT else {}), 'HEXED_ENGINE_FD': str(b.fileno())}, pass_fds=[b.fileno()], stdout=open(D+"/"+os.path.basename(M)+(LOG if more or not DRAFT else ".plain.log"),"w")); b.close(); s.load = 0
         while True:
             t, _, d = s.get()
             if t == LOADING: s.load = max(s.load, struct.unpack('II', d)[0]); continue
+            if t == 8: s.note = d.decode(); continue
             if t != READY: sys.exit(f'no start: {t} {d}')
             break
         s.ready = struct.unpack('6I', d)
@@ -26,7 +28,7 @@ class Engine:
             if t == READING: reads += 1; cancel == 'reading' and reads == 1 and s.send(CANCEL, id_)
             if t == TOKENS: out += struct.unpack(f'{len(d)//4}I', d); cancel == 'answer' and len(out) == 3 and s.send(CANCEL, id_)
             if t == DONE: return out, struct.unpack('4I2d', d[:32]), d[32:]
-a, b = Engine(), Engine(); assert a.ready[0] == 1 and a.ready[2] == 4096 and a.ready[3] == 1 and a.load > 0, (a.ready, a.load); bad = kept = 0
+a, b = Engine(('--draft-text', '--draft-max', '7') if DRAFT else ()), Engine(); assert a.ready[0] == 1 and a.ready[2] == 4096 and a.ready[3] == 1 and a.load > 0, (a.ready, a.load); bad = kept = 0
 ids = lambda n: [R.randrange(1000, 20000) for _ in range(n)]
 START, HEAD = 900, ids(400); conv = [START]+HEAD+[START]+ids(700)
 for r in range(60):
@@ -41,7 +43,7 @@ for r in range(60):
     if kind == 'think': conv = conv+[START]+ids(R.randrange(1, 40))  # as templates do that leave the reasoning out: the answer is not repeated
     elif kind != 'same': conv = conv+x+[START]+ids(R.randrange(1, 300))
 # another thinking level: settings (901 in serve_mock's engine) behind the instructions come and go. States can only go back to a mark, which has to lie before them. Short turns: with a window LFM3 can go back 256 tokens
-states = ', states 1,' in open(D+'/'+os.path.basename(M)+'.log').read(); rest = [START]+ids(60); a.send(FORGET, 0, struct.pack('II', 0, 0))
+states = ', states 1,' in open(D+'/'+os.path.basename(M)+LOG).read(); rest = [START]+ids(60); a.send(FORGET, 0, struct.pack('II', 0, 0))
 for r, level in enumerate((1, 0, 1, 1, 0)):
     conv = [START]+HEAD+([901, 902, 903] if level else [])+rest; b.send(FORGET, 0, struct.pack('II', 0, 0)); x, dx, tx = a.ask(conv, 5); y, dy, ty = b.ask(conv, 5)
     if x != y or tx or ty or (states and r and dx[2] < 1+len(HEAD)): bad += 1; print('DIFFERENT thinking level', r, 'kept', dx[2], x == y, tx, ty, flush=True)
@@ -49,4 +51,8 @@ for r, level in enumerate((1, 0, 1, 1, 0)):
 over, d, t = a.ask([5]*4096, 3); bad += d[0] != 4 or not t; full, d, _ = a.ask(ids(4090), 50); bad += d[0] != 2 or len(full) != 7; z, d, t = a.ask([2**31], 3); bad += d[0] != 4 or not t
 if len(full) != 7: print('DIFFERENT at the full context', len(full))
 for e in (a, b): e.send(QUIT, 0); bad += e.p.wait(20) != 0
+g = [re.match(r'GUESSES (\d+) of (\d+)', l) for l in open(D+'/'+os.path.basename(M)+LOG)]; g = [(int(x[1]), int(x[2])) for x in g if x]; stay, made = sum(x for x, _ in g), sum(y for _, y in g)
+if DRAFT and not states and (stay < 100 or made-stay < 50): bad += 1; print('too few guesses to say anything')
+if DRAFT and states and (made or 'draft-text is left out' not in getattr(a, 'note', '')): bad += 1; print('guesses with states, or no word about it')
+if DRAFT: print(f'{made} guesses, {stay} stayed')
 print('ALL SAME' if not bad else f'{bad} bad', f'60 requests, {kept} tokens kept', os.path.basename(M))

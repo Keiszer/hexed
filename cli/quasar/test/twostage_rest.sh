@@ -1,0 +1,4 @@
+#!/bin/bash
+# twostage_rest.sh DIR: twostage_rest.c with the engine's own lines, and its planted faults, which have to fail. A second
+set -u; cd "$(dirname "$0")" || exit 1; D=${1:?}; mkdir -p "$D"; bad=0; sed -n '/^#define SC3_TS_CREDIT/,/^int sc3_ts_file_ok/p' ../../../candidate/engine/sc2/sc3_session_dsp/sc3_twostage.h | sed '$d' > "$D/rest.inc"; [ "$(wc -l < "$D/rest.inc")" -ge 6 ] || { echo "FAIL the engine's lines are not found"; exit 1; }
+for f in 0 1 2; do gcc -O2 -Wall -Wno-misleading-indentation -Werror -DFAULT=$f -I"$D" -o "$D/rest$f" twostage_rest.c || exit 1; "$D/rest$f" > "$D/rest.txt"; rc=$?; if [ $f = 0 ]; then cat "$D/rest.txt"; [ $rc = 0 ] || bad=1; elif [ $rc = 0 ]; then echo "FAIL planted fault $f was not found"; bad=1; else echo "ok   planted fault $f is found"; fi; rm -f "$D/rest$f"; done; rm -f "$D/rest.inc" "$D/rest.txt"; exit $bad

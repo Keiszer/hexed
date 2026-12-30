@@ -23,16 +23,19 @@ static uint64_t strip_tile(int m) { if (m >= 765 && m <= 768) return m == 765 ? 
  * plan, blob and check cover every kernel in the pairs table; pack writes weights for the engine, so it takes only these. */
 static const int engine_kernels[] = { 628, 646, 647, 649, 650, 684, 685, 687, 688, 700, 701, 702, 707, 719, 733, 740, 741, 742, 743, 744, 745, 746, 747, 748, 750, 751, 752, 753, 754, 755, 756, 757, 758, 761, 762, 763, 764, 765, 766, 767, 768, 769 };
 static int g_dsp = 81; /* version of the DSP the weights are for: sc3_fmt_dsp(), sc3_ql_dsp() */
-/* v79 (Snapdragon 8 Elite): the scheduled IQ2 kernels, timed on that NPU on 2026-12-27 (docs/kernel-pairs.tsv); v81 keeps its table, where they have no times yet. QUASAR_IQ2_OLD=1: the kernels of before, to look for a fault */
-static int pick79(uint32_t type, int compact, int m) {
-    static int old = -1; if (old < 0) { const char *e = getenv("QUASAR_IQ2_OLD"); old = e && *e == '1'; }
-    return old ? m : type == 16 ? 768 : type == 17 ? 766 : type == 22 && compact ? 767 : m;
-}
+/* The table's pairs are those of the X2 (v81). The IQ2 kernels without a loop scheduled by hand, by what they replace: for older chips, whose packets have one shift, and with QUASAR_IQ2_OLD=1 everywhere, to look for a fault */
+static int iq2_old(int m) { return m == 765 ? 746 : m == 768 ? 747 : m == 766 ? 763 : m == 767 ? 764 : m == 769 ? 745 : m; }
+static int g_steps; /* the general steps: an indexer's matrices are matrices like any other */
+/* 765 and 769 are the X2's fast kernels only for a model that is a list of steps. The other path (QUASAR) keeps 746 and 745: its prompt batches would unpack 769 into halves in 193 instead of 134 cycles a tile, or, as bytes (83),
+ * get slightly different results. QUASAR_IQ2_NEW=1: there, too, to measure that */
 static int pick(int i, int compact) {
-    const int m = compact ? kern_pairs[i].compact : kern_pairs[i].fast; if (g_dsp == 79) return pick79(kern_pairs[i].type, compact, m);
-    static int v81 = -1; if (v81 < 0) { const char *e = getenv("QUASAR_IQ2_NEW"); v81 = e && *e == '1'; } /* the scheduled IQ2 kernels on v81 as well, to time them */
-    if ((v81 || compact) && g_dsp == 81) return pick79(kern_pairs[i].type, compact, m); /* the smallest ones there, too: the sizes of 763 and 764 (768: 4 bytes less than 747), 0.56 to 0.62 of their cycles in the simulator (sim-test/iq2/README.txt) */
-    return g_dsp >= 79 ? m : m == 761 ? 750 : m == 762 ? 751 : m == 765 || m == 768 ? 747 : m == 766 ? 763 : m == 767 ? 764 : m; /* the loops of 761, 762 and 765 to 767 need two shifts a packet */
+    const int m = compact ? kern_pairs[i].compact : kern_pairs[i].fast; const uint32_t type = kern_pairs[i].type;
+    static int old = -1; if (old < 0) { const char *e = getenv("QUASAR_IQ2_OLD"); old = e && *e == '1'; }
+    if (old || g_dsp < 79) return g_dsp >= 79 ? iq2_old(m) : m == 761 ? 750 : m == 762 ? 751 : iq2_old(m);
+    static int new = -1; if (new < 0) { const char *e = getenv("QUASAR_IQ2_NEW"); new = e && *e == '1'; }
+    if (g_dsp >= 81 && !compact && !g_steps && !new) return iq2_old(m);
+    if (g_dsp == 79) return type == 16 ? 768 : type == 17 ? 766 : type == 22 && !compact ? 745 : m; /* the 8 Elite's own times of 2026-12-27 (docs/kernel-pairs.tsv); 769 there: fast_s() */
+    return m;
 }
 /* v79 with the smallest kernels: experts in IQ2_S that take a faster kernel all the same (769, 90 bytes per 256 weights, or with QUASAR_S_90=0 745, 106, as until 2026-12-27, instead of 767, 82), a bit per tensor: gate 1, up 2, down 4. The same results; chosen by sc3_ql_fast_s */
 static uint8_t g_fast_s[64];
@@ -42,7 +45,6 @@ static uint32_t s_expert(const sc3_tensor_t *t, int *layer) { /* the tensor's bi
 static int fast_s(const sc3_tensor_t *t) { int b; const uint32_t bit = s_expert(t, &b); return bit && g_dsp == 79 && (g_fast_s[b] & bit) != 0u; }
 static int engine_has(int m) { if (m < 500 || m == L_HC) return 1; for (size_t i = 0; i < sizeof engine_kernels/sizeof *engine_kernels; i++) if (engine_kernels[i] == m) return 1; return 0; }
 static int g_tied; /* the embedding table is the output matrix, too: packed like any other */
-static int g_steps; /* the general steps: an indexer's matrices are matrices like any other */
 static int (*g_small)(const char *); /* 1: this tensor gets the smallest kernel, whatever g_compact says */
 static place place_of(const sc3_tensor_t *t) {
     place p = { L_BAD, t->dims[0], t->ndims > 1 ? t->dims[1] : 1, t->ndims > 2 ? t->dims[2] : 1, 0, 0 };

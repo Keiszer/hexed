@@ -821,6 +821,9 @@ if [ "${SC3_PP_BATCH:-0}" = "1" ]; then
   # several streams, DeltaProduct, experts in fewer numbers (sc3_steps.h, SC3_STEPS_MULTI): on for v81, where NemoChonk ran and QUASAR kept its bytes and its speed on an X2 (2026-12-29). Not run on other chips. SC3_STEPS_MULTI=0: without
   if [ "${SC3_STEPS:-0}" = "1" ] && [ "${sc3_fast:-0}" = "1" ] && [ "$SC3_DSP" = v81 ]; then : "${SC3_STEPS_MULTI:=1}"; fi
   [ "${SC3_STEPS_MULTI:-0}" = "1" ] && EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_STEPS_MULTI=1"
+  # one token of such a model: the first weights of the next step are loaded during the norms before it (sc3_steps_ahead.h): on for v81, 0.16 ms of 39 a token less on an X2 with NemoChonk, the same scores (2026-12-29). Not run on other chips. SC3_STEPS_AHEAD=0: without
+  if [ "${SC3_STEPS:-0}" = "1" ] && [ "${sc3_fast:-0}" = "1" ] && [ "$SC3_DSP" = v81 ]; then : "${SC3_STEPS_AHEAD:=1}"; fi
+  [ "${SC3_STEPS_AHEAD:-0}" = "1" ] && EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_STEPS_AHEAD=1"
   [ "${SC3_PP_INT_GDN:-1}" = "0" ] && EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_PP_INT_GDN=0" # GDN's input matrix in half precision
   [ "${SC3_PP_PROF:-0}" = "1" ] && EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DSC3_PP_PROF=1" # times of the expert step's parts
 fi

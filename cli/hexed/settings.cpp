@@ -30,7 +30,7 @@ const std::vector<Setting> & settings() {
         { "model-draft", { "-md", "--draft-model" }, Type::Path, nullptr, 0, 0, none, SERVE, true, nullptr, "drafter's file (.df2, with its .books beside it): a small second model guesses tokens, the model checks them; faster for most texts, the same probabilities. Not set: the one that lies beside the model, if there is one; \"\": none" },
         { "draft-text", {}, Type::Flag, "false", 0, 0, none, SERVE, true, nullptr, "guess from the conversation itself: text that comes again is written faster; needs no second model, and is always on with one" },
         { "draft-max", { "--draft", "--draft-n" }, Type::Int, "5", 0, 7, none, SERVE, true, nullptr, "most tokens guessed at a time; 0: no drafting" },
-        { "two-stage", {}, Type::Path, nullptr, 0, 0, none, SERVE, true, nullptr, "small matrix of the output layer (.ts), made for exactly one model file: scores only the tokens that can matter, about 1 ms less for every token written. hexed brew --two-stage makes it. Not set: the one that lies beside the model, if there is one; \"\": none. Used when top-k, plus the window of a repetition penalty, is 128 or less" },
+        { "two-stage", {}, Type::Path, nullptr, 0, 0, none, SERVE, true, nullptr, "small matrix of the output layer (.ts), made for exactly one model file: scores only the tokens that can matter, about 1 ms less for every token written. hexed brew --two-stage makes it. Not set: the one that lies beside the model, if there is one; \"\": none. Used when top-k, plus the window of a repetition penalty, is 128 or less, or when only min-p cuts" },
         { "alias", { "-a" }, Type::Text, nullptr, 0, 0, none, SERVE, true, nullptr, "model name in the API; otherwise the file name without .gguf" },
         { "ctx-size", { "-c", "--context" }, Type::Int, "32768", 16, 1048576, none, SERVE | TUNE, true, nullptr, "tokens of context, prompt and answer together, rounded up to a multiple of 16; about 15 KB of memory each, 11 KB with q5_0 for keys and values" },
         { "predict", { "-n", "--n-predict", "--gen-tokens" }, Type::Int, nullptr, 1, 1048576, none, SERVE, true, nullptr, "most tokens of one answer; a request may ask for fewer. Default: half the context" },
@@ -698,7 +698,8 @@ Config read_config(Command command, const std::vector<std::string> & args, bool 
             const Setting * s = find_setting(k); if (s->fallback) values[k] = { json::parse(s->fallback), "built-in" }; else values.erase(k);
             if (k != "table") left_out += (left_out.empty() ? "" : ", ") + k;
         }
-        if (!left_out.empty() && !have && serve) c.notes.push_back("this model starts with hexed's defaults: " + left_out + " in the config file " + (file_model.empty() ? "belong into the settings of a model" : "are for " + printable(file_model.substr(file_model.rfind('/') + 1))));
+        const bool one = left_out.find(',') == std::string::npos && left_out.find(" and ") == std::string::npos;
+        if (!left_out.empty() && !have && serve) c.notes.push_back("this model starts with hexed's defaults: " + left_out + " in the config file " + (file_model.empty() ? std::string(one ? "belongs" : "belong") + " into the settings of a model" : (one ? "is for " : "are for ") + printable(file_model.substr(file_model.rfind('/') + 1))));
     }
     else if (!file_model.empty() && real_model(file_model) != real_model(model)) values.erase("table"); // that table belonged to the other model
     if (const json * x = f.object(f.top, { "models" })) for (const auto & [file, entry] : x->items()) {

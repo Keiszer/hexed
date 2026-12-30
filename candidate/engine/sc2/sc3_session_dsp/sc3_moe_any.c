@@ -332,6 +332,9 @@ int sc3_mats_plan(struct sc3_mats *o, uint32_t vtcm_size) {
         if (a > at) return -77; at -= a; o->m[i].act = at; }
     o->slot_t = at / NT & ~0x3FFFu; /* 16 KB boundaries, as in sc3_moea_plan */
     for (o->depth = 4u; o->depth > 1u; o->depth--) if ((o->slot = o->slot_t / o->depth & ~0x3FFFu) >= wide) break;
+#ifdef SC3_STEPS_AHEAD
+    memset(o->early, 0, sizeof o->early);
+#endif
     atomic_store(&o->met, 0u); atomic_store(&o->err, 0); return o->depth > 1u ? 0 : -77;
 }
 static struct piece mats_step(const struct sc3_mats *o, uint32_t tid, struct walk *k) {
@@ -341,10 +344,27 @@ static struct piece mats_step(const struct sc3_mats *o, uint32_t tid, struct wal
         p.mat = k->mat; p.first = s0; p.n = s1 - s0 < per ? s1 - s0 : per; k->at += p.n; break; }
     return p;
 }
+#ifdef SC3_STEPS_AHEAD
+void sc3_mats_ahead(struct sc3_mats *o, dma_ring *r, uint32_t tid) {
+    struct walk in = { 0, 0, 0 }; uint32_t n = 0; if (o->early[tid].sent) return;
+    for (; n < o->depth; n++) { const struct piece p = mats_step(o, tid, &in); if (!p.n) break; const uint32_t b = strip_bytes(o->m[p.mat].mode, o->K);
+        if (!gg_push(r, (dma_addr_t)(uintptr_t)(o->vtcm + tid * o->slot_t + n * o->slot), (dma_addr_t)(o->m[p.mat].w + (uint64_t)p.first * b), p.n * b)) break; } /* a full queue: the job itself will see */
+    o->early[tid].at = r->push_idx; o->early[tid].sent = n + 1u;
+}
+#define SC3_MATS_HERE popped < here || /* taken out of the queue already */
+#else
+#define SC3_MATS_HERE
+#endif
 int sc3_mats_worker(struct sc3_mats *o, dma_ring *r, uint32_t tid) {
     uint8_t *slots = o->vtcm + tid * o->slot_t; struct walk in = { 0, 0, 0 }, done = in; uint32_t pushed = 0, popped = 0, more = 1; int rc = 0, z = 0; const uint32_t nb = o->K / 256u;
 #define FILL() while (more && pushed < popped + o->depth) { const struct piece p = mats_step(o, tid, &in); if (!p.n) { more = 0; break; } const uint32_t b = strip_bytes(o->m[p.mat].mode, o->K); \
         if (!gg_push(r, (dma_addr_t)(uintptr_t)(slots + (pushed % o->depth) * o->slot), (dma_addr_t)(o->m[p.mat].w + (uint64_t)p.first * b), p.n * b)) { rc = -41; break; } pushed++; }
+#ifdef SC3_STEPS_AHEAD
+    uint32_t here = 0;
+    if (o->early[tid].sent) { const uint32_t n = o->early[tid].sent - 1u, left = (r->push_idx - r->pop_idx) & r->idx_mask;
+        if (n > o->depth || left > n || (left && r->push_idx != o->early[tid].at)) { rc = -41; atomic_compare_exchange_strong(&o->err, &z, rc); return drained(r, rc); } /* something else is in the queue, or this was never planned */
+        for (; pushed < n; pushed++) (void)mats_step(o, tid, &in); here = n - left; }
+#endif
     FILL();
     for (uint32_t i = 0; i < o->n && !rc; i++) { uint32_t k = 0; while (o->m[k].act != o->m[i].act) k++; if (k == i) rc = sc3_qk_act(o->m[i].mode, o->x, o->vtcm + o->m[i].act, share(nb, tid), share(nb, tid + 1u)); }
     if (rc) { atomic_compare_exchange_strong(&o->err, &z, rc); return drained(r, rc); }
@@ -352,7 +372,7 @@ int sc3_mats_worker(struct sc3_mats *o, dma_ring *r, uint32_t tid) {
     while (atomic_load_explicit(&o->met, memory_order_acquire) < NT && !(rc = atomic_load_explicit(&o->err, memory_order_acquire))) { SC3_MATS_YIELD(); }
     if (rc || (rc = atomic_load_explicit(&o->err, memory_order_acquire)) != 0) return drained(r, rc);
     while (popped < pushed) { const struct piece p = mats_step(o, tid, &done);
-        if (gg_pop_timeout(r, DMA_US) <= 0) rc = -41; else { sc3_qk_strips(o->m[p.mat].mode, slots + (popped % o->depth) * o->slot, o->vtcm + o->m[p.mat].act, o->K, p.n, (HVX_Vector *)(o->m[p.mat].out + p.first * 32u)); popped++; FILL(); }
+        if (!(SC3_MATS_HERE gg_pop_timeout(r, DMA_US) > 0)) rc = -41; else { sc3_qk_strips(o->m[p.mat].mode, slots + (popped % o->depth) * o->slot, o->vtcm + o->m[p.mat].act, o->K, p.n, (HVX_Vector *)(o->m[p.mat].out + p.first * 32u)); popped++; FILL(); }
         if (rc) { z = 0; atomic_compare_exchange_strong(&o->err, &z, rc); return drained(r, rc); } }
 #undef FILL
     return 0;

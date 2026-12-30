@@ -7,5 +7,6 @@ cmake -S "$H/dsp" -B "$O/dsp" -DCMAKE_TOOLCHAIN_FILE="$H/dsp/cmake-toolchain.cma
 cmake --build "$O/dsp" -j ${JOBS:-4} >> "$O/cmake.log" 2>&1; cp "$O/dsp/libkb-v81.so" "$O/"
 gcc -O2 -Wall -I "$O/dsp" -I "$HEXAGON_SDK_ROOT/incs" -I "$HEXAGON_SDK_ROOT/incs/stddef" -o "$O/kbench" "$H/kbench.c" "$O/dsp/kb_iface_stub.c" -L"$CDSPRPC_DIR" -l:libcdsprpc.so -Wl,-rpath,"$CDSPRPC_DIR" -ldl -lpthread -lm
 gcc -O2 -Wall -I "$O/dsp" -I "$HEXAGON_SDK_ROOT/incs" -I "$HEXAGON_SDK_ROOT/incs/stddef" -o "$O/kbench3" "$H/kbench3.c" "$O/dsp/kb_iface_stub.c" -L"$CDSPRPC_DIR" -l:libcdsprpc.so -Wl,-rpath,"$CDSPRPC_DIR" -ldl -lpthread -lm
+gcc -O2 -Wall -I "$O/dsp" -I "$HEXAGON_SDK_ROOT/incs" -I "$HEXAGON_SDK_ROOT/incs/stddef" -o "$O/kbench4" "$H/kbench4.c" "$O/dsp/kb_iface_stub.c" -L"$CDSPRPC_DIR" -l:libcdsprpc.so -Wl,-rpath,"$CDSPRPC_DIR" -ldl -lpthread -lm
 [ -z "${TWO:-}" ] || gcc -O2 -Wall -I "$O/dsp" -I "$HEXAGON_SDK_ROOT/incs" -I "$HEXAGON_SDK_ROOT/incs/stddef" -o "$O/kbench2" "$H/kbench2.c" "$O/dsp/kb_iface_stub.c" -L"$CDSPRPC_DIR" -l:libcdsprpc.so -Wl,-rpath,"$CDSPRPC_DIR" -ldl -lpthread -lm
 G=$GGML_SRC; E=$H/../candidate/engine/sc2; gcc -O2 -w -I $G/include -I $G/src -I "$E" -o "$O/ref" "$H/../sim-test/qk/qk_ref.c" "$E"/{sc3_repack,sc2_loader}.c "$H/../m2/ggml_stubs.c" $G/src/ggml-quants.c -lm -lpthread

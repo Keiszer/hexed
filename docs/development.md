@@ -28,8 +28,9 @@ lists it as waiting, and `sc3_quasar --with TYPE:MODE` can still pack and check 
 F32 matrices are a storage choice, not a kernel pair: the loader stores one as BF16 (kernel 701) when every weight fits BF16 exactly,
 which halves it and gives the same output bytes. Otherwise it stays F32 (702).
 
-`python3 test/kern_pairs.py` fails when a kernel source has a kernel the table lacks, when a stored size or the newest recorded time
-differs from the table, or when the generated header is stale. Run it before calling kernel work finished.
+`python3 test/kern_pairs.py` fails when a kernel source has a kernel the table lacks, when a stored size or the newest measured time
+(kbench4's table in `docs/kernel-audit.md`, or else a recorded log) differs from the table, or when the generated header is stale. Times whose log has been
+deleted are only listed. Run it before calling kernel work finished.
 
 ## Build defaults
 
@@ -50,6 +51,15 @@ GDN, MoE, hyper-connections, chained layers and the lean cache work on Qwen4's b
 
     hexrun --model M --describe      what the model needs, and what is missing if it cannot run
     hexrun --model M --prompt TEXT   run it (Quasar also needs --table)
+
+**Requests of 2 to 8 tokens in a list of steps** (guesses that are checked). The step for many tokens lets all threads share every piece of a matrix; with a few tokens they mostly wait for each other, so that a check of 2 cost 2.7 to 2.9 single tokens. Now:
+
+- Every matrix goes by `sc3_pp_mat_few.h`, Quasar's way: each thread loads and unpacks strips of its own (`sc3_pxf_reset_any` in `sc3_steps_mat_rows`). It takes bytes and half precision, 1,024 to 8,192 inputs, strips of any length. With five shares (`SC3_PP_FIVE`, v79) it is refused and the old way stays: its last of eight threads multiplies, and with five no thread has that number.
+- Experts go token by token, as those of a single token do (`sc3_steps_each`): expert by expert, each matrix was a hand-off of its own.
+- Results: the same bytes in half precision and in every format in bytes but Q5_K (752), where a check moves one weight in 37,000 by one rounding step (b4739ae7, no loss of accuracy found). Experts are rounded as in single tokens.
+- NPU, 2026-12-29 (`a script not published`): with Qwen3.8-27B a request of 2 to 8 tokens costs 1.66 to 1.73 single tokens instead of 2.75 to 2.89, with the same scores. Gemma 4 26B with `--draft-text` writes a file again at 70.6 tokens/s instead of 52.3, 44.9 without guesses.
+- Bit 15 of a request's K (`half=0x8000` in `steps_gen --runs`) takes both old ways.
+- Tests: `sim-test/ppmat/run.sh` (CASES with few and few-half, KCUT for strips of uneven length), `HALF` in `sim-test/ppfew/ctl.sh`, `each-*` in `sim-test/steps/driver.sh`; NPU: `a script not published`.
 
 A model runs only if its layers, sizes, rope base and epsilon are ones the engine has; otherwise `hexrun` names what is missing and exits with 3. New layer sequences are added in `decide()` there. Extended memory and splitting into DSP sessions follow from the layer sequence. The switch is off by default. DSP run 2026-12-23-a1-universal-r2-dev (dev PASS): same results as the separate libraries for Qwen3-1.7B Q4_0 and Quasar IQ3_S, 0.6% more time per token for each; `--compact` not run on the DSP. Qwen3's program refuses replies whose spare words are not zero, so the library clears them for its sessions. Tests: `cli/test/hexrun-test.sh`, `UNIVERSAL=1 ALLFMT=1 cli/build.sh OUT mock` with `cli/test/run.py`.
 
