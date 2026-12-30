@@ -44,7 +44,7 @@ static struct { uint32_t steps, single, drafted, kept, hist[DR_M + 1], again, ah
 enum { DC_N = 7, DC_MOST = 64 };
 /* What requests take, in ms, fitted on each NPU: a single token, a check of n tokens (base + each n), the drafter. X2 Elite: nine runs at full clock, 2026-12-26, within 5 %. 8 Elite (AYN Odin 3, IQ2_XXS, four sessions): 208 checks, 2026-12-28 */
 static const struct dc_costs { double one, base, each, draft, worth; } dc_x2 = { 26.2, 26., 5.1, 5., 5.4 }, dc_v79 = { 41.5, 41.9, 6.1, 7.5, 6.1 + .3 },
-    dc_v73 = { 63., 73., 13.3, 8.2, 13.3 + .3 }; /* Snapdragon X (Yoga Slim 7x, IQ3_S, seven sessions, 1,402 MHz): 87 checks of 3 to 8 tokens, 2026-12-29 */
+    dc_v73 = { 59., 63.1, 11.6, 6.2, 11.6 + .3 }; /* Snapdragon X (Yoga Slim 7x, IQ3_S, seven sessions, 1,402 MHz): 1,186 checks of 2 to 8 tokens, 2026-12-30 */
 #define DC_NOW (g_near_dsp == 79 ? &dc_v79 : g_near_dsp == 73 ? &dc_v73 : &dc_x2)
 #define DC_WORTH (DC_NOW->worth) /* each + .3, written out: 5.1 + .3 is not 5.4 in a double. ms that one more guess costs: it has to bring more than the same time does otherwise */
 static struct { double hit[DC_N], all[DC_N], got, cost, sgot, scost, was, thought, tried; int off; } dc; /* sgot, scost: tokens and ms of all steps lately; tried, was, thought: guesses of the drafter lately, those that stayed, and how many should have */
@@ -56,10 +56,10 @@ static int dc_rule;
 static const double dc_ms_x2[DR_M + 1] = { 0, 22.6, 31.6, 35.0, 38.3, 42.2, 45.2, 49.6, 56. };
 /* 8 Elite: from dc_v79, not measured one by one */
 static const double dc_ms_v79[DR_M + 1] = { 0, 41.5, 54.1, 60.2, 66.3, 72.4, 78.5, 84.6, 90.7 };
-/* Snapdragon X: medians of those checks; 2 tokens from base and each */
-static const double dc_ms_v73[DR_M + 1] = { 0, 63., 99.6, 112.2, 125.6, 139.2, 151.3, 162.6, 180. };
+/* Snapdragon X: medians of those checks */
+static const double dc_ms_v73[DR_M + 1] = { 0, 59., 88.1, 98.6, 109.5, 120.7, 131.1, 142.9, 158. };
 #define DC_MS (g_near_dsp == 79 ? dc_ms_v79 : g_near_dsp == 73 ? dc_ms_v73 : dc_ms_x2)
-#define DC_DRAFTER (g_near_dsp == 79 ? 4.8 : g_near_dsp == 73 ? 8.2 : 4.6) /* ms of the drafter in rule 1 */
+#define DC_DRAFTER (g_near_dsp == 79 ? 4.8 : g_near_dsp == 73 ? 6.2 : 4.6) /* ms of the drafter in rule 1 */
 #define DC_PICK .1     /* and of choosing, a guess */
 static void dc_which(void) { static int v[8], n; static uint32_t at; if (!n) { const char *e = getenv("QUASAR_DRAFT_RULE"); char *z; while (e && *e && n < 8) { const long x = strtol(e, &z, 10); if (z == e) break; v[n++] = x == 1; if (*z != ',') break; e = z + 1; } if (!n) v[n++] = 0; } dc_rule = v[at++ % (uint32_t)n]; }
 /* one more guess? f: how likely it stays together with all before it, k: guesses so far. Yes if some number of further ones brings more tokens than the time they take brings otherwise */
@@ -67,7 +67,7 @@ static int dc_go(double f, uint32_t k, uint32_t most) {
     const double ms = dc.scost / dc.sgot, next = (dc.was + 12 * .7) / (dc.tried + 12); /* how often one behind it stays */ double sum = 0; for (uint32_t m = k + 1u; m <= most && m < DR_M; m++) { sum += f; f *= next; if (sum * ms >= DC_MS[m + 1u] - DC_MS[k + 1u] + DC_PICK * (m - k)) return 1; } return 0; }
 static double dc_sure(double c) { c *= (dc.was + 12) / (dc.thought + 12); return c < .98 ? c : .98; }
 static void dc_judged(const double *c, uint32_t k, uint32_t kept) { for (uint32_t i = 0; i < k && i <= kept; i++) { dc.tried = .97 * dc.tried + 1; dc.thought = .97 * dc.thought + c[i]; dc.was = .97 * dc.was + (i < kept); } }
-static void dc_reset(void) { static const double a[DC_N] = { .10, .25, .40, .55, .72, .88, .95 }; for (int i = 0; i < DC_N; i++) { dc.all[i] = 4; dc.hit[i] = 4 * a[i]; } dc_which(); dc.was = dc.thought = dc.tried = 0; dc.got = dr.most ? 4 * 2.6 : 4; dc.cost = 4 * (dc_rule ? dr.most ? g_near_dsp == 79 ? 62. : g_near_dsp == 73 ? 120. : 42. : DC_MS[1] : dr.most ? g_near_dsp == 79 ? 69. : g_near_dsp == 73 ? 130. : 49. : g_near_dsp == 79 ? 41.5 : g_near_dsp == 73 ? 63. : 26.); dc.sgot = 4 * dc.got; dc.scost = 4 * dc.cost; const char *e = getenv("QUASAR_DRAFT_AGAIN"); dc.off = e && !atoi(e); }
+static void dc_reset(void) { static const double a[DC_N] = { .10, .25, .40, .55, .72, .88, .95 }; for (int i = 0; i < DC_N; i++) { dc.all[i] = 4; dc.hit[i] = 4 * a[i]; } dc_which(); dc.was = dc.thought = dc.tried = 0; dc.got = dr.most ? 4 * 2.6 : 4; dc.cost = 4 * (dc_rule ? dr.most ? g_near_dsp == 79 ? 62. : g_near_dsp == 73 ? 105. : 42. : DC_MS[1] : dr.most ? g_near_dsp == 79 ? 69. : g_near_dsp == 73 ? 114. : 49. : g_near_dsp == 79 ? 41.5 : g_near_dsp == 73 ? 59. : 26.); dc.sgot = 4 * dc.got; dc.scost = 4 * dc.cost; const char *e = getenv("QUASAR_DRAFT_AGAIN"); dc.off = e && !atoi(e); }
 static int dc_class(uint32_t n) { return n < 3u ? 0 : n < 4u ? 1 : n < 6u ? 2 : n < 9u ? 3 : n < 16u ? 4 : n < 32u ? 5 : 6; }
 static double dc_check(uint32_t n) { return dc_rule ? DC_MS[n < DR_M ? n : DR_M] : n < 2u ? DC_NOW->one : DC_NOW->base + DC_NOW->each * n; } /* ms of a request with n tokens */
 /* the longest run (up to DC_MOST, 2 or more; of equals the last) that ends before the text's end and equals its end, known included. at: where it goes on */

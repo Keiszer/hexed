@@ -82,7 +82,7 @@ The v79 library ran on a Snapdragon 8 Elite (2026-12-26 and 27) and on the NPU o
   NPU, set `banks` with `SC3_DSP=v73` and `banks.py`: the results did not change with the exponent at all, and matched to the bit once each bank was loaded right before its `cvt`). Output tiles come in order on every chip, so `BANK()` loads the bank a `cvt` is about to use, and
   `BANKS()` keeps the four loads up front elsewhere. Without it the integer path wrote nonsense on v73 and stopped with status -55 past 2,048 tokens. On the Yoga (IQ3_S, 7 sessions, context 8,192, a prompt of 3,947 tokens): prompts
   343 -> 659 tokens/s; writing 14.3 -> 15.7 tokens/s; with the drafter (4 bits) 24.1 tokens/s over 3,000 tokens, the same text twice; four short chats of 200 tokens 16.6 without and 24.7 with it (code and maths 29, a story 18).
-  Mean loss over 1,264 tokens one at a time 2.398 against 2.401 with 750 and 751, KLD 0.013 between them. A draft check of n tokens takes about 73 + 13 n ms there (`dc_v73`, `he_draft.h`), a single token 63.
+  Mean loss over 1,264 tokens one at a time 2.398 against 2.401 with 750 and 751, KLD 0.013 between them. A draft check of n tokens takes about 63 + 11.6 n ms there (`dc_v73`, `he_draft.h`; 1,186 checks, 2026-12-30), a single token 59.
   `QUASAR_V73_SPLIT=0` packs for 750 and 751 as before.
 - **v73's IQ2 kernels** (2026-12-30, `pick73` in `sc3_fmt_pack.h`): 765, 766 and 769, with `--compact` 768, 766 and 767, instead of the table's 746, 744 and 745 (747, 763 and 764), which were chosen by X2 times. They are faster
   on v73 (`docs/kernel-pairs.tsv`), smaller, and have loops for two inputs and for integer prompt batches, which the others lack. On the Yoga, context 8,192, a prompt of 3,947 tokens, the same text in both runs of each: IQ2_XXS
@@ -92,6 +92,7 @@ The v79 library ran on a Snapdragon 8 Elite (2026-12-26 and 27) and on the NPU o
   branch and kept every weight and input on the stack until then. With the turn always done, by 0 or 64 bytes, the products stay beside their loads; same bits. `kbench` on the Yoga (v73), us: 740 1264 -> 875, with two inputs 2341 -> 1425;
   756 1665 -> 1338, two inputs 2628 -> 1704; 744 and 745 1452 -> 1010; 750 1725 -> 1542; 746 899 -> 846; 758 1375 -> 1413. IQ3_S there: writing 15.7 -> 16.8 tokens/s, four short chats with the 4-bit drafter 24.8 -> 26.7, the same
   texts. In the simulator v79 gains up to 4 % and v81 stays within 2 %, not timed on their NPUs. Look for vectors spilled to the stack (`hexagon-llvm-objdump -d`) when a loop in intrinsics takes much longer than its products.
+  Afterwards the same scores to the bit over 1,264 tokens one at a time, 58.7 -> 54.2 ms each.
 - **Six vector units.** The steps cut their work into eight fixed shares (64 rows of an expert, 256 hidden values, two heads). With `SC3_TWINS` (always with v79) the eight shares stay, but two of them can live on one thread and
   change over wherever one waits for a thread or a transfer (`dsp/sc3_twin.h`, `sc3_twin.inc`). A new loop that waits for another thread needs `SC3_YIELD()`, or it hangs for ever when both shares sit on one thread. Same tokens as
   with eight threads; on an X2 (IQ3_S, 60 tokens, 2 sessions) 27.9 tokens/s with six and 38.8 with eight. `QUASAR_THREADS=6` tries it with a v81 library built with `SC3_TWINS=1`.

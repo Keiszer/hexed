@@ -120,17 +120,17 @@ One figure so far, from a test build of pre.4's engine (IQ2_XXS, one coding prom
 ## Snapdragon X, first generation
 
 Only with an engine built from the source (`SC3_DSP=v73 SC3_QWEN4_QUASAR=1`). Set it up as above; the 4-bit drafter is as good there and drafts faster (5 instead of 8 ms).
-On a Lenovo Yoga Slim 7x (X1E80100, IQ3_S, temperature 0, 2026-12-29), tokens per second:
+On a Lenovo Yoga Slim 7x (X1E80100, IQ3_S, temperature 0, 2026-12-30), tokens per second:
 
 | Text | Without a drafter | With the 4-bit drafter |
 |---|---|---|
-| Code, 200 tokens | 16.6 | 29.2 |
-| Explanation, 200 tokens | 16.5 | 22.3 |
-| Story, 200 tokens | 16.7 | 18.0 |
-| Maths, 200 tokens | 16.6 | 29.2 |
-| After a prompt of 3,947 tokens, 3,000 tokens | 15.7 (256 tokens) | 24.1 |
+| Code, 200 tokens | 17.9 | 32.2 |
+| Explanation, 200 tokens | 17.8 | 23.6 |
+| Story, 200 tokens | 18.0 | 19.1 |
+| Maths, 200 tokens | 17.8 | 32.0 |
+| After a prompt of 3,947 tokens, 3,000 tokens | 17.0 (384 tokens) | 26.1 |
 
-A check of n tokens takes about 73 + 13 n ms there, a single token 63, so the limits of the X2 Elite fit (other limits, tried on the four texts, were within 4 % of them).
+A check of n tokens takes about 63 + 11.6 n ms there, a single token 59, so the limits of the X2 Elite fit (other limits, tried on the four texts, were within 4 % of them).
 
 ## Benchmarks
 
