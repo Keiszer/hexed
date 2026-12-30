@@ -9,7 +9,7 @@
  *   --join-heap 1: a test, as on a system without /dev/udmabuf
  *   --share-work 1: one work area for all parts of a model that runs over several connections, the default; 0: each its own
  *   --align-work 1: the work area as well, after the weights; the default with --align
- *   --expert-ram GB: experts take so much memory at most, a model over several connections shares it; the others are read from the model file when a token chooses them (../swap_reader.h). 0, the default: all lie in memory. auto: all, or as many as fit beside --ram-headroom, once other programs were asked for idle memory (only hexed asks); free: the same without asking
+ *   --expert-ram GB: experts take so much memory at most, a model over several connections shares it; the others are read from the model file when a token chooses them (../swap_reader.h). 0, the default: all lie in memory. auto: all, or as many as fit beside --ram-headroom and into the free connections, once other programs were asked for idle memory (only hexed asks); free: the same without asking
  *   --repack OUT.gguf: writes a copy of the model with its experts as the NPU reads them, and ends (steps_repack.h)
  *   --areas: which areas of weights are read slower than others, from the single tokens of the run (areas(); with --plan only what lies where)
  *   -n: tokens to write, the likeliest each time; --scores: of the tokens from K on, as quasar_gen writes them; --steps: only the first N steps (tests), the residuals go to --scores; --plan: sizes, and the numbers of the tokens; nothing touches the DSP
@@ -204,14 +204,19 @@ static int parts_fit(const uint32_t *cut, uint64_t tail) { /* the caches into on
     for (uint32_t k = 0; k < n_parts; k++) { uint64_t c = 0; for (uint32_t i = cut[k]; i < cut[k + 1u]; i++) c += cache_of(ml.step + i); if (c > AREA_MOST - 8192u || (far_ok && near_rest(cut[k], cut[k + 1u]) + (k + 1u == n_parts ? tail : 0) > NEAR_MOST)) return 0; }
     return 1;
 }
+/* what the connections share between them: matrices and caches, in bytes; lb: of each layer, tail: the output matrix. It lies in the last part, which gets fewer layers for it */
+static uint64_t share_bytes(uint64_t *lb, uint64_t *tail) {
+    const char *const out = ml.tied ? "token_embd.weight" : "output.weight"; uint64_t all = 0; memset(lb, 0, (MS_MAX + 1u) * sizeof *lb); *tail = 0;
+    for (int i = 0; i < n_q; i++) { const uint64_t z = qe[i].bytes * qe[i].n; unsigned l; if (sscanf(qe[i].name, "blk.%u.", &l) == 1 && l < ml.layers) { lb[l] += z; all += z; } else if (!strcmp(qe[i].name, out)) { all += z; *tail = z; } }
+    for (uint32_t i = 0; i < ml.n; i++) if (ml.step[i].kind == MS_ATTENTION) all += ml.step[i].kv_heads * (SC3_ATT_PLANE(g_ctx, ml.step[i].head, g_kind[0]) + SC3_ATT_PLANE(g_ctx, ml.step[i].head, g_kind[1]));
+    return all;
+}
 static void share_out(void) { /* the matrices are listed, none has a place yet */
-    static uint64_t lb[MS_MAX + 1]; uint64_t all = 0, rest = 0, tail = 0; const char *const out = ml.tied ? "token_embd.weight" : "output.weight"; n_all = ml.n; whole = ml; VOC = ml.vocab; pp_cap = g_cap; pp_whole = 1;
-    for (int i = 0; i < n_q; i++) { const uint64_t z = qe[i].bytes * qe[i].n; unsigned l; if (sscanf(qe[i].name, "blk.%u.", &l) == 1 && l < ml.layers) { lb[l] += z; all += z; } else if (!strcmp(qe[i].name, out)) { all += z; tail = z; } } /* the output matrix lies in the last part, which gets fewer layers for it */
-    for (uint32_t i = 0; i < ml.n; i++) if (ml.step[i].kind == MS_ATTENTION) all += ml.step[i].kv_heads * (SC3_ATT_PLANE(g_ctx, ml.step[i].head, g_kind[0]) + SC3_ATT_PLANE(g_ctx, ml.step[i].head, g_kind[1])); rest += s_bytes(VOC);
+    static uint64_t lb[MS_MAX + 1]; uint64_t tail = 0; n_all = ml.n; whole = ml; VOC = ml.vocab; pp_cap = g_cap; pp_whole = 1; const uint64_t all = share_bytes(lb, &tail), rest = s_bytes(VOC); /* s_bytes() needs pp_cap */
     n_parts = parts_least; while (sh_fd < 0 && n_parts < PARTS_MOST && all / n_parts + all / 50u + rest > SESSION_MOST) n_parts++; if (n_parts > ml.layers) DIE("--parts: more than the model has layers");
     if (sh_fd < 0 && ts_bytes && (all + ts_bytes) / n_parts + (all + ts_bytes) / 50u + rest > SESSION_MOST) { ts_bytes = 0; tell("the small matrix of the output layer would need one more connection to the NPU: the whole one is read for every token"); } /* helpers are told, see below: all have to find the same cuts */
     uint32_t cut[PARTS_MOST + 1u]; for (cuts(cut, lb, tail + ts_bytes); sh_fd < 0 && !parts_fit(cut, tail); cuts(cut, lb, tail + ts_bytes)) if (++n_parts > PARTS_MOST || n_parts > ml.layers) DIE("a context of %u tokens and batches of %u need more ordinary memory than %u connections have: a shorter --context or a smaller --batch", g_ctx, g_most, n_parts - 1u);
-    if (sh_fd < 0 && (int)n_parts > g_links) DIE("%u connections to the NPU needed, %d safe ones are free", n_parts, g_links); if (n_parts < 2u) return; /* 2 %: layers are not of one size */
+    if (sh_fd < 0 && (int)n_parts > g_links) DIE("%u connections to the NPU needed, %d safe ones are free%s", n_parts, g_links, sw_on ? "; with a smaller --expert-ram fewer are needed" : ""); if (n_parts < 2u) return; /* 2 %: layers are not of one size */
     const size_t z = sizeof *sh + (size_t)sc3_steps_tokens(g_cap, ml.width) * ml.width * 4u; const int me = sh_fd >= 0; /* a helper: a new start of this program with --helper, not a copy of the running one, whose threads a copy would lack; it finds the same cuts */
     if (!me && ((sh_fd = memfd_create("steps_gen parts", 0)) < 0 || ftruncate(sh_fd, (off_t)z))) DIE("no shared memory"); sh = mmap(NULL, z, PROT_READ | PROT_WRITE, MAP_SHARED, sh_fd, 0); if (sh == MAP_FAILED) DIE("out of memory");
     if (shares()) { g_raw_act = SC3_S_RAW_ACT_BYTES; for (int i = 0; i < n_q; i++) { const uint32_t w = raw_act(qe[i].mode, qe[i].K); if (w > g_raw_act) g_raw_act = w; } } /* by all matrices of the model: every part lays the area out alike */
@@ -253,16 +258,20 @@ static double experts(void) { double z = 0; for (int i = 0; i < n_q; i++) if (is
 static int lib_swaps(void) { const int f = open(so_, O_RDONLY | O_CLOEXEC); struct stat st; void *p = MAP_FAILED; if (f >= 0 && !fstat(f, &st) && st.st_size > 0) p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, f, 0); if (f >= 0) close(f); if (p == MAP_FAILED) return 0; const int k = memmem(p, (size_t)st.st_size, SC3_SW_MARK, sizeof SC3_SW_MARK - 1u) != NULL; munmap(p, (size_t)st.st_size); return k; }
 static void list_all(void) { char e[600]; const int max = (int)(sizeof qe / sizeof *qe); static struct sc3_ql_ent all[1024]; n_q = 0;
     for (int b = -1; b < (int)ml.layers; b++) { const int k = sc3_ql_list(b, b, all, 1024, e, sizeof e); if (k < 0) DIE("%s", e); for (int i = 0; i < k; i++) if (all[i].mode && all[i].R > 1u) { if (n_q == max) DIE("too many matrices"); qat[n_q] = ~0ull; qe[n_q++] = all[i]; } } }
+/* bytes of experts that the free connections hold beside all else: share_out()'s rule for the number of connections, solved for them */
+static double links_hold(void) { static uint64_t lb[MS_MAX + 1]; uint64_t tail; pp_cap = g_cap; pp_whole = 1; const double n = g_links < (int)PARTS_MOST ? g_links : (int)PARTS_MOST, others = (double)share_bytes(lb, &tail) - experts(); return ((double)SESSION_MOST - (double)s_bytes(ml.vocab)) / (1.0 / n + 1.0 / 50.0) - others - 1e6; }
 /* The matrices are listed with their usual kernels. If all experts fit, nothing changes; otherwise the same share of every layer lies in memory, with the smallest kernels: more experts fit, and most of them are packed faster */
 static void cut_experts(void) {
-    const double all = experts(); uint64_t rest = 0, want = 0, have = 0; if (g_exp_way == 1 && all <= g_exp_ram * 1e9) g_exp_way = 0; if (!(all > 0)) g_exp_way = 0;
+    const double all = experts(), hold = links_hold(); uint64_t rest = 0, want = 0, have = 0; if (g_exp_way == 1 && all <= g_exp_ram * 1e9) g_exp_way = 0; if (!(all > 0)) g_exp_way = 0;
     const int can = !g_exp_way || g_only || to_me >= 0 || lib_swaps(); if (!can && g_exp_way == 1) DIE("--expert-ram: the NPU library of this build cannot read experts from the model file");
-    if (g_exp_way > 1) { pp_cap = g_cap; pp_whole = 1; uint32_t p = parts_least; const uint64_t z = weights() + caches(&ml); while (p < PARTS_MOST && z / p + z / 50u + s_bytes(ml.vocab) > SESSION_MOST) p++;
-        want = need_of(&ml, p) + (uint64_t)g_room; rest = want - (uint64_t)all; have = there_is(); if (have < want && g_exp_way == 2 && more_room && can) have = more_room(want, 0);
-        if (have >= want || !can) g_exp_way = 0; else { g_exp_fit = g_exp_way; g_exp_way = 1; g_exp_ram = ((double)have - (double)rest - (double)ROOM_SLACK) / 1e9; } }
+    if (g_exp_way > 1) { uint32_t p = parts_least; const uint64_t z = weights() + caches(&ml); while (p < PARTS_MOST && z / p + z / 50u + s_bytes(ml.vocab) > SESSION_MOST) p++;
+        want = need_of(&ml, p) + (uint64_t)g_room; rest = want - (uint64_t)all; have = there_is(); const int links = all > hold; /* not even with enough memory: there are too few connections */
+        const uint64_t goal = links ? rest + ROOM_SLACK + (uint64_t)(hold > 0 ? hold : 0) : want; if (have < goal && g_exp_way == 2 && more_room && can) have = more_room(goal, 0);
+        if ((have >= want && !links) || !can) g_exp_way = 0; else { g_exp_fit = g_exp_way; g_exp_way = 1; g_exp_ram = fmin((double)have - (double)rest - (double)ROOM_SLACK, hold) / 1e9; } }
     if (!g_exp_way) return;
     sc3_ql_small(is_exps); list_all(); sw_all = experts(); uint32_t most = 0, few = ~0u; for (uint32_t i = 0; i < ml.n; i++) if (ml.step[i].kind == MS_EXPERTS) { if (ml.step[i].used > most) most = ml.step[i].used; if (ml.step[i].experts < few) few = ml.step[i].experts; }
-    const double least = (most + 2.05) / few * sw_all / 1e9; if (g_exp_fit == 2 && g_exp_ram < least && more_room) { const uint64_t w = rest + ROOM_SLACK + (uint64_t)(least * 1e9); have = more_room(w, w); g_exp_ram = ((double)have - (double)rest - (double)ROOM_SLACK) / 1e9; }
+    const double least = (most + 2.05) / few * sw_all / 1e9; if (g_exp_fit && hold < least * 1e9) DIE("%d safe connections to the NPU are free, too few for this model even with as many experts as possible on the SSD. What helps: closing programs that use the NPU, a shorter --context, a smaller --batch, a smaller file of this model", g_links);
+    if (g_exp_fit == 2 && g_exp_ram < least && more_room) { const uint64_t w = rest + ROOM_SLACK + (uint64_t)(least * 1e9); have = more_room(w, w); g_exp_ram = fmin((double)have - (double)rest - (double)ROOM_SLACK, hold) / 1e9; }
     const double f = g_exp_ram * 1e9 / sw_all;
     if (f < 1.0) for (int i = 0; i < n_q; i++) if (is_exps(qe[i].name)) { const uint32_t two = two_in_one(qe[i].name) ? 2u : 1u, n = (uint32_t)qe[i].n / two, k = f > 0 ? (uint32_t)(n * f) : 0u;
         if (k < most + 2u) { if (g_exp_fit) DIE("not enough free memory: %.1f GB available, and with as many experts as possible on the SSD this model needs %.1f GB, %.1f GB of it to stay free. What helps: closing programs, a shorter --context, a smaller file of this model", (double)have / 1e9, (double)(rest + ROOM_SLACK) / 1e9 + least, g_room / 1e9); DIE("--expert-ram %.2f: a token uses %u experts of a layer, so this model needs at least %.2f GB", g_exp_ram, most, least); }
@@ -664,6 +673,7 @@ int main(int ac, char **av) {
     g_dsp = dsp_library_version(so_); if (!only && sh_fd < 0) { /* never a connection without memory protection: using one stops the whole device */
         int before; if (nl_unsafe(NL_ROOT, &before)) { g_links = before - nl_taken("/proc"); if (g_links < 1) DIE("%s", DSP_CHIP_FULL); }
         static char lib[PATH_MAX]; char w[400]; int ver = 0; if (dsp_library(so_, 1, lib, &ver, w, sizeof w)) DIE("%s", w); }
+    { const char *t = only ? getenv("QUASAR_GEN_TEST_LINKS") : NULL; if (t) g_links = atoi(t); } /* tests, plans only: so many connections are free */
     far_ok = g_dsp >= 81; if (g_places < 0) g_places = far_ok ? 8 : 0; if (g_align < 0) g_align = 1; if (g_work < 0) g_work = g_align != 0; if (g_work && !g_align) DIE("--align-work needs --align"); sc3_ql_dsp(g_dsp); plan(); if (part_ + 1u < n_parts) return helper(only); if (g_steps > n_all) DIE("--steps: at most %u", n_all); 
 #ifdef HEXED_ENGINE
     if (hx.on) { if (!only) return hx_serve(); if (plan_check()) DIE("the engine refuses the plan of this model"); dprintf(hx.out, "runs\n"); return 0; }
