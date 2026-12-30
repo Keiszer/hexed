@@ -93,7 +93,8 @@ int sc3_ppc_poll(struct sc3_ppc *o, uint32_t tid) {
     for (uint32_t k = 0; k < m; k++) filter((HVX_Vector *)(o->b + (size_t)(t0 + k) * o->W), d + (size_t)k * 2u * n, (const HVX_Vector *)o->taps, (const HVX_Vector *)(o->a + (size_t)(t0 + k) * 3u * o->W) + n, o->len, n);
     return 1;
 }
-void sc3_ppc_state(const struct sc3_ppc *o, float *state) { /* oldest first, so a row is read before it is replaced */
-    for (uint32_t k = 0; k + 1u < o->len; k++) { const int32_t t = (int32_t)(o->M + k) - (int32_t)(o->len - 1u); HVX_Vector *d = (HVX_Vector *)(state + (size_t)k * o->W);
+void sc3_ppc_rows(const struct sc3_ppc *o, float *rows, int32_t first, uint32_t n) { /* oldest first, so a row is read before it is replaced */
+    for (uint32_t k = 0; k < n; k++) { const int32_t t = first + (int32_t)k; HVX_Vector *d = (HVX_Vector *)(rows + (size_t)k * o->W);
         if (t < 0) memmove(d, o->state + (size_t)((int32_t)o->len - 1 + t) * o->W, o->W * 4u); else row_of(o, t, d); }
 }
+void sc3_ppc_state(const struct sc3_ppc *o, float *state) { sc3_ppc_rows(o, state, (int32_t)o->M - (int32_t)(o->len - 1u), o->len - 1u); }

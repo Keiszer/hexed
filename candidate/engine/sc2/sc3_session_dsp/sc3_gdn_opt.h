@@ -74,6 +74,7 @@ void sc3_gdn_lazy_ahead(const struct sc3_gdn_lazy *z, uint32_t tid, uint32_t nth
 void sc3_gdn_lazy_ahead_of(const struct sc3_gdn_lazy *z, uint32_t h, uint32_t n); /* heads h to h + n - 1 */
 /* One token of head h; M: its state in fast memory. Its update goes to the end of the list. */
 void sc3_gdn_lazy_step(const HVX_Vector *M, struct sc3_gdn_lazy *z, const float *q, const float *k, const float *v, float g, float beta, float *out, uint32_t h);
+void sc3_gdn_lazy_fold_half(HVX_Vector *M, struct sc3_gdn_lazy *z, uint32_t h, uint32_t n); /* DeltaProduct: values of 64, keys of its own for each head (SC3_PP_SMALL with SC3_STEPS_MULTI) */
 void sc3_gdn_lazy_fold(HVX_Vector *M, struct sc3_gdn_lazy *z, uint32_t h, uint32_t n, const float *del, const float *k); /* the first n of the list, then del and k (128-aligned) if not NULL, into M */
 /* sc3_gdn_late_head with it; *stored: a store is in the queue */
 int sc3_gdn_lazy_head(dma_ring *r, uint8_t *m, float *state, struct sc3_gdn_lazy *z, const float *q, const float *k, const float *v, const float *g, const float *beta,

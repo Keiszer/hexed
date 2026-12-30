@@ -52,7 +52,7 @@ over, d, t = a.ask([5]*4096, 3); bad += d[0] != 4 or not t; full, d, _ = a.ask(i
 if len(full) != 7: print('DIFFERENT at the full context', len(full))
 for e in (a, b): e.send(QUIT, 0); bad += e.p.wait(20) != 0
 g = [re.match(r'GUESSES (\d+) of (\d+)', l) for l in open(D+'/'+os.path.basename(M)+LOG)]; g = [(int(x[1]), int(x[2])) for x in g if x]; stay, made = sum(x for x, _ in g), sum(y for _, y in g)
-if DRAFT and not states and (stay < 100 or made-stay < 50): bad += 1; print('too few guesses to say anything')
-if DRAFT and states and (made or 'draft-text is left out' not in getattr(a, 'note', '')): bad += 1; print('guesses with states, or no word about it')
+if DRAFT and (stay < 100 or made-stay < 50): bad += 1; print('too few guesses to say anything')
+if DRAFT and 'draft-text is left out' in getattr(a, 'note', ''): bad += 1; print('no guesses with this library')
 if DRAFT: print(f'{made} guesses, {stay} stayed')
 print('ALL SAME' if not bad else f'{bad} bad', f'60 requests, {kept} tokens kept', os.path.basename(M))

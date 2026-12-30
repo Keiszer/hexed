@@ -89,7 +89,7 @@ static inline uint32_t sc3_sw_slots(const void *w0, uint32_t flags, uint32_t l, 
 #if SC3_SWAP && defined(__hexagon__)
 __attribute__((used)) static const char sc3_sw_mark[] = SC3_SW_MARK;
 #endif
-struct sc3_sw { struct sc3_sw_head *h; uint32_t sent; float gain; uint32_t asked; uint16_t at_layer[SC3_SW_RING], at_slot[SC3_SW_RING]; }; /* asked: 1 + the layer of the last sc3_sw_early(), 0: none; at_*: whom an order that has not been settled yet belongs to; at_slot SC3_SW_NONE: nobody */
+struct sc3_sw { struct sc3_sw_head *h; uint32_t sent; float gain; uint32_t asked, begun; uint16_t at_layer[SC3_SW_RING], at_slot[SC3_SW_RING]; }; /* asked: 1 + the layer of the last sc3_sw_early(), 0: none; begun: the same of sc3_sw_begin_early(), until its sc3_sw_end(); at_*: whom an order that has not been settled yet belongs to; at_slot SC3_SW_NONE: nobody */
 #define SC3_SW_AT(w, y, what, type) ((type *)((uint8_t *)(w)->h + (y)->what))
 /* base NULL: all experts are in memory, nothing here is ever used */
 static inline int sc3_sw_open(struct sc3_sw *w, void *base, uint64_t room) {
@@ -119,9 +119,13 @@ static inline int sc3_sw_find(struct sc3_sw *w, void *w0, uint64_t size, uint32_
 }
 /* does layer l have fewer slots than experts? If not, an expert's slot is its number */
 static inline int sc3_sw_on(const struct sc3_sw *w, uint32_t l) { return w->h && l < w->h->layers && w->h->layer[l].slots < w->h->layer[l].n; }
+static inline void sc3_sw_end(struct sc3_sw *w, uint32_t l) { const struct sc3_sw_layer *y = w->h->layer + l; memset(SC3_SW_AT(w, y, use_at, uint8_t), 0, y->n); if (w->begun == l + 1u) w->begun = 0u; }
+/* a batch that was begun early and broke off before its experts: they are not needed any more */
+static inline void sc3_sw_drop(struct sc3_sw *w) { if (w->begun) sc3_sw_end(w, w->begun - 1u); }
 /* before every request: later picks count more, which is the same as letting the earlier ones fade */
 static inline void sc3_sw_tick(struct sc3_sw *w) {
     if (!w->h) return;
+    sc3_sw_drop(w);
     w->gain /= w->h->decay; w->h->gain = w->gain; if (w->gain < 1e20f) return;
     for (uint32_t l = 0; l < w->h->layers; l++) { const struct sc3_sw_layer *y = w->h->layer + l; float *heat = SC3_SW_AT(w, y, heat_at, float); for (uint32_t e = 0; e < y->n; e++) heat[e] /= w->gain; }
     w->h->gain = w->gain = 1.0f;
@@ -167,12 +171,18 @@ static inline int sc3_sw_there(struct sc3_sw *w, uint32_t l, uint32_t e, uint32_
     const uint32_t no = SC3_SW_AT(w, y, fill_at, uint32_t)[s]; if (no) { const int rc = sc3_sw_wait(w, no % SC3_SW_RING); if (rc) return rc; }
     *slot = s; return 0;
 }
+/* all places of layer l are needed or being filled: waits for one that is filled for nobody any more, which a request that broke off had ordered. 1: there is none */
+static inline int sc3_sw_room(struct sc3_sw *w, uint32_t l) {
+    const struct sc3_sw_layer *y = w->h->layer + l; const uint8_t *use = SC3_SW_AT(w, y, use_at, uint8_t); const uint16_t *own = SC3_SW_AT(w, y, owner_at, uint16_t);
+    for (uint32_t j = 1; j <= SC3_SW_RING; j++) { const uint32_t i = (w->sent + j) % SC3_SW_RING; if (w->at_slot[i] != SC3_SW_NONE && w->at_layer[i] == l && use[own[w->at_slot[i]]] != 1u) return sc3_sw_wait(w, i) == SC3_SW_E_LATE ? SC3_SW_E_LATE : 0; } /* the oldest first; one that failed leaves an empty place */
+    return 1;
+}
 /* One token: its k experts, all different, are counted and what is missing is ordered. Can be called long before sc3_sw_have(), so that something else runs while the file is read */
 static inline int sc3_sw_want(struct sc3_sw *w, uint32_t l, const uint32_t *ids, uint32_t k) {
     const struct sc3_sw_layer *y = w->h->layer + l; float *heat = SC3_SW_AT(w, y, heat_at, float); uint8_t *use = SC3_SW_AT(w, y, use_at, uint8_t); const uint16_t *map = SC3_SW_AT(w, y, map_at, uint16_t); int rc = 0; if (k > y->slots) return SC3_SW_E_FULL;
     for (uint32_t j = 0; j < k; j++) if (ids[j] >= y->n) return SC3_SW_E_TABLE;
     for (uint32_t j = 0; j < k; j++) { heat[ids[j]] += w->gain; use[ids[j]] = 1u; }
-    for (uint32_t j = 0; j < k && !rc; j++) if (map[ids[j]] == SC3_SW_NONE && (rc = sc3_sw_send(w, l, ids[j], 0)) == 1) rc = SC3_SW_E_FULL;
+    for (uint32_t j = 0; j < k && !rc; j++) if (map[ids[j]] == SC3_SW_NONE) { while ((rc = sc3_sw_send(w, l, ids[j], 0)) == 1 && (rc = sc3_sw_room(w, l)) == 0) ; if (rc == 1) rc = SC3_SW_E_FULL; }
     w->h->picks += k; for (uint32_t j = 0; j < k; j++) use[ids[j]] = 0u;
     return rc;
 }
@@ -208,5 +218,18 @@ static inline int sc3_sw_try(struct sc3_sw *w, uint32_t l, uint32_t e, uint32_t 
     const uint32_t no = SC3_SW_AT(w, y, fill_at, uint32_t)[s]; if (no && (rc = sc3_sw_settle(w, no % SC3_SW_RING)) != 0) return rc; *slot = s; return 0;
 }
 static inline void sc3_sw_past(struct sc3_sw *w, uint32_t l, uint32_t e) { SC3_SW_AT(w, w->h->layer + l, use_at, uint8_t)[e] = 2u; }
-static inline void sc3_sw_end(struct sc3_sw *w, uint32_t l) { const struct sc3_sw_layer *y = w->h->layer + l; memset(SC3_SW_AT(w, y, use_at, uint8_t), 0, y->n); }
+/* A batch whose experts are known before other steps run: begins it and orders what is missing, in the order of need, as far as places are free that this batch does not need. Never waits.
+ * The layer's step then asks sc3_sw_begun() and leaves out sc3_sw_begin(). No step in between may use this layer */
+static inline int sc3_sw_begin_early(struct sc3_sw *w, uint32_t l, const uint32_t *at) {
+    sc3_sw_drop(w); if (!sc3_sw_on(w, l)) return 0;
+    sc3_sw_begin(w, l, at); w->begun = l + 1u;
+    const struct sc3_sw_layer *y = w->h->layer + l; const uint8_t *use = SC3_SW_AT(w, y, use_at, uint8_t); const uint16_t *map = SC3_SW_AT(w, y, map_at, uint16_t); int rc;
+    uint32_t most = SC3_SW_RING - 1u - SC3_SW_AHEAD; if (most > y->slots / 2u) most = y->slots / 2u; /* the step itself orders more, and finds room in the ring */
+    for (uint32_t e = 0; e < y->n && most; e++) if (use[e] && map[e] == SC3_SW_NONE) {
+        if (sc3_sw_settle(w, (w->sent + 1u) % SC3_SW_RING) == 1) break;
+        if ((rc = sc3_sw_send(w, l, e, 0)) == 1) break;
+        if (rc) { sc3_sw_drop(w); return rc; } most--; }
+    return 0;
+}
+static inline int sc3_sw_begun(const struct sc3_sw *w, uint32_t l) { return w->begun == l + 1u; }
 #endif

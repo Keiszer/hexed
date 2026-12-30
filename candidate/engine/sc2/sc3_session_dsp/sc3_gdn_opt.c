@@ -331,17 +331,15 @@ void sc3_gdn_lazy_ahead(const struct sc3_gdn_lazy *z, uint32_t tid, uint32_t nth
     l2f(z->del[0] + h * 128u, 16384u, n * 512u, z->n); l2f(z->k[0] + (h & 15u) * 128u, 8192u, n * 512u, z->n);
 }
 #endif
-__attribute__((noinline)) void sc3_gdn_lazy_fold(HVX_Vector *M, struct sc3_gdn_lazy *z, uint32_t h, uint32_t n, const float *del, const float *k) {
-    float f[SC3_GDN_LAZY_T][128] __attribute__((aligned(128))); const HVX_Vector *kv[SC3_GDN_LAZY_T]; const HVX_Vector d = splat_sf(z->d[h]); uint32_t N = n;
-    for (uint32_t j = 0; j < n; j++) { const HVX_Vector c = splat_sf(z->c[h][j]); const HVX_Vector *x = (const HVX_Vector *)(z->del[j] + h * 128u); for (uint32_t i = 0; i < 4u; i++) ((HVX_Vector *)f[j])[i] = SF(MUL(x[i], c)); kv[j] = (const HVX_Vector *)(z->k[j] + (h & 15u) * 128u); }
-    if (del) { memcpy(f[N], del, 512u); kv[N++] = (const HVX_Vector *)k; }
+/* M = d M + the sum over j < N of f[j] kv[j]^T; rows of 128 numbers */
+static inline __attribute__((always_inline)) void fold_in(HVX_Vector *M, uint32_t rows, HVX_Vector d, const float (*f)[128], const HVX_Vector *const *kv, uint32_t N) {
     static const uint8_t words[128] __attribute__((aligned(128))) = { /* vdelta: with every byte xor 4 i, word i everywhere */
 #define W4(n) n, n, n, n
 #define W16(n) W4(n), W4(n + 4), W4(n + 8), W4(n + 12)
         W16(0), W16(16), W16(32), W16(48), W16(64), W16(80), W16(96), W16(112) };
 #undef W4
 #undef W16
-    for (uint32_t i = 0; i < 128u; i++, M += 4) {
+    for (uint32_t i = 0; i < rows; i++, M += 4) {
         const HVX_Vector at = Q6_V_vxor_VV(*(const HVX_Vector *)words, Q6_Vb_vsplat_R((int)(4u * (i & 31u))));
 #define PICK(j) Q6_V_vdelta_VV(((const HVX_Vector *)f[j])[i >> 5], at)
         HVX_Vector a = MUL(M[0], d), b = MUL(M[1], d), c = MUL(M[2], d), e = MUL(M[3], d);
@@ -356,6 +354,12 @@ __attribute__((noinline)) void sc3_gdn_lazy_fold(HVX_Vector *M, struct sc3_gdn_l
         M[0] = SF(a); M[1] = SF(b); M[2] = SF(c); M[3] = SF(e);
     }
 #undef PICK
+}
+__attribute__((noinline)) void sc3_gdn_lazy_fold(HVX_Vector *M, struct sc3_gdn_lazy *z, uint32_t h, uint32_t n, const float *del, const float *k) {
+    float f[SC3_GDN_LAZY_T][128] __attribute__((aligned(128))); const HVX_Vector *kv[SC3_GDN_LAZY_T]; const HVX_Vector d = splat_sf(z->d[h]); uint32_t N = n;
+    for (uint32_t j = 0; j < n; j++) { const HVX_Vector c = splat_sf(z->c[h][j]); const HVX_Vector *x = (const HVX_Vector *)(z->del[j] + h * 128u); for (uint32_t i = 0; i < 4u; i++) ((HVX_Vector *)f[j])[i] = SF(MUL(x[i], c)); kv[j] = (const HVX_Vector *)(z->k[j] + (h & 15u) * 128u); }
+    if (del) { memcpy(f[N], del, 512u); kv[N++] = (const HVX_Vector *)k; }
+    fold_in(M, 128u, d, (const float (*)[128])f, kv, N);
     z->d[h] = 1.0f;
 }
 __attribute__((noinline)) void sc3_gdn_lazy_step(const HVX_Vector *M, struct sc3_gdn_lazy *z, const float *qh, const float *kh, const float *vh, float g, float beta, float *oh, uint32_t h) {
@@ -405,6 +409,15 @@ int sc3_gdn_lazy_settle_share(dma_ring *r, uint8_t *vtcm, float *state, struct s
     for (uint32_t i = 0; i < n; i++) if (gg_pop_timeout(r, 2000000ull) <= 0) return -41;
     return 0;
 }
+#if defined(SC3_PP_SMALL) && defined(SC3_STEPS_MULTI)
+/* DeltaProduct: up to 32 heads with keys of their own and values of 64. The two change places in the list, whose room is for 32 times 128 numbers and 16 times 128: k in del, delta in k */
+__attribute__((noinline)) void sc3_gdn_lazy_fold_half(HVX_Vector *M, struct sc3_gdn_lazy *z, uint32_t h, uint32_t n) {
+    float f[SC3_GDN_LAZY_T][128] __attribute__((aligned(128))); const HVX_Vector *kv[SC3_GDN_LAZY_T]; const HVX_Vector d = splat_sf(z->d[h]);
+    for (uint32_t j = 0; j < n; j++) { const HVX_Vector c = splat_sf(z->c[h][j]), *x = (const HVX_Vector *)(z->k[j] + h * 64u); for (uint32_t i = 0; i < 2u; i++) ((HVX_Vector *)f[j])[i] = SF(MUL(x[i], c)); kv[j] = (const HVX_Vector *)(z->del[j] + h * 128u); }
+    fold_in(M, 64u, d, (const float (*)[128])f, kv, n);
+    z->d[h] = 1.0f;
+}
+#endif
 #endif
 #if defined(SC3_TWO_TOK) && defined(SC3_QWEN4_GDN_OPT2)
 #include "sc3_gdn_tokens.h"

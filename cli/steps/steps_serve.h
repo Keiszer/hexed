@@ -36,7 +36,7 @@ static void on_signal(int s) { (void)s; g_stop = 1; }
 
 /* ---- hexed's options, turned into the loader's own: helper processes get those ---- */
 static void hx_options(int *ac, char ***av) {
-    char **a = *av; const int n = *ac; static char *w[24], ctx[24], most[24], lib[PATH_MAX]; const char *model = NULL, *parts = NULL, *kv[2] = { NULL, NULL }, *turn = NULL, *pack = NULL, *cap = NULL, *two = NULL; long long c = 32768, m = 0; int check = 0; const char *e = getenv("HEXED_ENGINE_FD"); hx.on = 1;
+    char **a = *av; const int n = *ac; static char *w[32], ctx[24], most[24], lib[PATH_MAX]; const char *model = NULL, *parts = NULL, *kv[2] = { NULL, NULL }, *turn = NULL, *pack = NULL, *cap = NULL, *two = NULL; long long c = 32768, m = 0; int check = 0; const char *e = getenv("HEXED_ENGINE_FD"); hx.on = 1;
     for (int i = 1; i < n; i++) if (!strcmp(a[i], "--check")) check = 1; else if (!strcmp(a[i], "--repack")) check = 2;
     if (sc3_power_pick(getenv("HOST_ENGINE_POWER_MODE"))) DIE("HOST_ENGINE_POWER_MODE takes one of: default, burst, sustained_high_performance, high_performance, balanced, low_balanced, high_power_saver, power_saver, low_power_saver");
     if (check == 2) hx.on = 2; else if (check) { hx.out = fcntl(1, F_DUPFD_CLOEXEC, 3); const int z = open("/dev/null", O_WRONLY); if (hx.out < 0 || z < 0) exit(2); dup2(z, 1); close(z); }
@@ -46,7 +46,7 @@ static void hx_options(int *ac, char ***av) {
     if (!model) DIE("no --model"); c &= ~31ll; if (c < 32 || c > 1048576) DIE("a context of %lld tokens: it has to be from 32 to 1048576", c); if (m < 0 || m > 8192) DIE("--batch: 1 to 8192"); if (!m) m = 4096; if (m > c) m = c;
     if (check) { static const int known[] = { 81, 79, 73 }; const ssize_t k = readlink("/proc/self/exe", lib, sizeof lib - 40); if (k <= 0) DIE("cannot find the folder of this program"); lib[k] = 0; char *b = strrchr(lib, '/') + 1; size_t i = 0; for (; i < 3u; i++) { snprintf(b, 40, "libsc3session-v%d.so", known[i]); if (!access(lib, R_OK)) break; } if (i == 3u) DIE("there is no NPU library beside this program"); }
     else { char why[400]; int v; if (dsp_library(NULL, 1, lib, &v, why, sizeof why)) DIE("%s", why); }
-    snprintf(ctx, sizeof ctx, "%lld", c); snprintf(most, sizeof most, "%lld", m); int k = 0; w[k++] = a[0]; w[k++] = lib; w[k++] = (char *)model; w[k++] = (char *)"--context"; w[k++] = ctx; w[k++] = (char *)"--batch"; w[k++] = most; if (parts) { w[k++] = (char *)"--parts"; w[k++] = (char *)parts; } for (int i = 0; i < 2; i++) if (kv[i]) { w[k++] = (char *)(i ? "--cache-type-v" : "--cache-type-k"); w[k++] = (char *)kv[i]; } if (turn) { w[k++] = (char *)"--cache-rotation"; w[k++] = (char *)turn; } if (cap) { w[k++] = (char *)"--expert-ram"; w[k++] = (char *)cap; } if (two) { w[k++] = (char *)"--two-stage"; w[k++] = (char *)two; } if (check) w[k++] = (char *)"--plan"; if (pack) { w[k++] = (char *)"--repack"; w[k++] = (char *)pack; } w[k] = NULL; *av = w; *ac = k; g_question = check == 1; if (!check) more_room = hx_more; /* a question has no other program give up memory */ told = hx_note;
+    snprintf(ctx, sizeof ctx, "%lld", c); snprintf(most, sizeof most, "%lld", m); int k = 0; w[k++] = a[0]; w[k++] = lib; w[k++] = (char *)model; w[k++] = (char *)"--context"; w[k++] = ctx; w[k++] = (char *)"--batch"; w[k++] = most; if (parts) { w[k++] = (char *)"--parts"; w[k++] = (char *)parts; } for (int i = 0; i < 2; i++) if (kv[i]) { w[k++] = (char *)(i ? "--cache-type-v" : "--cache-type-k"); w[k++] = (char *)kv[i]; } if (turn) { w[k++] = (char *)"--cache-rotation"; w[k++] = (char *)turn; } if (cap) { w[k++] = (char *)"--expert-ram"; w[k++] = (char *)cap; } if (two) { w[k++] = (char *)"--two-stage"; w[k++] = (char *)two; } if (hx_text && hx_guesses) { w[k++] = (char *)"--undo"; w[k++] = (char *)"1"; } if (check) w[k++] = (char *)"--plan"; if (pack) { w[k++] = (char *)"--repack"; w[k++] = (char *)pack; } w[k] = NULL; *av = w; *ac = k; g_question = check == 1; if (!check) more_room = hx_more; /* a question has no other program give up memory */ told = hx_note;
 }
 
 /* ---- loading ---- */
@@ -71,8 +71,9 @@ static void hx_know(void) { for (uint32_t i = 0; i < whole.n; i++) { const struc
 #ifdef HX_MOCK
 static void hx_fault(void) { if (HX_MOCK == 1) hx_back = ~0u; if (HX_MOCK == 2) hx_states = 0; }
 #endif
-static int hx_empty(void) { co.n = co.high = 0; memset(co.mark, 0, sizeof co.mark); return clear_all(); }
-static int hx_states_do(int back, uint32_t k) { for (uint32_t i = 0; i + 1u < n_parts; i++) if (ask_part(i, (struct ask){ .what = back ? 7u : 6u, .M = k })) return 1;
+static int hx_held; /* the last batch was a check: how many of its tokens stay, the next one tells, which has at most as many (SC3_STEPS_CHECK) */ _Static_assert(HX_CHECK == SC3_STEPS_CHECK_M, "tokens of a check");
+static int hx_empty(void) { co.n = co.high = 0; hx_held = 0; memset(co.mark, 0, sizeof co.mark); return clear_all(); }
+static int hx_states_do(int back, uint32_t k) { if (back) hx_held = 0; for (uint32_t i = 0; i + 1u < n_parts; i++) if (ask_part(i, (struct ask){ .what = back ? 7u : 6u, .M = k })) return 1;
 #ifdef HX_MOCK
     if (HX_MOCK == 3 && back) k ^= 1u;
 #endif
@@ -95,7 +96,7 @@ static int hx_turn_to(const uint32_t *p, uint32_t n) { /* as much of the prompt 
 /* ---- requests ---- */
 static double hx_dsp; /* us of the NPU's own clock */
 static void hx_busy(uint64_t id, double *at, double *had) { const double now = us(); if (now - *at < 250e3) return; const struct hx_busy b = { (uint32_t)(hx_dsp - *had), (uint32_t)(now - *at) }; *at = now; *had = hx_dsp; (void)hx_out(HX_BUSY, id, &b, sizeof b, NULL, 0); }
-static int hx_feed(const uint32_t *t, uint32_t m, int need) { const int bad = batch(t, co.n, m, need); hx_dsp += last_dsp; if (bad) return 1; co.n += m; if (co.n > co.high) co.high = co.n; return 0; }
+static int hx_feed(const uint32_t *t, uint32_t m, int need) { hx_held = hx_states && need == 2 && m > 1u; g_check = hx_held ? SC3_STEPS_CHECK : 0u; const int bad = batch(t, co.n, m, need); g_check = 0; hx_dsp += last_dsp; if (bad) return 1; co.n += m; if (co.n > co.high) co.high = co.n; return 0; }
 static uint32_t hx_settings(void) { /* the sign some templates put before settings such as the thinking level, behind instructions and tools; 0: the model has none */
     static uint32_t id; static int known; if (!known++) { static const char t[] = "[MODEL_SETTINGS]"; if (he_vocab_marker_at(v, t, sizeof t - 1u, &id) != sizeof t - 1u) id = 0;
 #ifdef HX_MOCK
@@ -142,7 +143,11 @@ static int hx_generate(uint64_t id, const struct hx_generate *g, const uint32_t 
     while (co.n < n && !(stop = hx_stopped(id))) {
         uint32_t to = n; if (first > co.n && first < to) to = first;
         if (tail > co.n && tail < to) to = tail;
-        const uint32_t m = to - co.n < g_fit ? to - co.n : g_fit; if (hx_feed(p + co.n, m, co.n + m == n)) { hx_done(id, d, "the engine failed while reading the prompt"); return 1; }
+        const uint32_t fit =
+#ifdef HX_MOCK
+            HX_MOCK == 9 ? g_fit :
+#endif
+            hx_held && g_fit > HX_CHECK ? HX_CHECK : g_fit, m = to - co.n < fit ? to - co.n : fit; if (hx_feed(p + co.n, m, co.n + m == n)) { hx_done(id, d, "the engine failed while reading the prompt"); return 1; }
         if (co.n < n && (co.n == first || co.n == tail)) hx_mark();
         const struct hx_reading r = { d.reused, co.n, n, 0 }; (void)hx_out(HX_READING, id, &r, sizeof r, NULL, 0); hx_busy(id, &b_at, &b_had); }
     t1 = us(); d.read_ms = (t1 - t0) / 1e3; d.why = HX_CANCELLED; swap_say("reading", co.n - d.reused);
@@ -188,7 +193,7 @@ static int hx_serve(void) {
     if (!(co.ids = malloc(((size_t)g_ctx + 1u) * 4u))) DIE("out of memory");
     { const char *w = cores_open(); if (w) DIE("%s", w); } for (uint32_t k = 0; k + 1u < n_parts; k++) cores_child(hp[k].pid);
     hx_make_room(); atomic_store(&hx.loading, 1); const int told = !pthread_create(&hx.t, NULL, hx_loader, NULL); const int bad = open_all(); atomic_store(&hx.loading, 0); if (told) pthread_join(hx.t, NULL); if (bad) return 1;
-    if (hx_text && hx_guesses) { if (hx_states) hx_note("--draft-text is left out: with this model a wrong guess cannot be taken back yet"); else if (g_fit < HX_CHECK || g_ctx < 64u) hx_note("--draft-text is left out: the context or the batch is too small"); else if (hx_costs()) return 1; else gs_.on = 1; }
+    if (hx_text && hx_guesses) { if (hx_states && !g_undo) hx_note("--draft-text is left out: this NPU library cannot take back wrong guesses with a model of this kind"); else if (g_fit < HX_CHECK || g_ctx < 64u) hx_note("--draft-text is left out: the context or the batch is too small"); else if (hx_costs()) return 1; else gs_.on = 1; }
     const struct hx_ready r = { HX_VERSION, ml.vocab, g_ctx, 1u, g_fit, 0u }; int rc = 0; if (hx_out(HX_READY, 0, &r, sizeof r, NULL, 0)) hx.end = 1;
     while (!rc && !hx.end && !g_stop) {
         struct pollfd p = { hx.fd, POLLIN, 0 }; if (poll(&p, 1, 500) <= 0) { for (uint32_t k = 0; k + 1u < n_parts; k++) if (kill(hp[k].pid, 0) || waitpid(hp[k].pid, NULL, WNOHANG) > 0) { printf("part %u has ended\n", k + 1u); return 1; } continue; }

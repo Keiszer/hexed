@@ -46,6 +46,9 @@ static int fast_s(const sc3_tensor_t *t) { int b; const uint32_t bit = s_expert(
 static int engine_has(int m) { if (m < 500 || m == L_HC) return 1; for (size_t i = 0; i < sizeof engine_kernels/sizeof *engine_kernels; i++) if (engine_kernels[i] == m) return 1; return 0; }
 static int g_tied; /* the embedding table is the output matrix, too: packed like any other */
 static int (*g_small)(const char *); /* 1: this tensor gets the smallest kernel, whatever g_compact says */
+/* Tensors made small because not all of them fit in memory: on the X2 IQ2_S takes its fast kernel (769, so only for a list of steps) all the same, 90 instead of 82 bytes per 256 weights in 53 % of the time. That saves more than the few additional missing experts cost;
+ * with IQ2_XS (106 for 74 bytes) and IQ2_XXS (hardly faster) it is the other way round. QUASAR_FAST_S=0: the smallest for all */
+static int small_enough(uint32_t type) { static int on = -1; if (on < 0) { const char *e = getenv("QUASAR_FAST_S"); on = !(e && *e == '0'); } return on && g_steps && g_dsp >= 81 && type == 22; }
 static place place_of(const sc3_tensor_t *t) {
     place p = { L_BAD, t->dims[0], t->ndims > 1 ? t->dims[1] : 1, t->ndims > 2 ? t->dims[2] : 1, 0, 0 };
     if (t->ndims > 3) return p;
@@ -55,7 +58,7 @@ static place place_of(const sc3_tensor_t *t) {
         const int k = (int)t->repacked; if (k < 500 || k == 510 || k == L_HC || !engine_has(k) || p.K % 256 || p.R % NTH) return p;
         p.bytes = (uint64_t)NTH * ((p.R / NTH + 31) / 32) * (p.K / 32) * strip_tile(k); if (p.native == ((p.bytes + 4095u) & ~4095ull)) p.layout = k; return p; }
     if (t->ndims == 1 || p.K < 32) { if (t->type_id > 1) return p; p.layout = L_RAW; p.bytes = p.native; return p; }
-    int i = kp(t->type_id), m = i < 0 ? L_BAD : fast_s(t) ? fast_s_kernel() : pick(i, g_compact || (g_small && g_small(t->name)));
+    int i = kp(t->type_id), m = i < 0 ? L_BAD : fast_s(t) ? fast_s_kernel() : pick(i, g_compact || (g_small && g_small(t->name) && !small_enough(t->type_id)));
     if (g_with && t->type_id == g_wtype) m = g_with;
     if (t->type_id == 0) for (int k = 0; k < g_nf16b; k++) if (g_f16b[k] == t) m = 701;
     if (t->type_id == 30 && ((strstr(t->name, ".indexer.") && !g_steps) || strstr(t->name, ".ssm_beta_alpha."))) m = L_RAW; /* the engine's indexer (mode 703) and beta/alpha steps read plain BF16 rows */

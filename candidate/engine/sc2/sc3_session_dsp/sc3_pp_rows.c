@@ -16,12 +16,13 @@
 #include "sc3_pp_att_kit.h"
 #define END(o) ((o)->pos + (o)->M)
 #define PIECE(d) (SC3_PPR_B / (64u * (d))) /* blocks of 32 rows */
+static int fast_reset(struct sc3_ppr *o);
 int sc3_ppr_reset(struct sc3_ppr *o) {
 #define BAD(p) (!(p) || ((uintptr_t)(p) & 127u))
     if (!o->M || o->M > 8192u || !o->W || o->W % 64u || !o->H || o->H > SC3_PPR_MAX_H || (o->d != 64u && o->d != 128u && o->d != 256u && o->d != 512u) || !o->top || o->pos + o->M < o->M || BAD(o->vtcm)) return -77;
     if (o->what == SC3_PPR_INPUT) { if (BAD(o->x) || BAD(o->y) || BAD(o->norm) || BAD(o->bias) || BAD(o->proj) || BAD(o->wt) || (o->keep && BAD(o->keep)) || !(o->eps > 0.0f)) return -77; }
     else if (o->what == SC3_PPR_KEYS) { if (BAD(o->k) || BAD(o->kc) || BAD(o->norm) || BAD(o->bias) || !(o->eps > 0.0f)) return -77; }
-    else if (o->what == SC3_PPR_SCORE || o->what == SC3_PPR_PICK) { if (BAD(o->q) || BAD(o->kc) || BAD(o->wt) || BAD(o->scores) || BAD(o->keep) || !o->T || o->t0 + o->T > o->M || o->pos + o->t0 + 1u <= o->top || o->vtcm_size < SC3_PPR_VTCM) return -77; }
+    else if (o->what >= SC3_PPR_SCORE && o->what <= SC3_PPR_FPICK) { const int fast = o->what >= SC3_PPR_FSCORE; if (BAD(o->q) || BAD(o->kc) || BAD(o->wt) || BAD(o->scores) || BAD(o->keep) || !o->T || o->t0 + o->T > o->M || (fast ? fast_reset(o) != 0 : o->pos + o->t0 + 1u <= o->top) || o->vtcm_size < SC3_PPR_VTCM) return -77; }
     else return -77;
 #undef BAD
     atomic_store(&o->err, 0); atomic_store(&o->next, 0u); memset(o->th, 0, sizeof o->th); return 0;
@@ -98,10 +99,12 @@ static int pick(const struct sc3_ppr *o, uint32_t i) {
         while (c > left) { e &= ~(0x80000000u >> __builtin_clz(e)); c--; } keep[j] |= e; left -= c; }
     return left ? NOT_FINITE : 1;
 }
+#include "sc3_pp_rows_fast.inc"
+void sc3_ppr_fail(struct sc3_ppr *o, int rc) { int z = 0; atomic_compare_exchange_strong(&o->err, &z, rc); }
 int sc3_ppr_poll(struct sc3_ppr *o, dma_ring *r, uint32_t tid) {
-    int rc = atomic_load_explicit(&o->err, memory_order_acquire); if (rc) return rc; if (tid >= SC3_PP_VEC) return 2;
-    if (o->what == SC3_PPR_SCORE) rc = score(o, r, tid);
+    int rc = atomic_load_explicit(&o->err, memory_order_acquire); if (rc) return rc; if (tid > SC3_PP_VEC || (tid == SC3_PP_VEC && o->what != SC3_PPR_FSCORE)) return 2;
+    if (o->what == SC3_PPR_SCORE) rc = score(o, r, tid); else if (o->what == SC3_PPR_FSCORE) rc = fast_score(o, r, tid); else if (o->what == SC3_PPR_FPICK) rc = fast_pick(o, r, tid);
     else { const uint32_t i = atomic_fetch_add_explicit(&o->next, 1u, memory_order_relaxed), n = o->what == SC3_PPR_INPUT ? o->M : o->what == SC3_PPR_KEYS ? (END(o) + 31u) / 32u - o->pos / 32u : o->T;
         if (i >= n) return 2; rc = o->what == SC3_PPR_INPUT ? input(o, i) : o->what == SC3_PPR_KEYS ? keys(o, i) : pick(o, i); }
-    if (rc < 0) { int z = 0; atomic_compare_exchange_strong(&o->err, &z, rc); } return rc;
+    if (rc < 0) sc3_ppr_fail(o, rc); return rc;
 }

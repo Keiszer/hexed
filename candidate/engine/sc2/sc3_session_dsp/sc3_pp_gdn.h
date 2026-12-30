@@ -47,9 +47,10 @@ struct sc3_ppg {
     __fp16 *out; uint32_t os;               /* [M][os]: [32][128], normalized and gated */
 #ifdef SC3_STEPS_MULTI
     /* DeltaProduct (sc3_pp_gdp.h). own: every value head has its own key head, q and k are [heads][128]. every: M are updates, so many of them a token, and only the last one's result is wanted:
-     * out[token] is S q as it comes, neither scaled nor normalized nor gated (z and norm are not read); q is read in those rows only. Not with past, next or load. 0: as without SC3_STEPS_MULTI.
+     * out[token] is S q as it comes, neither scaled nor normalized nor gated (z and norm are not read); q is read in those rows only. Not with load; past and next only where both are set (sc3_gdn_lazy_fold_half). 0: as without SC3_STEPS_MULTI.
      * With every, values have 64 numbers: v and out are rows of [heads][64], state is [heads][64][128]. */
     uint32_t own, every;
+    uint32_t n_past, hold; /* n_past: so many lists one behind the other in past, the first one not empty; 0: one. hold: they are the tokens before these in the same check: the state in memory stays without them */
 #endif
 #ifdef SC3_PP_PROF
     uint64_t (*pf)[48];                     /* times by thread, SC3_PPG_D_*; or NULL */

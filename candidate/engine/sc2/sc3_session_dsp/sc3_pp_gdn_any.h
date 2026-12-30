@@ -18,6 +18,7 @@ struct sc3_ppd {
     uint8_t *vtcm; uint32_t what, M, V;
     __fp16 *x; uint32_t xs;             /* [M][xs], xs >= (2 Q + V) 128, a multiple of 64 */
     const float *taps; float *ring;     /* [4][(2 Q + V) 128], [3][the same]; oldest first */
+    const __fp16 *hist; __fp16 *keep;   /* or NULL, for a batch that may be taken back. hist: in place of ring, [3][(2 Q + V) 128] in halves. keep: [3 + M][the same] in halves gets the history and the inputs, and the ring stays as it is; hist may lie in it, at any row */
     float eps;                          /* under the root, with the sum of a head's squares */
     const __fp16 *z; uint32_t zs;       /* GATE: [M][zs]; x is [M][xs], xs >= 128 V then */
     const __fp16 *ba; uint32_t bs;      /* [M][bs]: V values for beta, then V for alpha; readable up to 32 values past them, bs a multiple of 64 */

@@ -72,7 +72,7 @@ static int prepare(struct sc3_ppl *o, uint32_t p) {
     case SC3_PPL_STATE: { struct sc3_ppg *s = &o->u.st; s->vtcm = o->vtcm; s->M = o->M; s->heads = 32u; s->state = o->state; s->q = o->qkvz; s->k = o->qkvz + 2048u; s->v = o->qkvz + 4096u; s->z = o->qkvz + 8192u; s->qs = 12288u; s->near = o->near;
         s->beta = o->beta; s->d = o->d; s->norm = o->norm; s->eps = o->eps; s->out = o->gated; s->os = o->gs;
 #ifdef SC3_STEPS_MULTI
-        s->own = 0u; s->every = 0u; /* the matrix before it has left something there */
+        s->own = 0u; s->every = 0u; s->n_past = 0u; s->hold = 0u; /* the matrix before it has left something there: every field without a value here needs one */
 #endif
 #ifdef SC3_PP_PROF
         s->pf = o->pf;

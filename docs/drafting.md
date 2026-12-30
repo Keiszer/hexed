@@ -28,8 +28,8 @@ guesses that it goes on in the same way. That needs no files and hardly any memo
 - With a drafter it is always on: where the text repeats itself, the guesses come from there, otherwise from the drafter.
 - Without a drafter `--draft-text` turns it on. It is off by default.
 - It learns during an answer how reliable such guesses are, so a text without repetitions costs next to nothing.
-- **Other models:** it works where all a model remembers is keys and values, such as Gemma 4, Muse, Llama and Qwen3. At the start hexed times checks of 1 to 8 tokens and guesses only as many as pay.
-  LFM, Qwen3.8 and NemoChonk also have states that cannot be counted back after a wrong guess yet; hexed says so at the start and writes without guesses. Measured on the X2 Elite with Gemma 4 26B: 44.9 -> 70.6 tokens/s for printing a file again with one name changed; three other questions as fast as without, and the same texts. The other models have not run on the NPU with it.
+- **Other models:** it works with all of them, also with those that have states besides keys and values (LFM, Qwen3.8, NemoChonk): what a wrong guess would change waits until it is known what stays, which takes 49 MB with Qwen3.8-27B, 63 MB with NemoChonk and 1.5 MB with LFM3-1.7B. At the start hexed times checks of 1 to 8 tokens and guesses only as many as pay.
+  Measured on the X2 Elite with Gemma 4 26B: 44.9 -> 70.6 tokens/s for printing a file again with one name changed; three other questions as fast as without, and the same texts. On the NPU, taking back wrong guesses is right with LFM3-1.7B, Qwen3.8-27B and NemoChonk, too. Whether it pays depends on what a check of 5 tokens costs: 1.7 single tokens with Qwen3.8-27B, 2.3 with LFM3-1.7B, but 4.3 with NemoChonk, whose tokens each need other experts. NemoChonk wrote as fast with guesses as without (18.1 to 18.3 against 18.0 to 18.5 tokens/s), and its texts part from those without guesses, because it rounds differently when it reads several tokens at once: leave it off there.
 
 First measurement, one run each: a file of 75 lines printed again with a class renamed took 108.9 tokens per second with both, 93.4 with the drafter alone.
 

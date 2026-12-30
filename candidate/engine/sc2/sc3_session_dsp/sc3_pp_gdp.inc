@@ -4,7 +4,7 @@ int sc3_ppdp_reset(struct sc3_ppdp *o) {
 #define BAD(p) (!(p) || ((uintptr_t)(p) & 127u))
     if (!o->M || !o->r || o->r > 8u || o->M * o->r > 16384u || !o->H || o->H > 32u || o->H % 2u || BAD(o->vtcm)) return -77;
     if (o->what == SC3_PPDP_ALONG && o->M * o->r > 32u) return -77;
-    if (o->what == SC3_PPDP_CONV || o->what == SC3_PPDP_ALONG) { if (BAD(o->x) || BAD(o->y) || BAD(o->taps) || BAD(o->ring) || o->xs < SC3_PPDP_C(o->H, o->r) || o->ys < SC3_PPDP_ROW(o->H) || (o->xs | o->ys) % 64u || !(o->eps > 0.0f)) return -77; }
+    if (o->what == SC3_PPDP_CONV || o->what == SC3_PPDP_ALONG) { if (BAD(o->x) || BAD(o->y) || BAD(o->taps) || BAD(o->ring) || o->xs < SC3_PPDP_C(o->H, o->r) || o->ys < SC3_PPDP_ROW(o->H) || (o->xs | o->ys) % 64u || (((uintptr_t)o->hist | (uintptr_t)o->keep) & 127u) || !(o->eps > 0.0f)) return -77; }
     if (o->what == SC3_PPDP_COEF || o->what == SC3_PPDP_ALONG) { if (BAD(o->b) || !o->al || BAD(o->dt) || BAD(o->a) || BAD(o->beta) || BAD(o->d) || o->bs % 64u || o->bs < o->r * o->H || o->decay_min > 0.0f) return -77;
         for (uint32_t h = 0; h < o->H; h++) if (!(o->a[h] < 0.0f)) return -56; }
     if (o->what == SC3_PPDP_FINISH) { if (BAD(o->s) || BAD(o->z) || BAD(o->norm) || BAD(o->out) || o->ss < o->H * 64u || o->zs < o->H * 64u || o->os < o->H * 64u || (o->ss | o->zs | o->os) % 64u || !(o->eps_out > 0.0f)) return -77; }
@@ -18,14 +18,16 @@ static void dp_conv(const struct sc3_ppdp *o, uint32_t u) {
     const size_t to = u < H ? (size_t)(r - 1u) * o->ys + u * 128u : (size_t)(j / H) * o->ys + (unit ? (H + j % H) * 128u : 2u * H * 128u + j % H * 64u);
     HVX_Vector w[4][2], p[3][2]; const HVX_Vector zero = Q6_V_vzero(), *gt = (const HVX_Vector *)o->vtcm, t2 = Q6_Vh_vsub_VhVh(zero, gt[2]);
     for (uint32_t i = 0; i < 2u; i++) { for (uint32_t k = 0; k < 4u; k++) { const HVX_Vector *c = (const HVX_Vector *)(o->taps + (size_t)k * C + ch) + 2u * i; w[k][i] = i < n ? pack(c[0], c[1]) : zero; }
-        for (uint32_t k = 0; k < 3u; k++) { const HVX_Vector *c = (const HVX_Vector *)(o->ring + (size_t)k * C + ch) + 2u * i; p[k][i] = i < n ? pack(c[0], c[1]) : zero; } }
+        for (uint32_t k = 0; k < 3u; k++) { const HVX_Vector *c = (const HVX_Vector *)(o->ring + (size_t)k * C + ch) + 2u * i; p[k][i] = i >= n ? zero : o->hist ? ((const HVX_Vector *)(o->hist + (size_t)k * C + ch))[i] : pack(c[0], c[1]); } }
+    if (o->keep) for (uint32_t k = 0; k < 3u; k++) for (uint32_t i = 0; i < n; i++) ((HVX_Vector *)(o->keep + (size_t)k * C + ch))[i] = p[k][i];
     uint32_t a = 0, b = 1, c = 2; /* oldest to newest */
     for (uint32_t t = 0; t < o->M; t++) { const HVX_Vector *x = (const HVX_Vector *)(o->x + (size_t)t * o->xs + ch); HVX_Vector *y = (HVX_Vector *)(o->y + (size_t)t * r * o->ys + to), s[2];
         if (t % 16u == 0u && t + 16u < o->M) l2f(x + 16u * (o->xs / 64u), n * 128u, o->xs * 2u, le(16u, o->M - t - 16u));
         const HVX_Vector x0 = x[0], x1 = n > 1u ? x[1] : zero, z[2] = { taps(p[a][0], p[b][0], p[c][0], x0, w[0][0], w[1][0], w[2][0], w[3][0]), taps(p[a][1], p[b][1], p[c][1], x1, w[0][1], w[1][1], w[2][1], w[3][1]) };
-        silu(s, z, gt, t2); p[a][0] = x0; p[a][1] = x1;
+        silu(s, z, gt, t2); p[a][0] = x0; p[a][1] = x1; if (o->keep) { HVX_Vector *e = (HVX_Vector *)(o->keep + (size_t)(3u + t) * C + ch); e[0] = x0; if (n > 1u) e[1] = x1; }
         if (unit) { HVX_Vector q = squares(s); for (uint32_t k = 64u; k >= 4u; k /= 2u) q = ADD(q, Q6_V_vror_VR(q, k)); q = scales(q, o->eps); s[0] = times(s[0], q); s[1] = times(s[1], q); }
         y[0] = s[0]; if (n > 1u) y[1] = s[1]; { const uint32_t q = a; a = b; b = c; c = q; } }
+    if (o->keep) return;
     const uint32_t od[3] = { a, b, c }; for (uint32_t k = 0; k < 3u; k++) for (uint32_t i = 0; i < n; i++) { const HVX_VectorPair q = wide(p[od[k]][i]); HVX_Vector *d = (HVX_Vector *)(o->ring + (size_t)k * C + ch) + 2u * i; d[0] = Q6_V_lo_W(q); d[1] = Q6_V_hi_W(q); }
 }
 /* 32 updates of all heads */
@@ -53,6 +55,7 @@ _Static_assert(SC3_PPL_HVX == 7u, "four rows of taps and three of history");
 void sc3_ppdp_near(struct sc3_ppdp *o, uint32_t tid) {
     if (tid >= SC3_PPL_HVX) return;
     const uint32_t C = SC3_PPDP_C(o->H, o->r); atomic_fetch_or_explicit(&o->near, 1u << tid, memory_order_relaxed);
+    if (tid >= 4u && o->hist) { l2f(o->hist + (size_t)(tid - 4u) * C, 128u, 128u, C / 64u); return; }
     l2f(tid < 4u ? o->taps + (size_t)tid * C : o->ring + (size_t)(tid - 4u) * C, 128u, 128u, C / 32u);
 }
 int sc3_ppdp_poll(struct sc3_ppdp *o, uint32_t tid) {

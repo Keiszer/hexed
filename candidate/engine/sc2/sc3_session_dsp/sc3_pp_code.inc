@@ -36,9 +36,9 @@ static void sc3_code_ahead(uint32_t step, uint32_t part) {
                   { AT(sc3_ib_752), 0, 161 }, /* sc3_ib_752 sc3_ib_756 sc3_ib_753 */
                   { AT(sc3_qk_bytes), SC3_BY(SC3_ALL(176, 158), SC3_ALL(170, 151)), SC3_BY(75, 65) }, /* ib_strips_756 sc3_qk_bytes_few sc3_qk_bytes_kept ib_few_752 ib_kept_752 ib_few_753 */
                   { AT(sc3_ppl_ba_side), 0, SC3_BY(34, 35) }, /* sc3_ppl_ba_side sc3_ppl_tiles */
-                  { AT(sc3_ppl_conv_few), 0, SC3_BY(SC3_ALL(112, 42), SC3_ALL(74, 52)) }, /* sc3_ppl_conv_few norms_few sc3_ppl_conv_ahead sc3_ppl_coef */
-                  { AT(sc3_ppg_poll), 0, 38 }, /* sc3_ppg_poll */
-                  { AT(sc3_ppg_poll), SC3_BY(SC3_ALL(132, 88), 88), SC3_BY(SC3_ALL(83, 45), 48) } }; /* few_in4 few_mid4 */
+                  { AT(sc3_ppl_conv_few), 0, SC3_BY(SC3_ALL(118, 42), SC3_ALL(76, 52)) }, /* sc3_ppl_conv_few norms_few sc3_ppl_conv_ahead sc3_ppl_coef */
+                  { AT(sc3_ppg_poll), 0, SC3_BY(SC3_ALL(39, 38), 38) }, /* sc3_ppg_poll */
+                  { AT(sc3_ppg_poll), SC3_BY(SC3_ALL(134, 88), 88), SC3_BY(SC3_ALL(84, 45), 48) } }; /* few_in4 few_mid4 */
 #undef AT
     static const struct { const struct sc3_code *p; uint32_t n; } all[] = { { NULL, 0 }, { mix, sizeof mix / sizeof *mix }, { att, sizeof att / sizeof *att }, { ex, sizeof ex / sizeof *ex }, { gdn, sizeof gdn / sizeof *gdn } };
     if (step > SC3_CODE_GDN || part >= all[step].n) return;

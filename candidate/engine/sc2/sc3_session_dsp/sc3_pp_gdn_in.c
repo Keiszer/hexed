@@ -258,7 +258,7 @@ void sc3_ppl_flush(void) { qurt_mem_cache_clean((qurt_addr_t)0, 0, QURT_MEM_CACH
 #include "sc3_pp_gdn_any.h"
 int sc3_ppd_reset(struct sc3_ppd *o) {
     const uint32_t C = (2u * SC3_PPD_Q + o->V) * 128u; if (!o->M || o->M > 8192u || !o->V || o->V > SC3_PPD_MAX_V || !o->vtcm || ((uintptr_t)o->vtcm & 127u)) return -77;
-    if (o->what == SC3_PPD_CONV) { if (!o->x || !o->taps || !o->ring || o->xs < C || o->xs % 64u || !(o->eps > 0.0f) || (((uintptr_t)o->x | (uintptr_t)o->taps | (uintptr_t)o->ring) & 127u)) return -77; gate_table(o->vtcm); }
+    if (o->what == SC3_PPD_CONV) { if (!o->x || !o->taps || !o->ring || o->xs < C || o->xs % 64u || !(o->eps > 0.0f) || (((uintptr_t)o->x | (uintptr_t)o->taps | (uintptr_t)o->ring | (uintptr_t)o->hist | (uintptr_t)o->keep) & 127u)) return -77; gate_table(o->vtcm); }
     else if (o->what == SC3_PPD_COEF) { if (!o->ba || !o->dt || !o->a || !o->beta || !o->d || o->bs % 64u || o->bs < 2u * o->V || (((uintptr_t)o->ba | (uintptr_t)o->dt | (uintptr_t)o->a | (uintptr_t)o->beta | (uintptr_t)o->d) & 127u)) return -77;
         for (uint32_t h = 0; h < o->V; h++) if (!(o->a[h] < 0.0f)) return -56; }
     else if (o->what == SC3_PPD_GATE) { if (!o->x || !o->z || o->xs < o->V * 128u || o->zs < o->V * 128u || (o->xs | o->zs) % 64u || (((uintptr_t)o->x | (uintptr_t)o->z) & 127u)) return -77; }
@@ -275,14 +275,16 @@ static void any_gate(const struct sc3_ppd *o, uint32_t t, uint32_t e) {
 static void any_conv(const struct sc3_ppd *o, uint32_t h) {
     const uint32_t C = (2u * SC3_PPD_Q + o->V) * 128u, unit = h < 2u * SC3_PPD_Q; HVX_Vector w[4][2], p[3][2]; const HVX_Vector *gt = (const HVX_Vector *)o->vtcm; const HVX_Vector t2 = Q6_Vh_vsub_VhVh(Q6_V_vzero(), gt[2]);
     for (uint32_t i = 0; i < 2u; i++) { for (uint32_t k = 0; k < 4u; k++) { const HVX_Vector *c = (const HVX_Vector *)(o->taps + (size_t)k * C + h * 128u) + 2u * i; w[k][i] = pack(c[0], c[1]); }
-        for (uint32_t k = 0; k < 3u; k++) { const HVX_Vector *c = (const HVX_Vector *)(o->ring + (size_t)k * C + h * 128u) + 2u * i; p[k][i] = pack(c[0], c[1]); } }
+        for (uint32_t k = 0; k < 3u; k++) { const HVX_Vector *c = (const HVX_Vector *)(o->ring + (size_t)k * C + h * 128u) + 2u * i; p[k][i] = o->hist ? ((const HVX_Vector *)(o->hist + (size_t)k * C + h * 128u))[i] : pack(c[0], c[1]); } }
+    if (o->keep) for (uint32_t k = 0; k < 3u; k++) for (uint32_t i = 0; i < 2u; i++) ((HVX_Vector *)(o->keep + (size_t)k * C + h * 128u))[i] = p[k][i];
     uint32_t a = 0, b = 1, c = 2; /* oldest to newest */
     for (uint32_t t = 0; t < o->M; t++) { HVX_Vector *y = (HVX_Vector *)(o->x + (size_t)t * o->xs + h * 128u);
         if (t % 16u == 0u && t + 16u < o->M) l2f(y + 16u * (o->xs / 64u), 256u, o->xs * 2u, le(16u, o->M - t - 16u));
         const HVX_Vector x0 = y[0], x1 = y[1], z[2] = { taps(p[a][0], p[b][0], p[c][0], x0, w[0][0], w[1][0], w[2][0], w[3][0]), taps(p[a][1], p[b][1], p[c][1], x1, w[0][1], w[1][1], w[2][1], w[3][1]) }; HVX_Vector s[2];
-        silu(s, z, gt, t2); p[a][0] = x0; p[a][1] = x1;
+        silu(s, z, gt, t2); p[a][0] = x0; p[a][1] = x1; if (o->keep) { HVX_Vector *e = (HVX_Vector *)(o->keep + (size_t)(3u + t) * C + h * 128u); e[0] = x0; e[1] = x1; }
         if (unit) { HVX_Vector q = squares(s); for (uint32_t r = 64u; r >= 4u; r /= 2u) q = ADD(q, Q6_V_vror_VR(q, r)); q = scales(q, o->eps); s[0] = times(s[0], q); s[1] = times(s[1], q); }
         y[0] = s[0]; y[1] = s[1]; { const uint32_t q = a; a = b; b = c; c = q; } }
+    if (o->keep) return;
     const uint32_t od[3] = { a, b, c }; for (uint32_t k = 0; k < 3u; k++) for (uint32_t i = 0; i < 2u; i++) { const HVX_VectorPair q = wide(p[od[k]][i]); HVX_Vector *d = (HVX_Vector *)(o->ring + (size_t)k * C + h * 128u) + 2u * i; d[0] = Q6_V_lo_W(q); d[1] = Q6_V_hi_W(q); }
 }
 /* 32 tokens of the 32 heads of a block */

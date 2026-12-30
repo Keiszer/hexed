@@ -21,6 +21,7 @@ struct sc3_ppdp {
     const __fp16 *x; uint32_t xs;       /* CONV: [M][xs], xs >= SC3_PPDP_C, a multiple of 64 */
     __fp16 *y; uint32_t ys;             /* [r M][ys], ys >= SC3_PPDP_ROW; q is written in every r-th row only */
     const float *taps; float *ring;     /* [4][C], [3][C]; oldest first */
+    const __fp16 *hist; __fp16 *keep;   /* or NULL, for a batch that may be taken back. hist: in place of ring, [3][C] in halves. keep: [3 + M][C] in halves gets the history and the inputs, and the ring stays as it is; hist may lie in it, at any row */
     float eps;                          /* under the root, with the sum of a head's squares */
     const __fp16 *b, *al; uint32_t bs;  /* COEF: rows [M][bs] of beta [r][H] and of alpha [H], al at any place; readable up to 64 numbers past them */
     const float *dt, *a; float decay_min; /* [H], and readable up to 32; decay_min 0: none */

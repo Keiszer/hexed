@@ -140,7 +140,8 @@ int sc3_ppg_check(const struct sc3_ppg *o, uint32_t vtcm_size) {
 #ifdef SC3_STEPS_MULTI
     if (o->every && (o->M % o->every || o->every > 8u)) return -77;
 #ifdef SC3_PP_SMALL
-    if ((o->own || o->every) && (o->past || o->next || o->load)) return -77;
+    if ((o->own || o->every) && (o->load || ((o->past || o->next) && !(o->own && o->every && SC3_PPG_SMALL(o->M))))) return -77;
+    if (o->n_past > SC3_PPG_FEW || (o->n_past && !o->past)) return -77;
 #endif
 #endif
     return 0;
@@ -243,8 +244,19 @@ INL const HVX_Vector *row_of(const struct sc3_ppg *o, const __fp16 *p, uint32_t 
 #else
 #define VALUES(o, p, t, h) row_of(o, p, t, h)
 #endif
+#ifdef SC3_STEPS_MULTI
+#define PASTS(o) ((o)->n_past ? (o)->n_past : 1u)
+#define HOLD(o) ((o)->hold)
+#else
+#define PASTS(o) 1u
+#define HOLD(o) 0
+#endif
 PART_ void few_in(const struct sc3_ppg *o, uint8_t *w, uint32_t h, uint32_t n NVP) {
+#ifdef SC3_STEPS_MULTI
+    if (o->past) for (uint32_t i = 0; i < PASTS(o); i++) if (o->past[i].n) { if (nv == 2u) sc3_gdn_lazy_fold_half((HVX_Vector *)(w + FS), o->past + i, h, o->past[i].n); else sc3_gdn_lazy_fold((HVX_Vector *)(w + FS), o->past + i, h, o->past[i].n, NULL, NULL); }
+#else
     if (o->past && o->past->n) sc3_gdn_lazy_fold((HVX_Vector *)(w + FS), o->past, h, o->past->n, NULL, NULL);
+#endif
     const HVX_Vector *restrict S = (const HVX_Vector *)(w + FS); HVX_Vector *restrict X = (HVX_Vector *)(w + FX);
     for (uint32_t ib = 0; ib < nv; ib++, X += 64) for (uint32_t r = 0; r < 16u; r += 2u, S += 16) { HVX_Vector x[8]; /* rows 2 r and 2 r + 1 side by side, 32 columns a tile */
         SIDE(8) x[u] = pack(S[2u * u], S[2u * u + 1u]);
@@ -274,7 +286,8 @@ PART_ void few_mid(struct sc3_ppg *o, uint8_t *w, uint32_t h, uint32_t n NVP) {
     for (uint32_t i = n; i < 32u; i++) s[i] = Q6_V_vzero();
     *(HVX_Vector *)g = MUL(rsqrt(ADD(MUL(sums(s, 32u), fl(1.0f / 16384.0f)), fl(o->eps))), fl(0.08838834764831845f)); const HVX_Vector g0 = pack(gm[0], gm[1]), g1 = pack(gm[2], gm[3]), t2 = Q6_Vh_vsub_VhVh(Q6_V_vzero(), gt[2]);
     if (o->next) { struct sc3_gdn_lazy *z = o->next; /* the updates wait there */
-        for (uint32_t t = 0; t < n; t++) { HVX_Vector *x = (HVX_Vector *)(z->del[t] + h * 128u); SIDE(4) x[u] = ch[4u * t + u]; z->dec[h][t] = d[t]; if (h < 16u) { x = (HVX_Vector *)(z->k[t] + h * 128u); SIDE(4) x[u] = k[4u * t + u]; } } }
+        if (nv == 2u) for (uint32_t t = 0; t < n; t++) { HVX_Vector *x = (HVX_Vector *)(z->del[t] + h * 128u), *y2 = (HVX_Vector *)(z->k[t] + h * 64u); SIDE(4) x[u] = k[4u * t + u]; SIDE(2) y2[u] = ch[4u * t + u]; z->dec[h][t] = d[t]; }
+        else for (uint32_t t = 0; t < n; t++) { HVX_Vector *x = (HVX_Vector *)(z->del[t] + h * 128u); SIDE(4) x[u] = ch[4u * t + u]; z->dec[h][t] = d[t]; if (h < 16u) { x = (HVX_Vector *)(z->k[t] + h * 128u); SIDE(4) x[u] = k[4u * t + u]; } } }
     else {
     /* HMX 2: the changes, decayed to the end, as activations; the keys as weights, two tokens a vector */
     HVX_Vector *K = (HVX_Vector *)(w + FK); for (uint32_t i = 0; i < 64u; i++) K[i] = Q6_V_vzero();
@@ -320,11 +333,11 @@ static int few_poll(struct sc3_ppg *o, dma_ring *r, uint32_t tid) {
         left++;
         if (*st == 0u) { /* the first of the thread's heads that has not begun; its load is the next to land */
             if (!atomic_load_explicit(&o->ready, memory_order_acquire)) return 0;
-            if (o->past && o->past->n) { l2f(o->past->del[0] + c, 512u, 16384u, o->past->n); l2f(o->past->k[0] + kq, 512u, 8192u, o->past->n); }
+            if (o->past && o->past->n) for (uint32_t i = 0; i < PASTS(o); i++) { const struct sc3_gdn_lazy *z = o->past + i; if (!z->n) continue; if (EVERY(o)) { l2f(z->del[0] + kq, 512u, 16384u, z->n); l2f(z->k[0] + h * 64u, 256u, 8192u, z->n); } else { l2f(z->del[0] + c, 512u, 16384u, z->n); l2f(z->k[0] + kq, 512u, 8192u, z->n); } }
             l2f(o->k + kq, 256u, 2u * o->qs, n); l2f(o->q + kq, 256u, 2u * o->qs, n); l2f(o->v + c, 64u * VT(o), 2u * o->qs, n); if (!EVERY(o)) l2f(o->z + c, 256u, 2u * o->qs, n);
             SC3_PPG_PART(o->pf, tid, SC3_PPG_D_IN, rc = gg_pop_timeout(r, 2000000ull)); if (rc <= 0) return -41;
             SC3_PPG_PART(o->pf, tid, SC3_PPG_D_PREP, BY(o, few_in, o, w, h, n));
-            if (o->past && o->past->n && !gg_push2d(r, (dma_addr_t)(uintptr_t)STATE(o, h), (dma_addr_t)(uintptr_t)(w + FS), 512u, 512u, 512u, 32u * VT(o))) return -41;
+            if (o->past && o->past->n && !HOLD(o) && !gg_push2d(r, (dma_addr_t)(uintptr_t)STATE(o, h), (dma_addr_t)(uintptr_t)(w + FS), 512u, 512u, 512u, 32u * VT(o))) return -41;
             if (o->load && o->load(o->arg, r, tid) < 0) return -41; /* behind the state on its way out, before the outputs */
         } else { if (atomic_load_explicit(&o->h[h].done, memory_order_acquire) != *st) continue;
             if (*st == 1u) { if (o->next) *st = 2u; /* nothing to come behind it */ SC3_PPG_PART(o->pf, tid, SC3_PPG_D_SOLVE, BY(o, few_mid, o, w, h, n));

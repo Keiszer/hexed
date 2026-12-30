@@ -60,6 +60,7 @@ INL void down_tiles(const struct sc3_pph *o, uint32_t tid) {
         }
     }
 }
+__attribute__((noinline)) /* keeps its place, and with it that of all loops behind it */
 static void up_tiles(const struct sc3_pph *o, uint32_t tid) {
     const uint32_t b0 = 256u * tid / SC3_PPH_HVX, b1 = 256u * (tid + 1u) / SC3_PPH_HVX, sb = 8u * sc3_qk_tile_bytes(o->up_mode);
     for (uint32_t b = b0; b < b1; b++) { if (b + 2u < b1) l2f(o->up + (size_t)(b + 2u) * sb, 128u, 128u, sb / 128u); sc3_qk_tiles_f16(o->up_mode, o->up, 256u, NULL, b, b + 1u, o->vtcm); }
@@ -269,6 +270,7 @@ static int one_step(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t np) {
 #ifdef SC3_PP_SMALL
 #include "sc3_pp_hc_few.inc"
 #endif
+#define TILES_DUE 3 /* the thread's share of up_tiles is what is left: sc3_pph_poll calls it, so that this large frame does not lie under the unpacking (sim-test/stack.py) */
 /* one step of the thread's phase: 2 when it has nothing left there */
 __attribute__((aligned(4096))) /* a fixed place: its long loops stay inside a page, none ends on a 128-byte line (sim-test/loops.py) */
 static int step(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t phase) { STEP_PAD(); /* 32 bytes on, so that no loop ends on a line */
@@ -290,7 +292,7 @@ static int step(struct sc3_pph *o, dma_ring *r, uint32_t tid, uint32_t phase) { 
     case SC3_PPH_MID: {
         if (tid == SC3_PPH_HVX) return 2;
         const uint32_t m = take(o); if (m < mt) { mid_rows(o, base, n, m); return 1; }
-        up_tiles(o, tid); return 2; }
+        return TILES_DUE; }
     default: { /* full[m]: pairs of tile row m stored */
         if (tid != SC3_PPH_HVX) return pair_step(o, r, tid, base, n, mt, 0);
         const uint32_t m = get(&o->hmx); if (m == mt) return 2; if (m >= SC3_PPH_NG && get(&o->full[m - SC3_PPH_NG].v) != 16u) return 0;
@@ -302,7 +304,7 @@ int sc3_pph_poll(struct sc3_pph *o, dma_ring *r, uint32_t tid) {
     uint32_t *p = &o->th[tid].phase, *there = &o->th[tid].there; const uint32_t now = get(&o->phase);
     if (*there) { if (now == *p) return 0; *p = now; *there = 0u; }
     if (*p == last(o)) return 2;
-    rc = step(o, r, tid, *p);
+    rc = step(o, r, tid, *p); if (rc == TILES_DUE) { up_tiles(o, tid); rc = 2; }
     if (rc < 0) { sc3_pph_fail(o, rc); return rc; }
     if (rc != 2) return rc;
     *there = 1u; SYNC();

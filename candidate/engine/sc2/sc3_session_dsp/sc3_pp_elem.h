@@ -38,5 +38,6 @@ struct sc3_ppc {
 int  sc3_ppc_reset(struct sc3_ppc *o);                   /* before the threads start, by one with HVX: 0, or -77 */
 int  sc3_ppc_poll(struct sc3_ppc *o, uint32_t tid);      /* 1 advanced, 2 finished */
 void sc3_ppc_wide(float *restrict d, const __fp16 *restrict s, uint32_t n); void sc3_ppc_half(__fp16 *restrict d, const float *restrict s, uint32_t n); /* a row to floats and back; n a multiple of 128, both 128-aligned */
+void sc3_ppc_rows(const struct sc3_ppc *o, float *rows, int32_t first, uint32_t n); /* b x of n tokens, `first` counted from the batch's first one, from 1 - len on; rows may lie before the state they are read from, or be it. By one thread with HVX */
 void sc3_ppc_state(const struct sc3_ppc *o, float *state); /* the state after the batch; may be o->state. By one thread with HVX */
 #endif

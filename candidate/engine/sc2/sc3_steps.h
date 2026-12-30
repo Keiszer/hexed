@@ -57,6 +57,29 @@ struct sc3_steps_head { uint32_t magic, width; uint16_t n_steps; uint8_t used, m
 #else
 struct sc3_steps_head { uint32_t magic, width; uint16_t n_steps, used; struct sc3_steps_tab dense, conv, att, exp, gdn; }; /* used: experts a token of SC3_STEP_MOE uses, 0 without that kind; then the tables of the kinds that the header has no place for */
 #endif
+/* A check of guesses: a batch of up to SC3_STEPS_CHECK_M tokens with SC3_STEPS_CHECK in its mode, of which the text may keep fewer. Where the next request begins tells how many it has kept, from none to all;
+ * that request has at most SC3_STEPS_CHECK_M tokens, too. Keys and values need nothing for it, a later row is written over them. States that cannot be counted back (GDN, convolutions) stay in memory without these
+ * tokens, and what the tokens change waits at undo_off in the state's arena, behind the state, 128-aligned: a struct sc3_steps_undo, then the history and the inputs of the convolution, then for GDN the updates, as
+ * lists of the kind that Quasar's engine has for its drafts (struct sc3_gdn_lazy). 0: no place, and a check is refused */
+#define SC3_STEPS_CHECK    0x80000000u
+#define SC3_STEPS_CHECK_M  8u
+#define SC3_STEPS_UNDO_MARK "SC3-STEPS-UNDO-1: checks of guesses for GDN, DeltaProduct and convolutions" /* the loader looks for it in the library's file */
+struct sc3_steps_undo { uint32_t pos, n, side, pad[29]; }; /* n tokens from pos on wait; 0: none. Who puts other states in place of these sets n to 0. side: which of the two sets of lists they are in */
+#define SC3_STEPS_LIST_B   198912u /* a list: 8 updates of 32 heads */
+#define SC3_STEPS_UNDO_PER(r)   (SC3_STEPS_CHECK_M / (r)) /* tokens a list has room for, with r updates a token */
+#define SC3_STEPS_UNDO_LISTS(r) ((SC3_STEPS_CHECK_M + SC3_STEPS_UNDO_PER(r) - 1u) / SC3_STEPS_UNDO_PER(r))
+#define SC3_STEPS_UNDO_ROWS(C)  (128ull + (3ull + SC3_STEPS_CHECK_M) * (C) * 2u) /* C channels in halves */
+#define SC3_STEPS_UNDO_GDN(V)   (SC3_STEPS_UNDO_ROWS((32ull + (V)) * 128u) + 2ull * (((V) + 31u) / 32u) * SC3_STEPS_LIST_B)
+#define SC3_STEPS_UNDO_GDP(H, r) (SC3_STEPS_UNDO_ROWS((H) * (128ull + (r) * 192ull)) + 2ull * SC3_STEPS_UNDO_LISTS(r) * SC3_STEPS_LIST_B)
+#define SC3_STEPS_UNDO_CONV(len, W) (128ull + ((len) - 1ull + SC3_STEPS_CHECK_M) * (W) * 4u)
+#if defined(SC3_STEPS_MULTI) && defined(SC3_PP_SMALL)
+#define SC3_STEPS_UNDOES 1 /* this library can do it */
+#endif
+#if defined(SC3_STEPS_UNDOES) || !defined(__hexagon__)
+static inline int sc3_steps_undo_ok(uint32_t off, uint64_t bytes, uint64_t behind, uint64_t size) { return !off || (!(off & 127u) && off >= behind && off + bytes <= size); }
+#else
+static inline int sc3_steps_undo_ok(uint32_t off, uint64_t bytes, uint64_t behind, uint64_t size) { return !off; }
+#endif
 #ifdef SC3_STEPS_KNOWS_MORE
 #define SC3_STEPS_STREAMS  3u /* of `more`: how many streams, 0 or 1 for a plain residual. Stream j of a batch lies at SC3_PP_RES_OFF + j cap 8192, what waits in the fourth place. With SC3_STEPS_EMB the first step finds embeddings in the first stream alone and copies them to the others.
                                * Then a step's scale_bits is no factor but a place in its arena, 128-aligned: f32[16] = read [3], write [3], mix [3][3]. x = norm_in(read . S); with SC3_STEP_ADD S = mix S + write y^T. SC3_STEP_OUT reads, too: the last step's request leaves read . S in the first stream, for the output layer */
@@ -82,7 +105,7 @@ static inline int sc3_steps_own_ok(uint32_t own, uint32_t F) { return !own || (o
 #define SC3_ACT_GELU 2u /* the tanh form */
 #define SC3_ACT_RELU2 3u /* (relu(16 tanh(x / 16)))^2 */
 /* in: 3 width x width, the parts b, c, x; out[t] = c * sum of taps[k] (b x)[t - len + 1 + k]; then out. taps: f32[len][width], oldest first; state: f32[len - 1][width], zero at the start of a text */
-struct sc3_conv_layer { uint32_t in_desc, out_desc, len, taps_arena, taps_off, state_arena, state_off, reserved; };
+struct sc3_conv_layer { uint32_t in_desc, out_desc, len, taps_arena, taps_off, state_arena, state_off, undo_off /* SC3_STEPS_CHECK */; };
 /* attention over all earlier positions or a window of them (sc3_pp_att.h): q = heads x hd values, k and v = kv_heads x hd; norms f32[hd]; gate f32[heads][width] for a gate a head; rope f32[seq_max][rot], rot / 2 cosines and as many
  * sines a position; keys and values: SC3_ATT_PLANE bytes a key/value head, each. Every offset 128-aligned */
 struct sc3_att_layer { uint32_t q_desc, k_desc, v_desc, o_desc, heads, kv_heads, hd, rot, window, gate, seq_max, eps_bits, scale_bits, w_arena, q_norm_off, k_norm_off, gate_off, rope_arena, rope_off, kv_arena, k_off, v_off, v_norm /* 1: values are normalized by their own size */, z_own /* 1, with SC3_ATT_GATE_VALUE: q has only the queries, the gates come from a matrix of their own */, z_desc, q_bias_off, k_bias_off, v_bias_off /* f32, one an output of that matrix, in w_arena; 0: none */, ring /* the caches have room for so many positions and start again from their beginning, 0: for seq_max; only with a window */, reads /* 1: no keys and values of its own (k_desc, v_desc and k_norm_off SC3_STEP_NO_NORM): it reads the caches at k_off and v_off, which an earlier step with the same sizes fills */, kv_type /* of both caches: SC3_KV_TYPES(keys, values) of SC3_KV_HALF (0) or SC3_KV_TILE* */, plain_keys /* 1: packed keys are cached as they are, not spread first (spread() in sc3_pp_att.c) */; };
@@ -94,7 +117,7 @@ _Static_assert(sizeof(struct sc3_att_layer) == 128, "table of attention");
 _Static_assert(sizeof(struct sc3_dense_layer) == 32 && sizeof(struct sc3_conv_layer) == 32, "tables of the steps");
 /* GDN (sc3_pp_gdn_any.h): 16 key heads and `heads` value heads of 128. qkv: (32 + heads) 128 x width, gate: heads 128 x width, ba: 2 heads, rounded up to 32, x width (beta's rows, then alpha's), out: width x heads 128.
  * taps f32[4][(32 + heads) 128], dt and a f32[heads] with room up to a multiple of 32, a below 0, norm f32[128]; history f32[3][(32 + heads) 128], state f32[heads][128][128], both zero at the start of a text. Every offset 128-aligned. After an error history and state are not usable */
-struct sc3_gdnx_layer { uint32_t qkv_desc, gate_desc, ba_desc, out_desc, heads, eps_bits, w_arena, taps_off, dt_off, a_off, norm_off, state_arena, ring_off, state_off, gate, reserved; };
+struct sc3_gdnx_layer { uint32_t qkv_desc, gate_desc, ba_desc, out_desc, heads, eps_bits, w_arena, taps_off, dt_off, a_off, norm_off, state_arena, ring_off, state_off, gate, undo_off /* SC3_STEPS_CHECK */; };
 #define SC3_GDN_GATE_SIGMOID 0u /* what the state step's normalized result is multiplied by: sigmoid of the gate matrix's values, or SiLU of them */
 #define SC3_GDN_GATE_SILU    1u
 _Static_assert(sizeof(struct sc3_gdnx_layer) == 64, "table of GDN layers of any size");
@@ -300,22 +323,22 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
         if (p->kind == SC3_STEP_GDNX) { const struct sc3_gdnx_layer *g = (const struct sc3_gdnx_layer *)SC3_STEPS_TAB(w0, q->gdn) + p->index; in = g->qkv_desc; out = g->out_desc; float ep; memcpy(&ep, &g->eps_bits, 4); const uint32_t V = g->heads, C = (32u + V) * 128u;
 #ifdef SC3_STEPS_KNOWS_MORE
             const struct sc3_gdnx_more *m = sc3_steps_gdn_more_at(w0, q, p->index); if (m) { float eo, dm; memcpy(&eo, &m->eps_out_bits, 4); memcpy(&dm, &m->decay_min_bits, 4); const uint32_t r = m->updates, C2 = V * (128u + r * 192u);
-                if (g->reserved || g->gate != SC3_GDN_GATE_SILU || r < 2u || r > 8u || !V || V > 32u || V % 4u || C2 > 65536u || in >= h->n_desc || out >= h->n_desc || g->gate_desc >= h->n_desc || g->ba_desc >= h->n_desc || m->k_desc >= h->n_desc || m->v_desc >= h->n_desc || h->desc[in].R != V * 128u || h->desc[m->k_desc].R != V * r * 128u || h->desc[m->k_desc].K != W || h->desc[m->v_desc].R != V * r * 64u || h->desc[m->v_desc].K != W || h->desc[g->gate_desc].R != V * 64u || h->desc[g->gate_desc].K != W ||
+                if (g->gate != SC3_GDN_GATE_SILU || r < 2u || r > 8u || !V || V > 32u || V % 4u || C2 > 65536u || in >= h->n_desc || out >= h->n_desc || g->gate_desc >= h->n_desc || g->ba_desc >= h->n_desc || m->k_desc >= h->n_desc || m->v_desc >= h->n_desc || h->desc[in].R != V * 128u || h->desc[m->k_desc].R != V * r * 128u || h->desc[m->k_desc].K != W || h->desc[m->v_desc].R != V * r * 64u || h->desc[m->v_desc].K != W || h->desc[g->gate_desc].R != V * 64u || h->desc[g->gate_desc].K != W ||
                     h->desc[g->ba_desc].R != (((r + 1u) * V + 31u) & ~31u) || h->desc[g->ba_desc].K != W || h->desc[out].K != V * 64u || h->desc[out].R != W || h->desc[in].K != W || !(ep > 0.0f && ep < 1.0f) || !(eo > 0.0f && eo < 1.0f) || !(dm <= 0.0f && dm > -1e6f) || m->reserved[0] || m->reserved[1] || m->reserved[2]) return e + 8;
                 const uint32_t off[4] = { g->taps_off, g->dt_off, g->a_off, g->norm_off }, len[4] = { C2 * 16u, 128u, 128u, V * 256u }; if (g->w_arena >= n_w || kind[g->w_arena] != SC3_ARENA_KIND_W_NORMAL) return e + 11;
                 for (int k = 0; k < 4; k++) if ((off[k] & 127u) || (g->w_arena == 0u && off[k] < 131072u) || (uint64_t)off[k] + len[k] > size[g->w_arena]) return e + 11;
-                const uint64_t r1 = g->ring_off + C2 * 12ull, s1 = g->state_off + V * 32768ull; if (g->state_arena >= n_w || kind[g->state_arena] != SC3_ARENA_KIND_STATE_NORMAL || ((g->ring_off | g->state_off) & 127u) || r1 > size[g->state_arena] || s1 > size[g->state_arena] || (g->ring_off < s1 && g->state_off < r1)) return e + 12;
+                const uint64_t r1 = g->ring_off + C2 * 12ull, s1 = g->state_off + V * 32768ull; if (g->state_arena >= n_w || !sc3_steps_undo_ok(g->undo_off, SC3_STEPS_UNDO_GDP(V, r), r1 > s1 ? r1 : s1, size[g->state_arena]) || kind[g->state_arena] != SC3_ARENA_KIND_STATE_NORMAL || ((g->ring_off | g->state_off) & 127u) || r1 > size[g->state_arena] || s1 > size[g->state_arena] || (g->ring_off < s1 && g->state_off < r1)) return e + 12;
                 waits = !(p->flags & SC3_STEP_ADD); continue; }
 #endif
-            if (g->reserved || g->gate > SC3_GDN_GATE_SILU || in >= h->n_desc || out >= h->n_desc || g->gate_desc >= h->n_desc || g->ba_desc >= h->n_desc || !V || V > 96u || V % 2u || C > 65536u || h->desc[in].R != C || h->desc[g->gate_desc].R != V * 128u || h->desc[g->gate_desc].K != W ||
+            if (g->gate > SC3_GDN_GATE_SILU || in >= h->n_desc || out >= h->n_desc || g->gate_desc >= h->n_desc || g->ba_desc >= h->n_desc || !V || V > 96u || V % 2u || C > 65536u || h->desc[in].R != C || h->desc[g->gate_desc].R != V * 128u || h->desc[g->gate_desc].K != W ||
                 h->desc[g->ba_desc].R != ((2u * V + 31u) & ~31u) || h->desc[g->ba_desc].K != W || h->desc[out].K != V * 128u || !(ep > 0.0f && ep < 1.0f)) return e + 8;
             const uint32_t off[4] = { g->taps_off, g->dt_off, g->a_off, g->norm_off }, len[4] = { C * 16u, ((V + 31u) & ~31u) * 4u, ((V + 31u) & ~31u) * 4u, 512u }; if (g->w_arena >= n_w || kind[g->w_arena] != SC3_ARENA_KIND_W_NORMAL) return e + 11;
             for (int k = 0; k < 4; k++) if ((off[k] & 127u) || (g->w_arena == 0u && off[k] < 131072u) || (uint64_t)off[k] + len[k] > size[g->w_arena]) return e + 11;
-            const uint64_t r1 = g->ring_off + C * 12ull, s1 = g->state_off + V * 65536ull; if (g->state_arena >= n_w || kind[g->state_arena] != SC3_ARENA_KIND_STATE_NORMAL || ((g->ring_off | g->state_off) & 127u) || r1 > size[g->state_arena] || s1 > size[g->state_arena] || (g->ring_off < s1 && g->state_off < r1)) return e + 12; }
+            const uint64_t r1 = g->ring_off + C * 12ull, s1 = g->state_off + V * 65536ull; if (g->state_arena >= n_w || !sc3_steps_undo_ok(g->undo_off, SC3_STEPS_UNDO_GDN(V), r1 > s1 ? r1 : s1, size[g->state_arena]) || kind[g->state_arena] != SC3_ARENA_KIND_STATE_NORMAL || ((g->ring_off | g->state_off) & 127u) || r1 > size[g->state_arena] || s1 > size[g->state_arena] || (g->ring_off < s1 && g->state_off < r1)) return e + 12; }
         if (p->kind == SC3_STEP_CONV) { const struct sc3_conv_layer *g = (const struct sc3_conv_layer *)SC3_STEPS_TAB(w0, q->conv) + p->index; in = g->in_desc; out = g->out_desc;
-            if (g->reserved || in >= h->n_desc || out >= h->n_desc || h->desc[in].R != 3u * W || h->desc[out].K != W || g->len < 2u || g->len > SC3_CONV_MAX_L) return e + 8;
+            if (in >= h->n_desc || out >= h->n_desc || h->desc[in].R != 3u * W || h->desc[out].K != W || g->len < 2u || g->len > SC3_CONV_MAX_L) return e + 8;
             if (g->taps_arena >= n_w || kind[g->taps_arena] != SC3_ARENA_KIND_W_NORMAL || (g->taps_off & 127u) || (g->taps_arena == 0u && g->taps_off < 131072u) || g->taps_off + g->len * W * 4ull > size[g->taps_arena]) return e + 11;
-            if (g->state_arena >= n_w || kind[g->state_arena] != SC3_ARENA_KIND_STATE_NORMAL || (g->state_off & 127u) || g->state_off + (g->len - 1ull) * W * 4u > size[g->state_arena]) return e + 12; }
+            if (g->state_arena >= n_w || kind[g->state_arena] != SC3_ARENA_KIND_STATE_NORMAL || (g->state_off & 127u) || g->state_off + (g->len - 1ull) * W * 4u > size[g->state_arena] || !sc3_steps_undo_ok(g->undo_off, SC3_STEPS_UNDO_CONV(g->len, W), g->state_off + (g->len - 1ull) * W * 4u, size[g->state_arena])) return e + 12; }
         if (p->kind == SC3_STEP_ATT) { const struct sc3_att_layer *g = (const struct sc3_att_layer *)SC3_STEPS_TAB(w0, q->att) + p->index; in = g->q_desc; out = g->o_desc; float ep, sc; memcpy(&ep, &g->eps_bits, 4); memcpy(&sc, &g->scale_bits, 4);
             if (g->v_norm > 1u || g->z_own > 1u || (g->z_own ? g->gate != SC3_ATT_GATE_VALUE || g->z_desc >= h->n_desc || h->desc[g->z_desc].R != g->heads * g->hd || h->desc[g->z_desc].K != W : g->z_desc != 0u)) return e + 8; if (g->reads > 1u) return e + 8; if (SC3_KV_K(g->kv_type) >= SC3_KV_TILES || SC3_KV_V(g->kv_type) >= SC3_KV_TILES || g->plain_keys > 1u) return e + 8;
             if (g->reads ? g->k_desc != SC3_STEP_NO_NORM || g->v_desc != SC3_STEP_NO_NORM || g->k_norm_off != SC3_STEP_NO_NORM || g->k_bias_off || g->v_bias_off : g->k_desc >= h->n_desc || g->v_desc >= h->n_desc) return e + 8;
@@ -374,7 +397,7 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
 #endif
 #ifdef SC3_STEPS_MULTI
 #include "sc3_pp_gdp.h"
-#define SC3_STEPS_MORE_CTX   struct sc3_ppdp ppdp; struct sc3_ppr ppr; uint32_t dp /* job 61 is ppdp's */, pr /* and job 58 ppr's */;
+#define SC3_STEPS_MORE_CTX   struct sc3_ppdp ppdp; struct sc3_ppr ppr; uint32_t dp /* job 61 is ppdp's */, pr /* and job 58 ppr's */, check /* this batch is a check of guesses */;
 #define SC3_STEPS_DP_NEAR    if (c->dp) sc3_ppdp_near(&c->ppdp, tid);
 #else
 #define SC3_STEPS_MORE_CTX
