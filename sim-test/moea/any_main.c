@@ -16,18 +16,20 @@ asm(".section .rodata\n.p2align 12\n.globl kase\nkase:\n.incbin \"" CASE "\"\n.p
 unsigned long long qurt_timer_timetick_to_us(unsigned long long t) { return 0; } unsigned long long qurt_timer_get_ticks(void) { return 0; }
 int qurt_hvx_lock(qurt_hvx_mode_t m) { return 0; } int qurt_hvx_unlock(void) { return 0; }
 static uint8_t vt[VTCM + 256] A, rm[8][32768] A; static float x[8192] A, lg[512 + 32] A, mo[8192 + 32] A, sv[8192] A, gv[8192] A; static dma_ring *R[8]; static struct sc3_moea J; static unsigned long long stub, moved, cyc[32];
-static struct { uint8_t *d; const uint8_t *s; uint32_t n; } P[8][256]; static uint32_t cpd[8];
+static struct { uint8_t *d; const uint8_t *s; uint32_t n, rows, ds; } P[8][256]; /* rows of n bytes, close together where they come from, ds apart where they go */ static uint32_t grouped; static uint32_t cpd[8];
 static int finish(int i);
 static int rid(dma_ring *r) { for (int i = 0; i < 8; i++) if (R[i] == r) return i; printf("FAIL unknown ring\n"); exit(3); }
 static void cp(uint8_t *d, const uint8_t *s, uint32_t n) { if (((uintptr_t)d & 127) || d < vt || d + n > vt + VTCM) { printf("FAIL transfer %p %u\n", d, (unsigned)n); exit(4); } for (uint32_t i = 0; i < n; i += 128) if (n - i >= 128) *(HVX_Vector *)(d + i) = s ? *(const HVX_UVector *)(s + i) : Q6_Vb_vsplat_R(0x6E); else for (uint32_t k = i; k < n; k++) d[k] = s ? s[k] : 0x6E; }
 /* a queued transfer fills its target with junk; the data arrives when the code waits for it */
-bool sim_push(dma_ring *r, dma_addr_t d, dma_addr_t s, size_t n) { uint64_t t = hexagon_sim_read_pcycles(); if (((r->push_idx + 1) & r->idx_mask) == r->pop_idx) return false; const int i = rid(r), k = (int)r->push_idx;
-    P[i][k].d = (uint8_t *)(uintptr_t)d; P[i][k].s = (const uint8_t *)(uintptr_t)s; P[i][k].n = n; moved += n; r->desc[k].done = 0; cp(P[i][k].d, 0, n); r->push_idx = (r->push_idx + 1) & r->idx_mask;
+static bool put(dma_ring *r, dma_addr_t d, dma_addr_t s, uint32_t n, uint32_t rows, uint32_t ds) { uint64_t t = hexagon_sim_read_pcycles(); if (((r->push_idx + 1) & r->idx_mask) == r->pop_idx) return false; const int i = rid(r), k = (int)r->push_idx;
+    P[i][k].d = (uint8_t *)(uintptr_t)d; P[i][k].s = (const uint8_t *)(uintptr_t)s; P[i][k].n = n; P[i][k].rows = rows; P[i][k].ds = ds; moved += (uint64_t)n * rows; r->desc[k].done = 0; for (uint32_t q = 0; q < rows; q++) cp(P[i][k].d + q * ds, 0, n); r->push_idx = (r->push_idx + 1) & r->idx_mask;
 #ifdef EAGER
     finish(i);
 #endif
     stub += hexagon_sim_read_pcycles() - t; return true; }
-static int finish(int i) { const uint32_t k = cpd[i]; if (k == R[i]->push_idx) return 0; cp(P[i][k].d, P[i][k].s, P[i][k].n); R[i]->desc[k].done = 1; cpd[i] = (k + 1) & R[i]->idx_mask; return 1; }
+bool sim_push(dma_ring *r, dma_addr_t d, dma_addr_t s, size_t n) { return put(r, d, s, n, 1u, n); }
+bool sim_push2d(dma_ring *r, dma_addr_t d, dma_addr_t s, size_t n, size_t ss, size_t ds, size_t rows) { if (ss != n || ds < n || rows < 2u || (n | ss | ds | rows) >> 16) { printf("FAIL transfer of rows\n"); exit(7); } grouped++; return put(r, d, s, n, rows, ds); }
+static int finish(int i) { const uint32_t k = cpd[i]; if (k == R[i]->push_idx) return 0; for (uint32_t q = 0; q < P[i][k].rows; q++) cp(P[i][k].d + q * P[i][k].ds, P[i][k].s + q * P[i][k].n, P[i][k].n); R[i]->desc[k].done = 1; cpd[i] = (k + 1) & R[i]->idx_mask; return 1; }
 unsigned int sim_dmpoll(void) { uint64_t t = hexagon_sim_read_pcycles(); for (int i = 0; i < 8; i++) if (finish(i)) { stub += hexagon_sim_read_pcycles() - t; return 0; } printf("FAIL waiting with nothing queued\n"); exit(5); }
 int sim_pop(dma_ring *r, uint64_t us) { if (r->push_idx == r->pop_idx) return 0; uint64_t t = hexagon_sim_read_pcycles(); const int i = rid(r); while (!((volatile dma_descriptor_2d *)&r->desc[r->pop_idx])->done) if (!finish(i)) { printf("FAIL lost transfer\n"); exit(6); }
     r->pop_idx = (r->pop_idx + 1) & r->idx_mask; stub += hexagon_sim_read_pcycles() - t; return 1; }
@@ -39,6 +41,11 @@ static const uint8_t *one, *ex[33][3];
 #include <setjmp.h>
 static uint8_t costk[8][32768] A; static jmp_buf cj[8], mj; static int cur = -1, codone[8], corc[8]; static volatile int left_, t_, begun[8];
 __attribute__((noinline)) void co_yield(void) { if (cur >= 0 && !setjmp(cj[cur])) longjmp(mj, 1); }
+#ifdef BARE
+#define BARE_FROM 1u /* no gates */
+#else
+#define BARE_FROM 0u
+#endif
 static struct sc3_mats T; static int mats; /* 1: the threads run sc3_mats_worker */
 static __attribute__((noinline)) void co_entry(void) { const int t = cur; corc[t] = mats ? sc3_mats_worker(&T, R[t], t) : sc3_moea_worker(&J, R[t], t); codone[cur] = 1; longjmp(mj, 1); }
 static int together(int up) { for (int i = 0; i < 8; i++) codone[i] = begun[i] = 0; static volatile int up_, k_; up_ = up;
@@ -141,6 +148,9 @@ int main(void) { const uint32_t *h = (const uint32_t *)kase; const uint32_t D = 
     printf("rc %d/%d error vs reference %.2e, vs exact math %.2e, other thread order %s, slots %u x %u\n", rc, rc2, a, b, memcmp(sv, mo, D * 4) ? "DIFFERS" : "same", (unsigned)J.m.depth, (unsigned)J.m.slot); if (rc || rc2 || !(a < 3e-3) || memcmp(sv, mo, D * 4)) bad++;
 #ifdef SC3_STEPS
     if (!h[4]) for (int up = 0; up < 2; up++) { const int r1 = in_one(up); if (r1 || memcmp(sv, mo, D * 4)) { printf("FAIL in one go: rc %d, order %d\n", r1, up); bad++; } x[7] = INFINITY; const int r2 = in_one(up); x[7] = ((const float *)(kase + 256))[7]; if (r2 != -55) { printf("FAIL in one go, not finite: rc %d\n", r2); bad++; } }
+    if (!h[4]) { /* strips that end inside a vector: several a transfer if a thread has two of one matrix, and never with single; the same result */
+        const uint32_t K[3] = { D, D, h[3] }, S[3] = { h[3] / 32u, h[3] / 32u, D / 32u }; int may = 0; for (uint32_t i = BARE_FROM; i < 3u; i++) { const uint32_t b = K[i] / 32u * sc3_qk_tile_bytes(z.mode[1u + i]); may |= b % 128u && S[i] >= 16u && 2u * ((b + 127u) & ~127u) <= J.m.slot && b < 65409u; }
+        grouped = 0; const int r1 = in_one(0); const int g1 = grouped != 0, d1 = memcmp(sv, mo, D * 4) != 0; J.single = 1u; grouped = 0; const int r2 = in_one(1); if (r1 || r2 || d1 || memcmp(sv, mo, D * 4) || g1 != may || grouped) { printf("FAIL short strips: rc %d %d, several a transfer %d, expected %d, with single %u\n", r1, r2, g1, may, (unsigned)grouped); bad++; } J.single = 0u; printf("short strips %s\n", may ? "together" : "none"); }
     if (!h[4]) bad += choice_test(h);
     if (!h[4]) bad += mats_test(h);
 #ifdef SC3_STEPS_AHEAD

@@ -175,6 +175,7 @@ static std::vector<std::string> engine_command(const Config & c, int family) {
         a.push_back("--two-stage"); a.push_back(c.text("two-stage"));
     }
     if (c.flag("draft-text") && c.integer("draft-max")) { a.push_back("--draft-text"); if (family != MI_QWEN4) { a.push_back("--draft-max"); a.push_back(std::to_string(c.integer("draft-max"))); } } // Quasar's has a length of its own for these
+    if (c.flag("draft-mtp") && c.integer("draft-max") && family != MI_QWEN4) { a.push_back("--draft-mtp"); if (!c.flag("draft-text")) { a.push_back("--draft-max"); a.push_back(std::to_string(c.integer("draft-max"))); } }
     if (c.integer("sessions")) { a.push_back("--sessions"); a.push_back(std::to_string(c.integer("sessions"))); }
     if (c.integer("threads")) { a.push_back("--load-threads"); a.push_back(std::to_string(c.integer("threads"))); }
     if (c.has("ssd-awake") && family == MI_QWEN4) { a.push_back("--ssd-awake"); a.push_back(c["ssd-awake"].is_string() ? c.text("ssd-awake") : c["ssd-awake"].dump()); }

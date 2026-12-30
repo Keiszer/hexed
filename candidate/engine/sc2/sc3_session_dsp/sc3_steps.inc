@@ -34,7 +34,7 @@ static int sc3_steps_run(struct sc3_ctx *c, uint32_t first, uint32_t n, uint32_t
     const struct sc3_header *hdr = c->hdr; const uint32_t W = sc3_steps_width(c); const struct sc3_step *p = sc3_steps_of(c) + first; uint32_t waits = 0u;
     float *res = (float *)SC3_S_PTR(c, SC3_HC_RES_OFF(hdr)), *held = (float *)SC3_S_PTR(c, SC3_HC_TOK_OFF(hdr)), *x = (float *)SC3_S_PTR(c, hdr->raw_act_f32_off), *y = (float *)SC3_S_PTR(c, hdr->raw_out_off);
     uint32_t *tk = (uint32_t *)SC3_S_PTR(c, SC3_CHAIN_TICKS_OFF(hdr)); if (W > 6144u) return -77; /* the room at x */
-    for (uint32_t i = 0; i < n; i++) if (p[i].kind == SC3_STEP_DENSE || p[i].kind == SC3_STEP_CONV || p[i].kind == SC3_STEP_ATT || p[i].kind == SC3_STEP_EXP || p[i].kind == SC3_STEP_GDNX || p[i].kind == SC3_STEP_IN) { *at = first + i; return -77; } /* only in batches, also of one token */
+    for (uint32_t i = 0; i < n; i++) if (p[i].kind == SC3_STEP_DENSE || p[i].kind == SC3_STEP_CONV || p[i].kind == SC3_STEP_ATT || p[i].kind == SC3_STEP_EXP || p[i].kind == SC3_STEP_GDNX || p[i].kind == SC3_STEP_IN || p[i].kind == SC3_STEP_JOIN) { *at = first + i; return -77; } /* only in batches, also of one token */
     for (uint32_t i = 0; i < n; i++, p++) {
         const uint64_t t0 = HAP_perf_get_qtimer_count(); int rc = 0; float eps, inv, scale; const float eps_out = sc3_step_eps_out(p); memcpy(&eps, &p->eps_bits, 4); memcpy(&scale, &p->scale_bits, 4); *at = first + i;
         if (p->kind != SC3_STEP_SUM) {
@@ -200,10 +200,32 @@ static int sc3_steps_gated(struct sc3_ctx *c, const struct sc3_steps_places *b, 
     memset(o, 0, sizeof *o); o->vtcm = c->vtcm_base; o->vtcm_size = c->vtcm_size; o->what = SC3_PPC_GATED; o->act = act; o->M = M; o->W = F; o->from = g.R < F ? g.R : 0u; o->a = ga; o->b = up; c->last_act_mode = 0u;
     return (rc = sc3_ppc_reset(o)) != 0 ? rc : sc3_tok_phase(c, 64u);
 }
+#ifdef SC3_SWAP
+/* the gate, up and down of an expert in place p of the reserve, instead of a slot of the layer's own matrices. gate 0: d[0] is not looked at. Not inlined, for its stack */
+__attribute__((noinline)) static void sc3_exp_spare(const struct sc3_ctx *c, uint32_t p, const uint32_t stride[3], int gate, struct sc3_desc *const d[3]) {
+    uint32_t off[3]; const int one = gate && d[0]->arena_id == d[1]->arena_id && d[1]->blob_off - d[0]->blob_off == stride[0] / 2u; /* halves of one tensor */ sc3_sw_parts(stride, gate, one, off);
+    for (uint32_t m = !gate; m < 3u; m++) { d[m]->arena_id = c->sw.place.area; d[m]->blob_off = c->sw.place.at + p * c->sw.place.size + off[m]; }
+}
+#define SC3_EXP_SPARE 0x80000000u /* in the place of a token's expert: one of the reserve */
+/* where a token's experts lie, for sc3_steps_slices. Not inlined, for the stack below the stream */
+__attribute__((noinline)) static int sc3_exp_places(struct sc3_ctx *c, uint32_t index, const uint32_t *ids, uint32_t k, uint32_t *at) {
+    const int rc = sc3_sw_places(&c->sw, index, ids, k, at); if (rc || !sc3_sw_on(&c->sw, index)) return rc;
+    const uint32_t own = c->sw.h->layer[index].slots; for (uint32_t j = 0; j < k; j++) if (at[j] >= own) at[j] = SC3_EXP_SPARE | (at[j] - own); return 0;
+}
+/* the same for a token's stream: to[] of gate, up and down */
+__attribute__((noinline)) static int sc3_exp_spare_va(struct sc3_ctx *c, const uint32_t d[3], const uint32_t stride[3], uint32_t p, uint64_t *const to[3]) {
+    struct sc3_desc t[3] = { c->hdr->desc[d[0]], c->hdr->desc[d[1]], c->hdr->desc[d[2]] }; struct sc3_desc *const u[3] = { t, t + 1, t + 2 }; const int gate = d[0] != d[1]; int rc; sc3_exp_spare(c, p, stride, gate, u);
+    for (uint32_t k = !gate; k < 3u; k++) if ((rc = sc3_moe_slice_va(c, u[k], 0u, to[k])) != 0) return rc; if (!gate) *to[0] = *to[1]; return 0;
+}
+#endif
 /* the job's layers: where their weights lie, and how much each counts */
 static int sc3_steps_slices(struct sc3_ctx *c, const uint32_t d[3], const uint32_t stride[3], const uint32_t *ids, const float *wgt, uint32_t n) {
     struct sc3_moea *j = &c->ffn; int rc;
-    for (uint32_t s = 0; s < n; s++) { uint64_t *const to[3] = { &j->gate[s], &j->up[s], &j->down[s] }; j->wgt[s] = wgt ? wgt[s] : 1.0f; for (uint32_t k = 0; k < 3u; k++) if ((rc = sc3_moe_slice_va(c, &c->hdr->desc[d[k]], (uint64_t)(ids ? ids[s] : s) * stride[k], to[k])) != 0) return rc; }
+    for (uint32_t s = 0; s < n; s++) { uint64_t *const to[3] = { &j->gate[s], &j->up[s], &j->down[s] }; j->wgt[s] = wgt ? wgt[s] : 1.0f;
+#ifdef SC3_SWAP
+        if (ids && ids[s] & SC3_EXP_SPARE) { if ((rc = sc3_exp_spare_va(c, d, stride, ids[s] & ~SC3_EXP_SPARE, to)) != 0) return rc; continue; }
+#endif
+        for (uint32_t k = 0; k < 3u; k++) if ((rc = sc3_moe_slice_va(c, &c->hdr->desc[d[k]], (uint64_t)(ids ? ids[s] : s) * stride[k], to[k])) != 0) return rc; }
     return 0;
 }
 /* One token through n dense layers of one size, their results weighted and added: experts, the parts of a wide layer, or one layer. The weights of all of them stream in one go (sc3_moe_any.c), inputs in between stay floats.
@@ -219,7 +241,7 @@ static int sc3_steps_stream(struct sc3_ctx *c, const struct sc3_steps_places *b,
     j->z = (struct sc3_moea_size){ .n_experts = n, .topk = n, .D = W, .FF = D[d[0]].R, .SH = 0u, .mode = { D[d[0]].mode, D[d[0]].mode, D[d[1]].mode, D[d[2]].mode } }; /* no router runs: the first is only looked at */
     if (sc3_moea_plan(&j->z, c->vtcm_size, &j->m) != SC3_MOEA_OK) return 1;
     float *x = b->res - W, *y = x - W; j->own = sc3_steps_own(c, own, j->z.FF); j->xh = b->x; memset(&j->ch, 0, sizeof j->ch); if (h) { j->ch = *h; if (!h->xh) j->ch.x = x; if (sc3_moea_choice_plan(j) != 0) return 1; }
-    j->vtcm = c->vtcm_base; j->x = x; j->out = y; j->logits = NULL; j->gate_vec = NULL; j->g = 1.0f; j->act = act; c->last_act_mode = 0u;
+    j->vtcm = c->vtcm_base; j->x = x; j->out = y; j->logits = NULL; j->gate_vec = NULL; j->g = 1.0f; j->act = act; j->single = c->steps_half >> 14 & 1u; c->last_act_mode = 0u;
 #ifdef SC3_STEPS_MULTI
     j->bare = act == SC3_ACT_RELU2;
 #endif
@@ -248,6 +270,7 @@ static int sc3_steps_dense(struct sc3_ctx *c, uint32_t index, const struct sc3_s
     if ((rc = sc3_steps_gated(c, b, &c->hdr->desc[SC3_STEPS_FIRST(g)], &c->hdr->desc[g->up_desc], b->x, ga, up, M, g->act, g->own)) != 0) return rc;
     return sc3_steps_mat(c, b, g->down_desc, up, b->y, M, 0);
 }
+__attribute__((used)) static const char sc3_steps_join_mark[] = SC3_STEPS_JOIN_MARK;
 /* SC3_STEP_IN: b->res still holds the embeddings; the host's part of the numbers stands at b->in */
 static int sc3_steps_in(struct sc3_ctx *c, const struct sc3_step *p, const struct sc3_steps_places *b, uint8_t *work, uint32_t M, uint32_t cap) {
     const struct sc3_desc *d = &c->hdr->desc[p->index]; const uint32_t W = sc3_steps_width(c); struct sc3_ppc *o = &c->ppc; __fp16 *y = (__fp16 *)work; int rc;
@@ -403,6 +426,7 @@ SC3_STEPS_RUN int sc3_steps_batch_run(struct sc3_ctx *c, uint32_t first, uint32_
         c->steps_kind = p->kind;
         if (p->kind == SC3_STEP_GDN) rc = sc3_pp_gdn_run(c, p->index, M, cap); else if (p->kind == SC3_STEP_FA) rc = sc3_pp_fa_run(c, p->index, pos, M, cap, 0u); else if (p->kind == SC3_STEP_MOE) rc = sc3_pp_moe_run(c, p->index, M, cap);
         else if (p->kind == SC3_STEP_DENSE) rc = sc3_steps_dense(c, p->index, &b, work, M, tc); else if (p->kind == SC3_STEP_CONV) rc = sc3_steps_conv(c, p->index, &b, work, pos, M, tc); else if (p->kind == SC3_STEP_ATT) rc = sc3_steps_att(c, p->index, &b, work, pos, M, tc); else if (p->kind == SC3_STEP_EXP) rc = sc3_steps_exp(c, p->index, &b, work, M, tc SC3_EXP_CAP); else if (p->kind == SC3_STEP_GDNX) rc = sc3_steps_gdn(c, p->index, &b, work, pos, M, tc);
+        else if (p->kind == SC3_STEP_JOIN) { const struct sc3_desc *d = &hdr->desc[p->index]; sc3_lean_in(b.in, (size_t)M * d->K * 4u); rc = sc3_steps_mat_rows(c, &b, d, b.in + p->arena * d->K, 2u * d->K, b.y, SC3_STEPS_ROW(d->R), M, 0); }
 #ifdef SC3_STEPS_MULTI
         else if (p->kind == SC3_STEP_ROUTE) { c->steps_kind = SC3_STEP_EXP; rc = sc3_steps_route(c, p->index, &b, M, tc, cap); }
 #endif

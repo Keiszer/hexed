@@ -12,6 +12,11 @@ last~cut:32:4:2048:512:0:0:1:12:12:12:0~&j->met[4], 1u, memory_order_acq_rel) + 
 wide~cut:32:4:2048:512:0:0:1:12:12:12:0~if (h->xh) wide_blocks(h->x, h->xh, b0, b1);~;
 rest~pad:64:4:1024:768:0:0:1:2:2:2:0:::704~= *(HVX_Vector *)(gu_of(j, e, 1) + i) = Q6_V_vzero();~= Q6_V_vzero();
 first~pad:64:4:1024:768:0:0:1:2:2:2:0:::704~j->own > b * 256u ? j->own : b * 256u~(b + 1u) * 256u - 32u
+short-at~short:8:3:768:1280:0:0:30:18:21:22:0~w + i * slot_step(b), act~w + i * b, act
+short-row~short:8:3:768:1280:0:0:30:18:21:22:0~act, K, 1u, out + i~act, K, 1u, out
+short-lay~short:8:3:768:1280:0:0:30:18:21:22:0~w, b, b, slot_step(b), n)~w, b, b, slot_step(b) + 128u, n)
+short-never~short:8:3:768:1280:0:0:30:18:21:22:0~(SINGLE(j) ||~(1 ||
+short-switch~short:8:3:768:1280:0:0:30:18:21:22:0~(SINGLE(j) ||~(0 ||
 @there~cut:32:4:2048:512:0:0:1:12:12:12:0~here = n - left; }~here = n; }
 @foreign~cut:32:4:2048:512:0:0:1:12:12:12:0~|| (left && r->push_idx != o->early[tid].at))~)
 @walk~cut:32:4:2048:512:0:0:1:12:12:12:0~pushed++) (void)mats_step(o, tid, &in);~pushed++) ;
@@ -19,4 +24,4 @@ first~pad:64:4:1024:768:0:0:1:2:2:2:0:::704~j->own > b * 256u ? j->own : b * 256
 @stale~cut:32:4:2048:512:0:0:1:12:12:12:0~memset(o->early, 0, sizeof o->early);~;
 @slot~few:4:3:1024:1792:0:0:1:12:12:14:0~o->vtcm + tid * o->slot_t + n * o->slot)~o->vtcm + tid * o->slot_t)
 L
-); [ -z "$ONLY" ] || { echo "$r"; exit; }; sort <<< "$r"; f=$(grep -c ' seen$' <<< "$r"); all=14; [ "$PART" != mats ] || all=6; [ "$PART" != block ] || all=8; echo "faults seen $f of $all"; [ "$f" = $all ] && echo "MOEA FAULTS PASS" || { echo "MOEA FAULTS FAIL"; exit 1; }
+); [ -z "$ONLY" ] || { echo "$r"; exit; }; sort <<< "$r"; f=$(grep -c ' seen$' <<< "$r"); all=19; [ "$PART" != mats ] || all=6; [ "$PART" != block ] || all=13; echo "faults seen $f of $all"; [ "$f" = $all ] && echo "MOEA FAULTS PASS" || { echo "MOEA FAULTS FAIL"; exit 1; }

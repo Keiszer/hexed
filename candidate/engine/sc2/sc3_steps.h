@@ -29,14 +29,11 @@
 /* SC3_STEPS_MULTI (on for v81, set by build_sc3_session.sh; the host always knows it): several streams, layers without a gate, experts in fewer numbers that are chosen a step before, DeltaProduct, attention without positions. A library without it refuses their tables */
 #if defined(SC3_STEPS_MULTI) || !defined(__hexagon__)
 #define SC3_STEPS_KNOWS_MORE 1
-#define SC3_STEPS_WITH_MORE(x) , x
-#else
-#define SC3_STEPS_WITH_MORE(x)
 #endif
 #define SC3_STEPS_MAX     320u    /* records; a tick each in the rows of SC3_CHAIN_TICKS_OFF */
 #define SC3_STEPS_WIDTH   8192u   /* the widest residual: one token's place is that of four streams of 2,048 */
 #define SC3_STEPS_HEAD_NEXT (1u << 28) /* in K of a batch request of one token: its residual is also put where SC3_OP_QWEN4_HEAD reads it, so that both requests can be sent at once */
-enum { SC3_STEP_GDN = 1, SC3_STEP_FA, SC3_STEP_MOE, SC3_STEP_SUM, SC3_STEP_DENSE, SC3_STEP_CONV, SC3_STEP_ATT, SC3_STEP_OUT, SC3_STEP_EXP, SC3_STEP_GDNX, SC3_STEP_IN SC3_STEPS_WITH_MORE(SC3_STEP_ROUTE), SC3_STEP_KINDS }; /* GDNX: GDN of any size, struct sc3_gdnx_layer */
+enum { SC3_STEP_GDN = 1, SC3_STEP_FA, SC3_STEP_MOE, SC3_STEP_SUM, SC3_STEP_DENSE, SC3_STEP_CONV, SC3_STEP_ATT, SC3_STEP_OUT, SC3_STEP_EXP, SC3_STEP_GDNX, SC3_STEP_IN, SC3_STEP_ROUTE /* only with SC3_STEPS_MULTI; the number is kept without it, too */, SC3_STEP_JOIN, SC3_STEP_KINDS }; /* GDNX: GDN of any size, struct sc3_gdnx_layer */
 /* Kinds of steps whose matrices run in half precision in batches. The others, dense layers and experts, take weights of 8 bits an output (sc3_pp_int.h), about twice as fast on the matrix unit: Qwen3.8 reads 216 instead of 184 tokens/s,
  * KLD from llama.cpp 0.0029 instead of 0.0027. A short convolution multiplies results with each other: LFM3 0.146 instead of 0.007. Attention: LFM3 0.012, Gemma 4 26B 0.0041 instead of 0.0015, for 1 to 3 % of the time; GDN: Qwen3.8 0.0037, for 7 % (2026-12-27) */
 #define SC3_STEPS_HALF    (~(1u << SC3_STEP_DENSE | 1u << SC3_STEP_EXP) & ((1u << SC3_STEP_KINDS) - 1u))
@@ -97,6 +94,10 @@ static inline int sc3_steps_tab_ok(struct sc3_steps_tab t, uint32_t row) { retur
 struct sc3_dense_layer { uint32_t gate_desc, up_desc, down_desc, act, in_row, in_at, own /* sc3_steps_own_ok */, reserved; };
 /* rows of gate and up that are more than padding: a width that is no multiple of 256 is filled up with rows of zeros, and nobody needs to load those. 0: none are */
 static inline int sc3_steps_own_ok(uint32_t own, uint32_t F) { return !own || (own % 64u == 0u && own < F && F - own < 256u); }
+/* SC3_STEP_JOIN, the first two steps of a draft layer (MTP): y = a matrix (index: its descriptor, width x width) times one half (arena: 0 or 1) of the row that the host has put at SC3_STEPS_IN_OFF for every token: f16[M][2 width], the normalized
+ * embedding, then the normalized values the model ended with at the token before. Two matrices, as one may have at most SC3_DENSE_MAX inputs. They do not look at the residual, which the host has set to 0. The layer's other steps follow, all behind the model's own and before SC3_STEP_OUT; requests name
+ * either the model's steps or these. Its scores come from SC3_OP_QWEN4_HEAD: a norm of its own is brought in by the host, which multiplies the residual by the quotient of the two norms' weights (all but a factor, which no norm and no argmax sees) */
+#define SC3_STEPS_JOIN_MARK "SC3-STEPS-JOIN-1: draft layers" /* the loader looks for it in the library's file */
 /* SC3_STEP_IN, only as the first record: makes those numbers while the residual is still the embedding. index: a matrix in_row x width; its result, normalized F numbers at a time (norm_out: F, not a place; eps_bits), times
  * the weights at norm_in (f32[F]), is added to what the host has put there for every token: f16[M][in_row] at SC3_STEPS_IN_OFF, room that is only used with several streams. Flags: SC3_STEP_ADD, nothing of it reaches the residual */
 #define SC3_STEPS_IN_OFF(h, cap) (SC3_PP_RES_OFF(h, cap) + (uint64_t)(cap) * 16384u)
@@ -138,7 +139,7 @@ _Static_assert(sizeof(struct sc3_exp_more) == 32, "more about experts");
 #define SC3_STEPS_KEPT_OFF(h, cap) SC3_PP_ENG_OFF(h, cap)
 #define SC3_STEPS_KEPT(tc, L, k)   ((uint64_t)(tc) * (L) * 2u + 2ull * (((uint64_t)(tc) * (k) * 4u + 127u) & ~127ull)) /* bytes: f16[tc][L], u32[tc][k], f32[tc][k] */
 /* DeltaProduct (sc3_pp_gdp.h): updates > 1 of them a token, heads key heads and as many value heads of 64. qkv_desc: q, heads 128 x width; k_desc: heads 128 updates x width, v_desc: heads 64 updates x width, both by updates, each matrix with its own format; gate: heads 64 x width; ba: (updates + 1) heads, rounded up to 32, beta by updates, then alpha;
- * out: width x heads 64; norm f32[heads][64], after the gate, which is SC3_GDN_GATE_SILU; history f32[3][rows of q, k and v], state f32[heads][64][128]. updates 0: an ordinary row */
+ * out: width x heads 64; norm f32[heads][64], after the gate, which is SC3_GDN_GATE_SILU; history f16[3][rows of q, k and v] at the front of a place for as many f32, state f32[heads][64][128]. updates 0: an ordinary row */
 struct sc3_gdnx_more { uint32_t updates, eps_out_bits, decay_min_bits, k_desc, v_desc, reserved[3]; };
 _Static_assert(sizeof(struct sc3_gdnx_more) == 32, "more about GDN");
 static inline const struct sc3_exp_more *sc3_steps_exp_more_at(const uint8_t *w0, const struct sc3_steps_head *q, uint32_t i) { const struct sc3_exp_more *m = (const struct sc3_exp_more *)((const struct sc3_exp_layer *)SC3_STEPS_TAB(w0, q->exp) + q->exp.n) + i; return q->more & SC3_STEPS_EXP_MORE && m->in_desc != SC3_STEP_NO_NORM ? m : NULL; }
@@ -209,7 +210,7 @@ static inline int sc3_steps_far(const struct sc3_header *h, const uint8_t *w0, u
 #ifdef SC3_STEPS_KNOWS_MORE
     for (uint32_t k = 0; k < q->gdn.n; k++) { const struct sc3_gdnx_more *m = sc3_steps_gdn_more_at(w0, q, k); if (m && (i == m->k_desc || i == m->v_desc)) return 1; }
 #endif
-    { const struct sc3_step *s = (const struct sc3_step *)q + 1; if (q->n_steps && s->kind == SC3_STEP_IN && s->index == i) return 1; }
+    { const struct sc3_step *s = (const struct sc3_step *)q + 1; if (q->n_steps && s->kind == SC3_STEP_IN && s->index == i) return 1; for (uint32_t k = 0; k < q->n_steps; k++) if (s[k].kind == SC3_STEP_JOIN && s[k].index == i) return 1; }
     return 0;
 }
 /* may matrix i have any number of whole strips of 32 outputs, not only multiples of 256? The router of an experts step, beta and alpha of a GDN step, what attention makes queries, keys, values and gates with, and the output matrix. Its strips lie back to back. Asked while a session opens, before sc3_steps_check: so the places are looked at first */
@@ -253,12 +254,22 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
     for (int i = 1; i < (int)n; i++) {
         const struct sc3_step *p = s + i; const int e = 100 * i; float f;
         if (p->kind == 0u || p->kind >= SC3_STEP_KINDS) return e + 1;
+#ifndef SC3_STEPS_KNOWS_MORE
+        if (p->kind == SC3_STEP_ROUTE) return e + 1;
+#endif
         const uint32_t rows = p->kind == SC3_STEP_GDN ? (h->ma_flags & SC3_MA_FLAG_GDN ? h->gdn_n_layers : 0u) : p->kind == SC3_STEP_FA ? (h->ma_flags & SC3_MA_FLAG_FA ? h->fa_n_layers : 0u)
                             : p->kind == SC3_STEP_MOE ? (h->ma_flags & SC3_MA_FLAG_MOE ? h->moe_n_layers : 0u) : p->kind == SC3_STEP_DENSE ? q->dense.n : p->kind == SC3_STEP_CONV ? q->conv.n : p->kind == SC3_STEP_ATT ? q->att.n : p->kind == SC3_STEP_EXP SC3_STEPS_OR_ROUTE(p) ? q->exp.n : p->kind == SC3_STEP_GDNX ? q->gdn.n : 1u;
         if (p->kind == SC3_STEP_IN) { const uint32_t F = p->norm_out, R = p->index < h->n_desc ? h->desc[p->index].R : 0u; memcpy(&f, &p->eps_bits, 4); if (i != 1 || p->flags != SC3_STEP_ADD || p->scale_bits) return e + 3; if (!(f > 0.0f && f < 1.0f)) return e + 4;
             if (F < 128u || F % 128u || F > 1024u || !R || R % F || R > 65536u || h->desc[p->index].K != W) return e + 8;
             if (p->arena >= n_w || kind[p->arena] != SC3_ARENA_KIND_W_NORMAL) return e + 6; if ((p->norm_in & 127u) || (p->arena == 0u && p->norm_in < 131072u) || p->norm_in + F * 4ull > size[p->arena]) return e + 7;
             waits = 0; continue; }
+        if (p->kind == SC3_STEP_JOIN) {
+#ifdef SC3_STEPS_KNOWS_MORE
+            if ((q->more & SC3_STEPS_STREAMS) > 1u) return e + 3;
+#endif
+            memcpy(&f, &p->eps_bits, 4); if (i == 1 || waits || p->flags != SC3_STEP_ADD || p->scale_bits || p->norm_in != SC3_STEP_NO_NORM || p->norm_out != SC3_STEP_NO_NORM) return e + 3; if (!(f > 0.0f && f < 1.0f)) return e + 4;
+            if (s[1].kind == SC3_STEP_IN || p->arena > 1u || p->index >= h->n_desc || h->desc[p->index].K != W || h->desc[p->index].R != W) return e + 8;
+            continue; }
         if (p->index >= rows) return e + 2;
 #ifdef SC3_STEPS_KNOWS_MORE
         if (ns > 1u) { /* its numbers */
@@ -397,7 +408,8 @@ static inline int sc3_steps_check(const struct sc3_header *h, const uint8_t *w0,
 #endif
 #ifdef SC3_STEPS_MULTI
 #include "sc3_pp_gdp.h"
-#define SC3_STEPS_MORE_CTX   struct sc3_ppdp ppdp; struct sc3_ppr ppr; uint32_t dp /* job 61 is ppdp's */, pr /* and job 58 ppr's */, check /* this batch is a check of guesses */;
+#include "sc3_pp_gdn_rows.h"
+#define SC3_STEPS_MORE_CTX   struct sc3_ppdp ppdp; struct sc3_dpb dpb; struct sc3_ppr ppr; uint32_t dp /* job 61 is ppdp's, 62 dpb's */, pr /* and job 58 ppr's */, check /* this batch is a check of guesses */;
 #define SC3_STEPS_DP_NEAR    if (c->dp) sc3_ppdp_near(&c->ppdp, tid);
 #else
 #define SC3_STEPS_MORE_CTX

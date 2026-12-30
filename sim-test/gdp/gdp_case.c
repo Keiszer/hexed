@@ -1,4 +1,4 @@
-/* gdp_case M H FILE: made-up inputs of a DeltaProduct layer. gdp_case M H FILE RESULT: what the simulator made of them (gdp_main.c) against gdp_ref.h */
+/* gdp_case M H FILE: made-up inputs of a DeltaProduct layer; UPDATES a token, 3 without it. gdp_case M H FILE RESULT: what the simulator made of them (gdp_main.c) against gdp_ref.h */
 #include <stdio.h>
 #include "gdp_ref.h"
 static uint32_t X = 2463534242u; static float u(void) { X ^= X << 13; X ^= X >> 17; X ^= X << 5; return (float)((int32_t)X >> 8) / 8388608.0f; }
@@ -6,7 +6,7 @@ static size_t up(size_t n) { return (n + 127u) & ~(size_t)127u; } static FILE *f
 static void put(const void *p, size_t n) { static const char z[128]; fwrite(p, 1, n, f); fwrite(z, 1, up(n) - n, f); }
 static double far(const float *a, const float *b, size_t n, size_t row) { double w = 0; for (size_t i = 0; i < n; i += row) { double e = 0, s = 0; for (size_t j = i; j < i + row; j++) { e += pow((double)a[j] - b[j], 2); s += (double)b[j] * b[j]; } e = sqrt(e / (s + 1e-20)); if (!(e <= w)) w = e; } return w; }
 int main(int c, char **a) {
-    const uint32_t M = (uint32_t)atoi(a[1]), H = (uint32_t)atoi(a[2]), D = 128, V = 64, r = 3, C = H * (D + r * (D + V)), bs = 128; const float dmin = H == 24 ? -1.2f : 0.f;
+    const uint32_t M = (uint32_t)atoi(a[1]), H = (uint32_t)atoi(a[2]), D = 128, V = 64, r = getenv("UPDATES") ? (uint32_t)atoi(getenv("UPDATES")) : 3u, C = H * (D + r * (D + V)), bs = 128; const float dmin = H == 24 ? -1.2f : 0.f;
     __fp16 *x = malloc((size_t)M * C * 2u), *ba = calloc((size_t)M * bs, 2), *z = malloc((size_t)M * H * V * 2u); float *taps = malloc(C * 16u), *ring = malloc(C * 12u), *sa = calloc(32, 4), *dt = calloc(32, 4), *nm = malloc(H * V * 4u), *st = calloc((size_t)H * V * D + 32u, 4);
     for (uint32_t i = 0; i < 4u * C; i++) taps[i] = (float)(__fp16)(u() * (i >= 3u * C ? 1.5f : .4f)); for (uint32_t i = 0; i < 3u * C; i++) ring[i] = (float)(__fp16)(u() * 4); for (uint32_t h = 0; h < 32; h++) { dt[h] = -3 + 3 * u(); sa[h] = -.05f - fabsf(u()); }
     for (uint32_t i = 0; i < H * V; i++) nm[i] = .2f + fabsf(u()) * (float)(1 + i % 3); for (uint32_t h = 0; h < H; h++) for (uint32_t i = 0; i < V * D; i++) st[(size_t)h * V * D + i] = .3f * u(); for (uint32_t i = 0; i < 32u; i++) st[(size_t)H * V * D + i] = 7;

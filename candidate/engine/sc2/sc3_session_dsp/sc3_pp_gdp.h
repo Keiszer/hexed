@@ -20,7 +20,7 @@ struct sc3_ppdp {
     uint8_t *vtcm; uint32_t what, M, H, r;
     const __fp16 *x; uint32_t xs;       /* CONV: [M][xs], xs >= SC3_PPDP_C, a multiple of 64 */
     __fp16 *y; uint32_t ys;             /* [r M][ys], ys >= SC3_PPDP_ROW; q is written in every r-th row only */
-    const float *taps; float *ring;     /* [4][C], [3][C]; oldest first */
+    const float *taps; __fp16 *ring;     /* [4][C], [3][C]; oldest first */
     const __fp16 *hist; __fp16 *keep;   /* or NULL, for a batch that may be taken back. hist: in place of ring, [3][C] in halves. keep: [3 + M][C] in halves gets the history and the inputs, and the ring stays as it is; hist may lie in it, at any row */
     float eps;                          /* under the root, with the sum of a head's squares */
     const __fp16 *b, *al; uint32_t bs;  /* COEF: rows [M][bs] of beta [r][H] and of alpha [H], al at any place; readable up to 64 numbers past them */
@@ -33,6 +33,6 @@ struct sc3_ppdp {
     _Alignas(128) atomic_uint next; atomic_uint near; /* a bit for every thread that has asked for its row; 0 before a new layer */
 };
 int sc3_ppdp_reset(struct sc3_ppdp *o);              /* by one thread with HVX before the others start: 0, or -77; -56: a value of a is not negative */
-void sc3_ppdp_near(struct sc3_ppdp *o, uint32_t tid); /* asks for a seventh of the taps and the history, one of their seven rows; can be called as soon as M, H, r, taps and ring are set, while other work runs */
+void sc3_ppdp_near(struct sc3_ppdp *o, uint32_t tid); /* asks for a seventh of the taps and the history, one of their seven rows, thread 7 for dt, a and, if it is set, norm; can be called as soon as M, H, r, taps and ring are set, while other work runs */
 int sc3_ppdp_poll(struct sc3_ppdp *o, uint32_t tid); /* 1 advanced, 2 finished */
 #endif

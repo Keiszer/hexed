@@ -187,6 +187,19 @@ out:
     for (int t = 0; t < MI_T_N; t++) if (has(b, t) && !(b->used[t >> 6] >> (t & 63) & 1)) { fail(b, "layer %u: nothing here uses its %s", b->layer, mi_tensor_name(t)); return; }
 }
 
+int ms_add_draft(const struct model_info *m, const struct ms_rules *q, struct ms_list *l) {
+    const uint32_t n = l->n, D = m->dim; struct build b = { m, l, m->layers, {0, 0}, 0 }; const struct mi_draft *d = &m->draft; if (!q) q = in_table(m->arch); l->draft = 0;
+    if (mi_draft_in(m) != MI_DRAFT_INSIDE) return fail(&b, "the model's file has no draft layer");
+    if (!q) return fail(&b, "architecture %s: its rules are not known here", m->arch);
+    if (m->hc > 1 || d->hc_norm.k || d->hc_down.k || d->hc_up.k) return fail(&b, "draft layers of models with several streams are not built yet");
+    if (d->out.k || d->map.k) return fail(&b, "a draft layer with an output matrix of its own is not built yet");
+    if (m->in_len || m->shared_kv) return fail(&b, "a draft layer beside inputs or caches that layers share is not known here");
+    if (d->odd) return fail(&b, "nothing here uses the draft layer's %s", d->odd_name);
+    if (d->eh.k != 2u * D || d->eh.r != D || d->eh.n != 1u || d->e_norm.k != D || d->h_norm.k != D || (d->norm.k && d->norm.k != D)) return fail(&b, "the draft layer's matrix is %u x %u, its norms have %u and %u weights: not what a width of %u asks for", d->eh.k, d->eh.r, d->e_norm.k, d->h_norm.k, D);
+    for (uint32_t i = 0; i < 2u; i++) { struct ms_step *s = push(&b, MS_JOIN); s->flags = MS_ADD; s->source = i; } /* of the embedding, of the values before: a matrix with twice the width of inputs would be too wide for the engine */ layer(&b, q);
+    if (b.bad) { l->n = n; return -1; }
+    l->draft = l->n - n; return 0;
+}
 int ms_build(const struct model_info *m, struct ms_list *l) { return ms_build_with(m, NULL, l); }
 int ms_build_with(const struct model_info *m, const struct ms_rules *q, struct ms_list *l) {
     memset(l, 0, sizeof *l); struct build b = { m, l, 0, {0, 0}, 0 };
@@ -210,12 +223,13 @@ int ms_build_with(const struct model_info *m, const struct ms_rules *q, struct m
 static int alike(const struct ms_step *a, const struct ms_step *b) { struct ms_step x = *a; x.layer = b->layer; return !memcmp(&x, b, sizeof x); }
 static const char *act_name(uint32_t a) { return a == MS_GELU ? "GELU" : a == MS_RELU2 ? "squared ReLU" : "SiLU"; }
 static void one(FILE *f, const struct ms_step *s) {
-    static const char *const kind[] = { "", "GDN", "attention", "experts", "dense", "convolution", "sum", "engram", "input of the layer", "inputs of all layers", "choice of experts" };
+    static const char *const kind[] = { "", "GDN", "attention", "experts", "dense", "convolution", "sum", "engram", "input of the layer", "inputs of all layers", "choice of experts", "joining" };
     fprintf(f, "%s", kind[s->kind]);
     if (s->kind == MS_ATTENTION) { fprintf(f, " %u x %u, %u for keys and values", s->heads, s->head, s->kv_heads); if (s->rot != s->head) fprintf(f, ", %u rotated", s->rot);
         if (s->flags & MS_WINDOW) fprintf(f, ", window %u", s->window); if (s->flags & MS_FREQS) fputs(", its own frequencies", f); if (s->flags & MS_CACHE_OF) fprintf(f, ", keys and values of layer %u", s->source); if (!(s->theta > 0)) fputs(", no positions", f); if (s->flags & MS_INDEXER) fputs(", indexer", f); if (s->flags & MS_IDX_WEIGHTS) fprintf(f, " of %u weighted heads beyond %u positions", s->idx_heads, s->idx_top); if (s->gate) fprintf(f, ", a gate a %s", s->gate == MS_GATE_HEAD ? "head" : "value"); if (s->flags & MS_VALUE_NORM) fputs(", values normalized", f); if (s->flags & MS_PLAIN_QK) fputs(", no norms of queries and keys", f); if (s->flags & MS_PAIRS) fputs(", positions in pairs", f); }
     else if (s->kind == MS_GDN) { fprintf(f, " %u value and %u key heads of %u, reach %u, %s gate%s", s->heads, s->kv_heads, s->head, s->kernel, s->act == MS_SIGMOID ? "sigmoid" : "SiLU", s->flags & MS_SPLIT_IN ? ", inputs in parts" : ""); if (s->updates > 1) fprintf(f, ", %u updates a token", s->updates); if (s->value != s->head) fprintf(f, ", values of %u", s->value); if (s->flags & MS_GATE_FIRST) fputs(", gate before the norm", f); }
     else if (s->kind == MS_CONV) fprintf(f, ", reach %u", s->kernel);
+    else if (s->kind == MS_JOIN) fprintf(f, ", a token and the values before it");
     else if (s->kind == MS_INPUTS) fprintf(f, ", %u numbers each", s->width);
     else if (s->kind == MS_INPUT) fprintf(f, ", %u numbers, %s", s->width, act_name(s->act));
     else if (s->kind == MS_DENSE) fprintf(f, " %u, %s%s", s->width, act_name(s->act), s->flags & MS_NO_GATE ? ", no gate" : "");
@@ -237,5 +251,5 @@ void ms_print(const struct ms_list *l, void *file) {
     }
 }
 #ifdef MS_MAIN
-int main(int c, char **v) { int bad = 0, at = 1; static struct ms_rules r; char w[300]; const int own = c > 2 && !strcmp(v[1], "--rules"); if (own) { at = 3; if (ms_rules_read(v[2], &r, w, sizeof w)) { printf("%s\n", w); return 4; } } for (int i = at; i < c; i++) { static struct model_info m; static struct ms_list l; char e[4400]; if (mi_read(v[i], &m, e, sizeof e)) { printf("%s\n", e); bad = 2; continue; } if (ms_build_with(&m, own ? &r : NULL, &l)) bad = 3; ms_print(&l, stdout); } return bad; }
+int main(int c, char **v) { int bad = 0, at = 1; static struct ms_rules r; char w[300]; const int own = c > 2 && !strcmp(v[1], "--rules"); if (own) { at = 3; if (ms_rules_read(v[2], &r, w, sizeof w)) { printf("%s\n", w); return 4; } } for (int i = at; i < c; i++) { static struct model_info m; static struct ms_list l; char e[4400]; if (mi_read(v[i], &m, e, sizeof e)) { printf("%s\n", e); bad = 2; continue; } if (ms_build_with(&m, own ? &r : NULL, &l)) bad = 3; ms_print(&l, stdout); if (!l.why[0] && mi_draft_in(&m) == MI_DRAFT_INSIDE) { if (ms_add_draft(&m, own ? &r : NULL, &l)) printf("draft layer  %s\n", l.why); else for (uint32_t k = l.n - l.draft; k < l.n; k++) { printf("draft layer  "); one(stdout, l.step + k); puts(""); } } } return bad; }
 #endif

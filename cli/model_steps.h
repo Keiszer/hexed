@@ -11,7 +11,8 @@
 enum ms_kind { MS_GDN = 1, MS_ATTENTION, MS_EXPERTS, MS_DENSE, MS_CONV, MS_SUM, MS_ENGRAM,
                MS_INPUT /* the layer's own input of every token (model_info.in_len): act(gate x residual) times those numbers, then a matrix back */,
                MS_INPUTS /* those numbers of all layers, made from the embeddings before the first layer */,
-               MS_ROUTE /* no list from here has it: a loader may take the choice of experts out of their step (steps_gen.c) */ };
+               MS_ROUTE /* no list from here has it: a loader may take the choice of experts out of their step (steps_gen.c) */,
+               MS_JOIN /* the draft layer's first step (ms_add_draft): one matrix (nextn.eh_proj) times two rows side by side, the normalized embedding of a token and the normalized values the model ended with at the token before */ };
 enum { MS_ADD = 1,          /* y goes to the residual now */
        MS_SCALE = 2,        /* then the residual is multiplied by the layer's own factor (MI_T_OUT_SCALE) */
        MS_INDEXER = 4,      /* attention over rows an indexer picks */
@@ -61,6 +62,7 @@ struct ms_list {
     double emb_scale, softcap;                           /* factor of the embeddings; cap of the scores, 0: none */
     uint32_t in_len;                                     /* numbers every layer gets of a token besides the residual (MS_INPUT); 0: none */
     int tied;                                            /* the output matrix is the embedding table */
+    uint32_t draft;                                      /* how many of the steps, the last ones, are the draft layer's (ms_add_draft) */
     struct ms_step step[MS_MAX];
     char why[400];
 };
@@ -70,5 +72,6 @@ int  ms_rules_read(const char *text, struct ms_rules *r, char *why, size_t cap);
 int  ms_known(const char *arch); /* its rules are in the table */
 int  ms_build_with(const struct model_info *m, const struct ms_rules *r, struct ms_list *l); /* r NULL: from the table */
 int  ms_build(const struct model_info *m, struct ms_list *l); /* 0; -1: l->why says what does not fit */
+int  ms_add_draft(const struct model_info *m, const struct ms_rules *r, struct ms_list *l); /* the steps of the model's own first draft layer (MTP) behind the others: MS_JOIN, then a layer like any other. 0; -1: l is as before, l->why says why not */
 void ms_print(const struct ms_list *l, void *file);
 #endif

@@ -133,6 +133,11 @@ bool needs_table(const std::string & model) {
     return false;
 }
 
+// a draft layer behind the model's own layers, in the same file
+static bool draft_layer_in(const std::string & model) {
+    static model_info m; char err[4400]; return !model.empty() && !mi_read(model.c_str(), &m, err, sizeof err) && mi_draft_in(&m) == MI_DRAFT_INSIDE;
+}
+
 // The files made for a model often lie beside it: NAME.ts for its output layer and, for Quasar, a drafter (.df2 with its .books). Used if the settings say nothing about them, not even "".
 static void look_beside(Config & c, bool general) {
     const bool head = !c.has("two-stage"), draft = !general && !c.has("model-draft") && c.integer("draft-max") > 0; if (!c.has("model") || (!head && !draft)) return;
@@ -205,6 +210,8 @@ void fit_to_model(Config & c, const ModelFile & m, int family) {
     const long long ctx = c.integer("ctx-size", most);
     half_the_context(c); // the context may just have become smaller
     if (c.integer("predict") >= ctx) adapt("predict", ctx / 2, "the context holds " + std::to_string(ctx) + " tokens in all");
+    // on by default for files that have one; only who asks for it is told that there is none
+    if (c.has("draft-mtp") && c.values.at("draft-mtp").origin == "built-in" && (!general || !c.has("model") || !draft_layer_in(c.text("model")))) c.values.erase("draft-mtp");
     if (general) { // what only Quasar's engine program has
         if (c.integer("ubatch-size") > 8192) adapt("ubatch-size", 8192, "the universal loader reads at most 8192 tokens at a time");
         adapt("threads", 0, "the universal loader packs the weights in its own way");
@@ -216,6 +223,7 @@ void fit_to_model(Config & c, const ModelFile & m, int family) {
     }
     else {
         for (const char * k : { "cache-type-k", "cache-type-v" }) if (c.has(k) && c.text(k) == "f16") adapt(k, "q8_0", "Quasar caches keys and values in 8 bits at most");
+        if (c.has("draft-mtp") && c.flag("draft-mtp")) { c.notes.push_back("draft-mtp is ignored: the engine for Quasar cannot use its draft layer yet; a DFlash2 drafter (model-draft) works with it"); c.values.erase("draft-mtp"); }
         if (c.has("cache-rotation")) { if (c.text("cache-rotation") == "off") c.notes.push_back("cache-rotation is ignored: Quasar's cached keys are never rotated"); c.values.erase("cache-rotation"); }
     }
     // the general settings can name one file, but each belongs to one model file

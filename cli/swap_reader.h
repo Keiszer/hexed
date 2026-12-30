@@ -32,10 +32,10 @@
 #ifndef HC_APART
 #define HC_APART   "hexed-ssd" /* name of the threads: he_cores.h keeps them off the cores that watch the NPU */
 #endif
-struct sr_piece { struct sc3_ql_src src; int fd, cached; uint32_t per, which; uint8_t *to; uint64_t stride, whole; }; /* these rows of slice e * per + which belong to expert e, and go to `to` + slot * stride. whole: bytes of a slice in the file. cached: the file cannot be read past the cache */
+struct sr_piece { struct sc3_ql_src src; int fd, cached; uint32_t per, which; uint8_t *to, *spare; uint64_t stride, whole; }; /* these rows of slice e * per + which belong to expert e, and go to `to` + slot * stride, in the reserve to `spare` + place * its size. whole: bytes of a slice in the file. cached: the file cannot be read past the cache */
 struct sr_layer { uint32_t n; struct sr_piece p[SR_PIECES]; };
 struct sr {
-    struct sc3_sw_head *h; struct sr_layer *layer; uint32_t layers; int threads, up; uint32_t part; int from[SR_FILES], fd[SR_FILES], cached[SR_FILES], files; pthread_t watch, th[SR_THREADS]; sem_t jobs; _Atomic uint32_t running, stop; pthread_mutex_t m; pthread_cond_t c;
+    struct sc3_sw_head *h; struct sr_layer *layer; uint32_t layers; uint64_t spare_size; int threads, up; uint32_t part; int from[SR_FILES], fd[SR_FILES], cached[SR_FILES], files; pthread_t watch, th[SR_THREADS]; sem_t jobs; _Atomic uint32_t running, stop; pthread_mutex_t m; pthread_cond_t c;
     struct { uint32_t order, piece; } job[SC3_SW_RING * SR_PIECES]; _Atomic uint32_t put, got; struct { struct sc3_sw_order o; _Atomic uint32_t left, bad; } o[SC3_SW_RING]; uint32_t seen;
     _Atomic uint64_t bytes, read_ns, pack_ns, failed; /* for the display */
     int (*one)(struct sr *, const struct sc3_sw_order *, uint32_t piece, uint8_t **buf, size_t *room); void *user; /* a test puts its own here */
@@ -48,10 +48,12 @@ static int sr_read(int fd, int cached, uint64_t at, uint64_t n, uint8_t **buf, s
     if (cached) posix_fadvise(fd, (off_t)lo, (off_t)(hi - lo), POSIX_FADV_DONTNEED);
     *p = *buf + (at - lo); return 0;
 }
+/* where these rows of an order go */
+static uint8_t *sr_to(const struct sr *r, const struct sc3_sw_order *o, const struct sr_piece *p) { const uint32_t own = r->h->layer[o->layer].slots; return o->slot < own ? p->to + (uint64_t)o->slot * p->stride : p->spare + (uint64_t)(o->slot - own) * r->spare_size; }
 static int sr_one(struct sr *r, const struct sc3_sw_order *o, uint32_t k, uint8_t **buf, size_t *room) {
     const struct sr_piece *p = r->layer[o->layer].p + k; const uint8_t *raw; const uint64_t t0 = sr_ns();
     if (sr_read(p->fd, p->cached, p->src.at + ((uint64_t)o->expert * p->per + p->which) * p->whole, p->src.raw, buf, room, &raw)) return -1;
-    const uint64_t t1 = sr_ns(); const int bad = sc3_ql_slice(&p->src, raw, p->to + (uint64_t)o->slot * p->stride); atomic_fetch_add(&r->bytes, p->src.raw); atomic_fetch_add(&r->read_ns, t1 - t0); atomic_fetch_add(&r->pack_ns, sr_ns() - t1); return bad;
+    const uint64_t t1 = sr_ns(); const int bad = sc3_ql_slice(&p->src, raw, sr_to(r, o, p)); atomic_fetch_add(&r->bytes, p->src.raw); atomic_fetch_add(&r->read_ns, t1 - t0); atomic_fetch_add(&r->pack_ns, sr_ns() - t1); return bad;
 }
 static void sr_answer(struct sr *r, uint32_t i, int bad) { const uint32_t no = r->o[i].o.no; if (bad) atomic_fetch_add(&r->failed, 1); __atomic_store_n(r->h->done + i, no | (bad ? SC3_SW_FAILED : 0u), __ATOMIC_RELEASE); }
 static void *sr_worker(void *u) {
@@ -66,7 +68,7 @@ static void sr_look(struct sr *r) {
     const uint32_t sent = __atomic_load_n(&r->h->sent, __ATOMIC_ACQUIRE);
     while (r->seen != sent) { const uint32_t no = r->seen + 1u, i = no % SC3_SW_RING; const struct sc3_sw_order o = r->h->order[i]; if (o.no != no) return; /* not to be seen yet: look again */
         r->seen = no; r->o[i].o = o; atomic_store(&r->o[i].bad, 0);
-        if (o.layer >= r->layers || o.expert >= r->h->layer[o.layer].n || o.slot >= r->h->layer[o.layer].slots || !r->layer[o.layer].n) { sr_answer(r, i, 1); continue; }
+        if (o.layer >= r->layers || o.expert >= r->h->layer[o.layer].n || o.slot >= sc3_sw_all(r->h, r->h->layer + o.layer) || !r->layer[o.layer].n || (o.slot >= r->h->layer[o.layer].slots && !r->spare_size)) { sr_answer(r, i, 1); continue; }
         const uint32_t k = r->layer[o.layer].n; atomic_store(&r->o[i].left, k); for (uint32_t p = 0; p < k; p++) { const uint32_t j = atomic_fetch_add(&r->put, 1) % (SC3_SW_RING * SR_PIECES); r->job[j].order = i; r->job[j].piece = p; sem_post(&r->jobs); } }
 }
 static void *sr_watch(void *u) {
@@ -95,6 +97,8 @@ static int sr_add(struct sr *r, uint32_t layer, const char *name, uint32_t per, 
     for (; parts > 1u; parts--) { uint32_t k = 0; for (; k < parts; k++) { struct sr_piece *q = y->p + y->n + k; uint64_t out; *q = p; if (sc3_ql_rows(&src, k, parts, &q->src, &out)) break; q->to = to + out; } if (k == parts) { y->n += parts; return 0; } }
     y->p[y->n++] = p; return 0;
 }
+/* the same rows in the reserve, whose places have `size` bytes each: the pieces a layer has got since it had `from` go to `spare` as they go to `to`. For every matrix after its sr_add() */
+static void sr_reserve(struct sr *r, uint32_t layer, uint32_t from, const uint8_t *to, uint8_t *spare, uint64_t size) { r->spare_size = size; for (uint32_t k = from; k < r->layer[layer].n; k++) { struct sr_piece *p = r->layer[layer].p + k; p->spare = spare + (p->to - to); } }
 static int sr_start(struct sr *r, int threads) {
     if (threads < 1) threads = 1; if (threads > SR_THREADS) threads = SR_THREADS; if (sem_init(&r->jobs, 0, 0)) return -1; pthread_mutex_init(&r->m, NULL); pthread_cond_init(&r->c, NULL); r->seen = r->h->sent;
     while (r->threads < threads && !pthread_create(r->th + r->threads, NULL, sr_worker, r)) r->threads++;

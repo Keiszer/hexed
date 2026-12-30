@@ -24,6 +24,15 @@ static inline HVX_Vector mac_qf(HVX_Vector acc, HVX_Vector v, HVX_Vector s) {
 }
 static inline int float_mode(uint32_t m) { return m == 701u || m == 702u; }
 static inline uint32_t strip_bytes(uint32_t mode, uint32_t K) { return K / 32u * sc3_qk_tile_bytes(mode); }
+/* Strips of b bytes in a slot. With an odd number of 256-column blocks those of some formats end inside a vector: then each begins at the next one, and the kernel gets them one by one */
+static inline uint32_t slot_step(uint32_t b) { return (b + 127u) & ~127u; }
+static inline bool load(dma_ring *r, uint8_t *slot, uint64_t w, uint32_t b, uint32_t n) {
+    return b % 128u && n > 1u ? gg_push2d(r, (dma_addr_t)(uintptr_t)slot, (dma_addr_t)w, b, b, slot_step(b), n) : gg_push(r, (dma_addr_t)(uintptr_t)slot, (dma_addr_t)w, n * b);
+}
+static inline void strips(uint32_t mode, const uint8_t *w, const uint8_t *act, uint32_t K, uint32_t n, HVX_Vector *out) {
+    const uint32_t b = strip_bytes(mode, K); if (b % 128u == 0u) { sc3_qk_strips(mode, w, act, K, n, out); return; }
+    for (uint32_t i = 0; i < n; i++) sc3_qk_strips(mode, w + i * slot_step(b), act, K, 1u, out + i);
+}
 
 int sc3_moea_plan(const struct sc3_moea_size *z, uint32_t vtcm_size, struct sc3_moea_map *m) {
     memset(m, 0, sizeof(*m));
@@ -125,6 +134,11 @@ static struct matrix mat_of(const struct sc3_moea *j, uint32_t ph, uint32_t i) {
     }
     return a;
 }
+#ifdef SC3_STEPS
+#define SINGLE(j) (j)->single
+#else
+#define SINGLE(j) 0
+#endif
 static inline uint32_t share(uint32_t strips, uint32_t tid) { return strips * tid / NT; }
 static struct piece step(const struct sc3_moea *j, uint32_t tid, struct walk *k) {
     struct piece p = { 0, 0, 0 };
@@ -132,11 +146,10 @@ static struct piece step(const struct sc3_moea *j, uint32_t tid, struct walk *k)
         const struct matrix a = mat_of(j, k->ph, k->mat);
         const uint32_t s0 = share(a.R / 32u, tid) + k->at, s1 = share(a.R / 32u, tid + 1u), b = strip_bytes(a.mode, a.K);
         if (s0 >= s1) continue;
-        uint32_t per = (j->m.slot < XFER ? j->m.slot : XFER) / b;
+        uint32_t per = (j->m.slot < XFER ? j->m.slot : XFER) / slot_step(b);
         if (per > PER_MAX) per = PER_MAX;
-        /* The plan made a slot at least one strip. With an odd number of 256-column blocks the strips of some formats end
-         * inside a vector, and the next one would start there: such strips each get their own slot. */
-        if (per == 0u || b % 128u) per = 1u;
+        /* The plan made a slot at least one strip. Short ones one at a time, 8 to 11 KB, are used up faster than the next arrive. */
+        if (per == 0u || (b % 128u && (SINGLE(j) || slot_step(b) >> 16))) per = 1u; /* load() counts a row in 16 bits */
         p.mat = k->mat; p.first = s0; p.n = s1 - s0 < per ? s1 - s0 : per;
         k->at += p.n;
         break;
@@ -159,7 +172,7 @@ static int stream(struct sc3_moea *j, dma_ring *r, uint32_t tid, HVX_Vector *acc
             if (p.n == 0u) { more = 0; break; }
             const struct matrix a = mat_of(j, j->phase, p.mat);
             const uint32_t b = strip_bytes(a.mode, a.K);
-            if (!gg_push(r, (dma_addr_t)(uintptr_t)(slots + (pushed % j->m.depth) * j->m.slot), (dma_addr_t)(a.w + (uint64_t)p.first * b), p.n * b))
+            if (!load(r, slots + (pushed % j->m.depth) * j->m.slot, a.w + (uint64_t)p.first * b, b, p.n))
                 return drained(r, -41);
             pushed++;
         }
@@ -171,11 +184,11 @@ static int stream(struct sc3_moea *j, dma_ring *r, uint32_t tid, HVX_Vector *acc
         popped++;
         if (j->phase == SC3_MOEA_PH_GU) {
             const uint32_t role = (a.e == j->z.topk ? SC3_MOEA_SH_GATE : SC3_MOEA_GATE) + a.up;
-            sc3_qk_strips(a.mode, w, j->vtcm + j->m.act_x[role], a.K, p.n, (HVX_Vector *)(gu_of(j, a.e, a.up) + p.first * 32u));
+            strips(a.mode, w, j->vtcm + j->m.act_x[role], a.K, p.n, (HVX_Vector *)(gu_of(j, a.e, a.up) + p.first * 32u));
             continue;
         }
         const uint32_t q0 = p.first - share(a.R / 32u, tid);
-        sc3_qk_strips(a.mode, w, act_h(j, a.e), a.K, p.n, o);
+        strips(a.mode, w, act_h(j, a.e), a.K, p.n, o);
         const HVX_Vector wgt = splat_sf(a.e == j->z.topk ? j->g : j->wgt[a.e]); /* the shared expert comes last */
         for (uint32_t q = 0; q < p.n; q++) acc[q0 + q] = mac_qf(acc[q0 + q], o[q], wgt);
     }
@@ -292,7 +305,7 @@ static int all(struct sc3_moea *j, dma_ring *r, uint32_t tid) {
 #define FILL() while (more && pushed < popped + j->m.depth) { \
         struct piece p = step(j, tid, &in); if (!p.n && in.ph == SC3_MOEA_PH_GU) { in = (struct walk){ 0, 0, SC3_MOEA_PH_DOWN }; p = step(j, tid, &in); } if (!p.n) { more = 0; break; } \
         const struct matrix a = mat_of(j, in.ph, p.mat); const uint32_t b = strip_bytes(a.mode, a.K); \
-        if (!gg_push(r, (dma_addr_t)(uintptr_t)(slots + (pushed % j->m.depth) * j->m.slot), (dma_addr_t)(a.w + (uint64_t)p.first * b), p.n * b)) return all_fail(j, r, -41); pushed++; }
+        if (!load(r, slots + (pushed % j->m.depth) * j->m.slot, a.w + (uint64_t)p.first * b, b, p.n)) return all_fail(j, r, -41); pushed++; }
     if (j->ch.pick && (rc = choose(j, r, tid)) != 0) return all_fail(j, r, rc);
     FILL();
     if (!j->ch.pick && ((rc = stage_x(j, tid)) != 0 || (rc = meet(j, 0)) != 0)) return all_fail(j, r, rc);
@@ -309,8 +322,8 @@ static int all(struct sc3_moea *j, dma_ring *r, uint32_t tid) {
         if (!p.n) break;
         const struct matrix a = mat_of(j, done.ph, p.mat); const uint8_t *w = slots + (popped % j->m.depth) * j->m.slot;
         if (gg_pop_timeout(r, DMA_US) <= 0) return all_fail(j, r, -41);
-        if (done.ph == SC3_MOEA_PH_GU) sc3_qk_strips(a.mode, w, j->vtcm + j->m.act_x[SC3_MOEA_GATE + a.up], a.K, p.n, (HVX_Vector *)(gu_of(j, a.e, a.up) + p.first * 32u));
-        else { sc3_qk_strips(a.mode, w, act_h(j, a.e), a.K, p.n, o); const HVX_Vector wgt = splat_sf(j->wgt[a.e]); for (uint32_t q = 0; q < p.n; q++) acc[p.first - s0 + q] = mac_qf(acc[p.first - s0 + q], o[q], wgt); }
+        if (done.ph == SC3_MOEA_PH_GU) strips(a.mode, w, j->vtcm + j->m.act_x[SC3_MOEA_GATE + a.up], a.K, p.n, (HVX_Vector *)(gu_of(j, a.e, a.up) + p.first * 32u));
+        else { strips(a.mode, w, act_h(j, a.e), a.K, p.n, o); const HVX_Vector wgt = splat_sf(j->wgt[a.e]); for (uint32_t q = 0; q < p.n; q++) acc[p.first - s0 + q] = mac_qf(acc[p.first - s0 + q], o[q], wgt); }
         popped++; FILL(); /* the slot is free only now */
     }
 #undef FILL

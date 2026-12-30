@@ -102,6 +102,7 @@ Faster writing by guessing ahead: [drafting.md](drafting.md).
 |---|---|---|---|---|
 | `-md, --model-draft` | `model-draft` |  |  | drafter's file (.df2, with its .books beside it): a small second model guesses tokens, the model checks them; faster for most texts, the same probabilities. Not set: the one that lies beside the model, if there is one; "": none |
 | `--draft-text` | `draft-text` | `false` |  | guess from the conversation itself: text that comes again is written faster; needs no second model, and is always on with one |
+| `--draft-mtp` | `draft-mtp` | `true` |  | guess with the draft layer (MTP) that some model files hold, such as Qwen3.8-27B: faster writing, reading about 3 % slower, more memory by that layer's size; needs no second file, and guesses from the conversation, too. Without effect if the file has none, and with Quasar |
 | `--draft-max` | `draft-max` | `5` | 0 to 7 | most tokens guessed at a time; 0: no drafting |
 
 Drafting works with Quasar only.

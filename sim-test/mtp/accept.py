@@ -19,5 +19,5 @@ for n,q in ASK.items():
     m=re.findall(r'draft acceptance = [\d.]+ \( *(\d+) accepted / *(\d+) generated\), mean len = +([\d.]+)',new); print(f"{n}: {r['usage']['completion_tokens']} tokens, {time.time()-t:.0f} s; "+(f"{m[-1][0]} of {m[-1][1]} guesses stayed, {m[-1][2]} tokens a step" if m else 'NO DRAFTS') if 'usage' in r else str(r)[:300],flush=True)
     z=re.findall(r'#gen drafts = +(\d+).*#acc rate/pos = \(([^)]*)\)',new); all_=z[-1] if z else all_
 if all_:
-    p=[float(x) for x in all_[1].split(',')]; print(f'{all_[0]} steps in all; all guesses up to this one stay:',' '.join(f'{i+1}: {x*100:.1f} %' for i,x in enumerate(p))+'; tokens a step with so many:',' '.join(f'{1+sum(p[:i+1]):.2f}' for i in range(len(p))))
+    r=[float(x) for x in all_[1].split(',')]; print(f'{all_[0]} steps in all; all guesses up to this one stay:',' '.join(f'{i+1}: {x*100:.1f} %' for i,x in enumerate(r))+'; tokens a step with so many:',' '.join(f'{1+sum(r[:i+1]):.2f}' for i in range(len(r))))
 end(0)

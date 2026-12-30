@@ -1,10 +1,10 @@
-"""serve_check.py DIR MODEL [draft]: two engines get the same requests; one keeps its conversation, the other forgets it before every request. The answers must be the same tokens.
-draft: the first one guesses tokens from the text, too, which must change nothing."""
+"""serve_check.py DIR MODEL [draft|mtp]: two engines get the same requests; one keeps its conversation, the other forgets it before every request. The answers must be the same tokens.
+draft: the first one guesses tokens from the text, too, which must change nothing. mtp: the draft layer in the model's file guesses, too, and has to see every token that stays with the values before it."""
 import os, random, re, socket, struct, subprocess, sys
-D, M = sys.argv[1:3]; DRAFT = 'draft' in sys.argv[3:]; LOG = '.draft.log' if DRAFT else '.log'; READY, FAILED, READING, TOKENS, DONE, LOADING = 2, 3, 4, 5, 6, 1; GEN, CANCEL, FORGET, QUIT = 32, 33, 34, 35; R = random.Random(7); id_ = 0
+D, M = sys.argv[1:3]; MTP = 'mtp' in sys.argv[3:]; DRAFT = MTP or 'draft' in sys.argv[3:]; LOG = '.mtp.log' if MTP else '.draft.log' if DRAFT else '.log'; READY, FAILED, READING, TOKENS, DONE, LOADING = 2, 3, 4, 5, 6, 1; GEN, CANCEL, FORGET, QUIT = 32, 33, 34, 35; R = random.Random(7); id_ = 0
 class Engine:
     def __init__(s, more=()):
-        s.a, b = socket.socketpair(); s.p = subprocess.Popen([D+'/hexed-engine', '--model', M, '--ctx-size', '4096', '--conversations', '2', '--ubatch-size', '256', '--ram-headroom', '0', *more], env={**os.environ, **({'MOCK_REPEAT': '1'} if DRAFT else {}), 'HEXED_ENGINE_FD': str(b.fileno())}, pass_fds=[b.fileno()], stdout=open(D+"/"+os.path.basename(M)+(LOG if more or not DRAFT else ".plain.log"),"w")); b.close(); s.load = 0
+        s.a, b = socket.socketpair(); s.p = subprocess.Popen([D+'/hexed-engine', '--model', M, '--ctx-size', '4096', '--conversations', '2', '--ubatch-size', '256', '--ram-headroom', '0', *more], env={**os.environ, **({'MOCK_REPEAT': '1'} if DRAFT else {}), 'HEXED_ENGINE_FD': str(b.fileno())}, pass_fds=[b.fileno()], stdout=open(D+"/"+os.path.basename(M)+(LOG if more or not DRAFT else LOG+".plain"),"w")); b.close(); s.load = 0
         while True:
             t, _, d = s.get()
             if t == LOADING: s.load = max(s.load, struct.unpack('II', d)[0]); continue
@@ -28,7 +28,7 @@ class Engine:
             if t == READING: reads += 1; cancel == 'reading' and reads == 1 and s.send(CANCEL, id_)
             if t == TOKENS: out += struct.unpack(f'{len(d)//4}I', d); cancel == 'answer' and len(out) == 3 and s.send(CANCEL, id_)
             if t == DONE: return out, struct.unpack('4I2d', d[:32]), d[32:]
-a, b = Engine(('--draft-text', '--draft-max', '7') if DRAFT else ()), Engine(); assert a.ready[0] == 1 and a.ready[2] == 4096 and a.ready[3] == 1 and a.load > 0, (a.ready, a.load); bad = kept = 0
+a, b = Engine(('--draft-mtp' if MTP else '--draft-text', '--draft-max', '7') if DRAFT else ()), Engine(); assert a.ready[0] == 1 and a.ready[2] == 4096 and a.ready[3] == 1 and a.load > 0, (a.ready, a.load); bad = kept = 0
 ids = lambda n: [R.randrange(1000, 20000) for _ in range(n)]
 START, HEAD = 900, ids(400); conv = [START]+HEAD+[START]+ids(700)
 for r in range(60):
@@ -53,6 +53,10 @@ if len(full) != 7: print('DIFFERENT at the full context', len(full))
 for e in (a, b): e.send(QUIT, 0); bad += e.p.wait(20) != 0
 g = [re.match(r'GUESSES (\d+) of (\d+)', l) for l in open(D+'/'+os.path.basename(M)+LOG)]; g = [(int(x[1]), int(x[2])) for x in g if x]; stay, made = sum(x for x, _ in g), sum(y for _, y in g)
 if DRAFT and (stay < 100 or made-stay < 50): bad += 1; print('too few guesses to say anything')
-if DRAFT and 'draft-text is left out' in getattr(a, 'note', ''): bad += 1; print('no guesses with this library')
+if DRAFT and 'left out' in getattr(a, 'note', ''): bad += 1; print('no guesses with this library')
+if MTP:
+    t = open(D+'/'+os.path.basename(M)+LOG).read(); own = re.findall(r"draft layer's (\d+) of (\d+)", t); n = re.search(r'draft layer: (\d+) rows, (\d+) without the values before them, (\d+) with wrong ones, (\d+) times tokens missing, (\d+) scores from', t); n = [int(x) for x in n.groups()] if n else [0]*5
+    good = sum(int(x) for x, _ in own), sum(int(y) for _, y in own); print(f'the draft layer: {good[0]} of {good[1]} stayed; {n[0]} rows, {n[1]} without the values before them, {n[2]} wrong, {n[3]} missing, {n[4]} wrong scores')
+    if good[0] < 100 or not n[0] or n[1] > 70 or n[2] or n[3] or n[4]: bad += 1; print('DIFFERENT for the draft layer')
 if DRAFT: print(f'{made} guesses, {stay} stayed')
 print('ALL SAME' if not bad else f'{bad} bad', f'60 requests, {kept} tokens kept', os.path.basename(M))

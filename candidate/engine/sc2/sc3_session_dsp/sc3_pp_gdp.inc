@@ -18,7 +18,7 @@ static void dp_conv(const struct sc3_ppdp *o, uint32_t u) {
     const size_t to = u < H ? (size_t)(r - 1u) * o->ys + u * 128u : (size_t)(j / H) * o->ys + (unit ? (H + j % H) * 128u : 2u * H * 128u + j % H * 64u);
     HVX_Vector w[4][2], p[3][2]; const HVX_Vector zero = Q6_V_vzero(), *gt = (const HVX_Vector *)o->vtcm, t2 = Q6_Vh_vsub_VhVh(zero, gt[2]);
     for (uint32_t i = 0; i < 2u; i++) { for (uint32_t k = 0; k < 4u; k++) { const HVX_Vector *c = (const HVX_Vector *)(o->taps + (size_t)k * C + ch) + 2u * i; w[k][i] = i < n ? pack(c[0], c[1]) : zero; }
-        for (uint32_t k = 0; k < 3u; k++) { const HVX_Vector *c = (const HVX_Vector *)(o->ring + (size_t)k * C + ch) + 2u * i; p[k][i] = i >= n ? zero : o->hist ? ((const HVX_Vector *)(o->hist + (size_t)k * C + ch))[i] : pack(c[0], c[1]); } }
+        for (uint32_t k = 0; k < 3u; k++) { p[k][i] = i >= n ? zero : o->hist ? ((const HVX_Vector *)(o->hist + (size_t)k * C + ch))[i] : ((const HVX_Vector *)(o->ring + (size_t)k * C + ch))[i]; } }
     if (o->keep) for (uint32_t k = 0; k < 3u; k++) for (uint32_t i = 0; i < n; i++) ((HVX_Vector *)(o->keep + (size_t)k * C + ch))[i] = p[k][i];
     uint32_t a = 0, b = 1, c = 2; /* oldest to newest */
     for (uint32_t t = 0; t < o->M; t++) { const HVX_Vector *x = (const HVX_Vector *)(o->x + (size_t)t * o->xs + ch); HVX_Vector *y = (HVX_Vector *)(o->y + (size_t)t * r * o->ys + to), s[2];
@@ -28,7 +28,7 @@ static void dp_conv(const struct sc3_ppdp *o, uint32_t u) {
         if (unit) { HVX_Vector q = squares(s); for (uint32_t k = 64u; k >= 4u; k /= 2u) q = ADD(q, Q6_V_vror_VR(q, k)); q = scales(q, o->eps); s[0] = times(s[0], q); s[1] = times(s[1], q); }
         y[0] = s[0]; if (n > 1u) y[1] = s[1]; { const uint32_t q = a; a = b; b = c; c = q; } }
     if (o->keep) return;
-    const uint32_t od[3] = { a, b, c }; for (uint32_t k = 0; k < 3u; k++) for (uint32_t i = 0; i < n; i++) { const HVX_VectorPair q = wide(p[od[k]][i]); HVX_Vector *d = (HVX_Vector *)(o->ring + (size_t)k * C + ch) + 2u * i; d[0] = Q6_V_lo_W(q); d[1] = Q6_V_hi_W(q); }
+    const uint32_t od[3] = { a, b, c }; for (uint32_t k = 0; k < 3u; k++) for (uint32_t i = 0; i < n; i++) ((HVX_Vector *)(o->ring + (size_t)k * C + ch))[i] = p[od[k]][i];
 }
 /* 32 updates of all heads */
 static void dp_coef(const struct sc3_ppdp *o, uint32_t c) {
@@ -53,10 +53,10 @@ static void dp_finish(const struct sc3_ppdp *o, uint32_t t, uint32_t tid) {
 /* The instruction has 16 bits for the way from row to row, too few here, but there are as many rows as threads */
 _Static_assert(SC3_PPL_HVX == 7u, "four rows of taps and three of history");
 void sc3_ppdp_near(struct sc3_ppdp *o, uint32_t tid) {
+    if (tid == SC3_PPL_HVX && o->norm) { l2f(o->dt, 128u, 128u, 1u); l2f(o->a, 128u, 128u, 1u); l2f(o->norm, 256u, 256u, o->H); } /* the eighth thread has no row: the small weights, which came vector by vector */
     if (tid >= SC3_PPL_HVX) return;
     const uint32_t C = SC3_PPDP_C(o->H, o->r); atomic_fetch_or_explicit(&o->near, 1u << tid, memory_order_relaxed);
-    if (tid >= 4u && o->hist) { l2f(o->hist + (size_t)(tid - 4u) * C, 128u, 128u, C / 64u); return; }
-    l2f(tid < 4u ? o->taps + (size_t)tid * C : o->ring + (size_t)(tid - 4u) * C, 128u, 128u, C / 32u);
+    if (tid < 4u) l2f(o->taps + (size_t)tid * C, 128u, 128u, C / 32u); else l2f((o->hist ? o->hist : o->ring) + (size_t)(tid - 4u) * C, 128u, 128u, C / 64u);
 }
 int sc3_ppdp_poll(struct sc3_ppdp *o, uint32_t tid) {
     if (tid >= SC3_PPL_HVX) return 2;

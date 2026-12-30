@@ -29,6 +29,7 @@ const std::vector<Setting> & settings() {
         { "table", {}, Type::Path, nullptr, 0, 0, none, MODEL_COMMANDS, true, nullptr, "engram table, only for models with engram layers and only if it is not found by itself" },
         { "model-draft", { "-md", "--draft-model" }, Type::Path, nullptr, 0, 0, none, SERVE, true, nullptr, "drafter's file (.df2, with its .books beside it): a small second model guesses tokens, the model checks them; faster for most texts, the same probabilities. Not set: the one that lies beside the model, if there is one; \"\": none" },
         { "draft-text", {}, Type::Flag, "false", 0, 0, none, SERVE, true, nullptr, "guess from the conversation itself: text that comes again is written faster; needs no second model, and is always on with one" },
+        { "draft-mtp", {}, Type::Flag, "true", 0, 0, none, SERVE, true, nullptr, "guess with the draft layer (MTP) that some model files hold, such as Qwen3.8-27B: faster writing, reading about 3 % slower, more memory by that layer's size; needs no second file, and guesses from the conversation, too. Without effect if the file has none, and with Quasar" },
         { "draft-max", { "--draft", "--draft-n" }, Type::Int, "5", 0, 7, none, SERVE, true, nullptr, "most tokens guessed at a time; 0: no drafting" },
         { "two-stage", {}, Type::Path, nullptr, 0, 0, none, SERVE, true, nullptr, "small matrix of the output layer (.ts), made for exactly one model file: scores only the tokens that can matter, about 1 ms less for every token written. hexed brew --two-stage makes it. Not set: the one that lies beside the model, if there is one; \"\": none. Used when top-k, plus the window of a repetition penalty, is 128 or less, or when only min-p cuts" },
         { "alias", { "-a" }, Type::Text, nullptr, 0, 0, none, SERVE, true, nullptr, "model name in the API; otherwise the file name without .gguf" },
@@ -466,7 +467,7 @@ static bool can_be_saved(const Setting & s) { // nothing secret and nothing that
 }
 // What belongs to a model and not to the machine or the server.
 static bool of_a_model(const std::string & name) {
-    static const std::set<std::string> all = { "table", "alias", "ctx-size", "predict", "ubatch-size", "cache-type-k", "cache-type-v", "cache-rotation", "compact", "sessions", "expert-ram", "model-draft", "draft-text", "draft-max", "two-stage",
+    static const std::set<std::string> all = { "table", "alias", "ctx-size", "predict", "ubatch-size", "cache-type-k", "cache-type-v", "cache-rotation", "compact", "sessions", "expert-ram", "model-draft", "draft-text", "draft-mtp", "draft-max", "two-stage",
         "temp", "top-p", "top-k", "min-p", "repeat-penalty", "repeat-last-n", "presence-penalty", "seed", "reasoning-effort", "chat-template-file", "chat-template-kwargs" };
     return all.count(name) != 0;
 }

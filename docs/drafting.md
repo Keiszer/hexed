@@ -42,6 +42,19 @@ Without a drafter, on the X2 Elite with the processor limited to 2.8 GHz (one pa
 | Story, 700 tokens | 40.8 | 40.8 |
 | Maths, 700 tokens | 43.9 | 40.6 |
 
+## With the model's own draft layer: `--draft-mtp`
+
+Some model files hold a draft layer (MTP, multi-token prediction) behind their last layer, made by the model's own makers to guess the next tokens: Qwen3.8-27B does. hexed loads it and guesses with it. It needs no second file.
+
+- **On by default** for files that have such a layer; `--no-draft-mtp` or `--draft-max 0` turns it off. If hexed does not know that kind of layer, a note says so and the model runs as before.
+- **Memory:** the layer itself and its keys and values, about 0.4 GB with Qwen3.8-27B at 32,768 tokens.
+- **Guesses:** up to `--draft-max`. hexed times a check and a guess at the start and learns during an answer how often the first, second ... guess stays, and guesses only as many as pay. Where the conversation repeats itself, the guesses come from there (`--draft-text` is part of it).
+- **Speed on the X2 Elite,** Qwen3.8-27B, one load, answers of 160 tokens: code 7.5 -> 8.3 tokens/s, a story 7.6 -> 8.5, an explanation 7.6 -> 8.7. Each guess goes through the whole output matrix (7.6 of its 11.8 ms).
+- **Texts:** a guess stays only if the model picks the same token itself. With Qwen3.8 the texts still part from those without guesses after some 100 to 200 characters, because the NPU rounds differently for one token than for several; neither text is the more accurate one.
+- **Reading:** the layer has to see every token of the prompt, too: 3.1 % more time, measured with 9,223 tokens.
+- **How good the guesses are,** measured with llama.cpp on the processor, Qwen3.8-27B in IQ4_XS, three texts: 1.68, 2.05, 2.24 and 2.38 tokens a step with 1 to 4 guesses.
+- **Not yet:** Quasar's own draft layer, which works on four streams; draft heads in files of their own; several draft layers in a row.
+
 ## Setup
 
 hexed needs two files with the same name in one folder. Neither is a GGUF:
@@ -114,6 +127,7 @@ before it loads anything else. Drafters of other kinds (DFlash 1, DSpark, EAGLE,
 |---|---|---|
 | `--model-draft FILE`, `-md` | none | the drafter's `.df2` file; drafting is off without it |
 | `--draft-text` | off | guess from the conversation itself, without a drafter |
+| `--draft-mtp` | on | guess with the draft layer in the model's own file, and from the conversation |
 | `--draft-max N` | 5 | most tokens guessed at a time, 0 to 7; 0 turns drafting off. Passages from the conversation itself: up to 7 |
 
 **Recommended: leave `draft-max` at 5.** hexed decides at every step how far to guess, by how sure the drafter is: the first guess

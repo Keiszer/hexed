@@ -63,7 +63,7 @@ __attribute__((noinline)) static int sc3_steps_chosen(struct sc3_ctx *c, uint32_
 static int sc3_steps_pick(void *v) {
     const struct sc3_steps_choice *u = (const struct sc3_steps_choice *)v; const uint32_t d[3] = { SC3_STEPS_FIRST(u->g), u->g->up_desc, u->g->down_desc }; int rc = sc3_steps_choose(u); const uint32_t *lies = u->ids; if (rc) return rc;
 #ifdef SC3_SWAP
-    uint32_t at[32]; if ((rc = sc3_sw_places(&u->c->sw, u->layer, u->ids, u->g->used, at)) != 0) return rc;
+    uint32_t at[32]; if ((rc = sc3_exp_places(u->c, u->layer, u->ids, u->g->used, at)) != 0) return rc;
     lies = at; /* the others wait meanwhile: what is missing comes from the file */
 #endif
     return sc3_steps_slices(u->c, d, &u->g->stride_gate, lies, u->wg, u->g->used);
@@ -73,12 +73,12 @@ static int sc3_steps_pick(void *v) {
 /* What an SC3_STEP_ROUTE leaves for the experts' step of the same row: what they read [L] in halves, ids and weights a token [k] */
 struct sc3_steps_kept { __fp16 *x; uint32_t *ids; float *wg; };
 static struct sc3_steps_kept sc3_steps_kept_at(struct sc3_ctx *c, uint32_t area, uint32_t cap, uint32_t L, uint32_t k) { struct sc3_steps_kept t; t.x = (__fp16 *)SC3_S_PTR(c, SC3_STEPS_KEPT_OFF(c->hdr, area)); t.ids = (uint32_t *)(t.x + (size_t)cap * L); t.wg = (float *)((uint8_t *)t.ids + (((size_t)cap * k * 4u + 127u) & ~(size_t)127u)); return t; }
-#ifdef SC3_SWAP /* what is missing of the chosen experts comes from the file while the steps before theirs run: all of a token's, of a batch's as many as find a place. at: room for n + 1 numbers. Bit 27: nothing ahead, for comparisons. Every choice forgets what a request that broke off had asked for. Not inlined, for its stack */
+#ifdef SC3_SWAP /* what is missing of the chosen experts comes from the file while the steps before theirs run: all of a token's, of a batch's as many as find a place. at: room for n + 1 numbers. Bit 27: nothing ahead, bit 28 of a batch: without the reserve, for comparisons. Every choice forgets what a request that broke off had asked for. Not inlined, for its stack */
 __attribute__((noinline)) static int sc3_steps_ask(struct sc3_ctx *c, uint32_t index, const uint32_t *ids, uint32_t k, uint32_t M, uint32_t n, uint32_t *at) {
     c->sw.asked = 0u; sc3_sw_drop(&c->sw); if (c->steps_half >> 27 & 1u || !sc3_sw_on(&c->sw, index)) return 0;
     if (M == 1u) return sc3_sw_early(&c->sw, index, ids, k);
     if (M <= SC3_EXP_EACH && !(c->steps_half >> 15 & 1u)) return 0; /* they go one after the other */
-    memset(at, 0, (n + 1u) * 4u); for (size_t i = 0; i < (size_t)M * k; i++) at[ids[i] + 1u]++;
+    c->sw.no_spare = c->steps_half >> 28 & 1u; memset(at, 0, (n + 1u) * 4u); for (size_t i = 0; i < (size_t)M * k; i++) at[ids[i] + 1u]++;
     for (uint32_t e = 0; e < n; e++) at[e + 1u] += at[e];
     return sc3_sw_begin_early(&c->sw, index, at);
 }
@@ -122,7 +122,7 @@ __attribute__((noinline)) static int sc3_steps_each(struct sc3_ctx *c, uint32_t 
     const struct sc3_exp_layer *g = sc3_steps_exp_of(c, index); const uint32_t k = g->used; struct sc3_steps_places one = *b; int rc;
     for (uint32_t t = 0; t < M; t++) { const uint32_t *lies = ids + (size_t)t * k;
 #ifdef SC3_SWAP
-        uint32_t places[32]; if ((rc = sc3_sw_places(&c->sw, index, lies, k, places)) != 0) return rc;
+        uint32_t places[32]; if ((rc = sc3_exp_places(c, index, lies, k, places)) != 0) return rc;
         lies = places;
 #endif
         one.x = b->x + (size_t)t * W; if (!sum) one.y = b->y + (size_t)t * W;
@@ -175,7 +175,8 @@ static int sc3_exps_fetch(void *who, uint32_t p, uint64_t w[3]) {
     struct sc3_exps_file *f = who; struct sc3_ctx *c = f->c; const uint32_t e = c->pps.pass[p].e; uint32_t slot = 0u; int rc = sc3_sw_try(&c->sw, f->index, e, &slot); if (rc == SC3_SW_E_FULL && f->held) rc = 1;
     if (rc == 1) { const uint64_t n = SC3_SW_NOW(); if (!f->since) f->since = n; return n - f->since > SC3_SW_WAIT ? SC3_SW_E_LATE : 1; } if (rc) return rc;
     if (f->since) { const uint64_t t = SC3_SW_NOW() - f->since; c->sw.h->waits++; c->sw.h->waited += t; c->steps_t[47] += (uint32_t)t; f->since = 0u; }
-    for (uint32_t m = f->first; m < 3u; m++) if ((rc = sc3_moe_slice_va(c, f->d[m], (uint64_t)slot * f->stride[m], &w[m])) != 0) return rc;
+    const uint32_t own = c->sw.h->layer[f->index].slots; if (slot >= own) { struct sc3_desc t[3] = { *f->d[0], *f->d[1], *f->d[2] }; struct sc3_desc *const u[3] = { t, t + 1, t + 2 }; sc3_exp_spare(c, slot - own, f->stride, !f->first, u); for (uint32_t m = f->first; m < 3u; m++) if ((rc = sc3_moe_slice_va(c, u[m], 0u, &w[m])) != 0) return rc; }
+    else for (uint32_t m = f->first; m < 3u; m++) if ((rc = sc3_moe_slice_va(c, f->d[m], (uint64_t)slot * f->stride[m], &w[m])) != 0) return rc;
     f->held++; return 0;
 }
 static void sc3_exps_spent(void *who, uint32_t p) { struct sc3_exps_file *f = who; const struct sc3_pps *o = &f->c->pps; f->held--; if (p + 1u == o->np || o->pass[p + 1u].e != o->pass[p].e) sc3_sw_past(&f->c->sw, f->index, o->pass[p].e); }
@@ -228,7 +229,7 @@ static int sc3_steps_exp(struct sc3_ctx *c, uint32_t index, const struct sc3_ste
     for (size_t i = 0; i < (size_t)M * k; i++) at[ids[i] + 1u]++;
     if (M == 1u) { c->steps_t[0] += (uint32_t)(HAP_perf_get_qtimer_count() - t0); const uint32_t *lies = ids;
 #ifdef SC3_SWAP
-        uint32_t places[32]; if ((rc = sc3_sw_places(&c->sw, index, ids, k, places)) != 0) return rc;
+        uint32_t places[32]; if ((rc = sc3_exp_places(c, index, ids, k, places)) != 0) return rc;
         lies = places;
 #endif
         if ((rc = sc3_steps_stream(c, b, d3, &g->stride_gate, lies, wg, k, g->act, g->own, NULL)) != 1) {
@@ -243,7 +244,8 @@ static int sc3_steps_exp(struct sc3_ctx *c, uint32_t index, const struct sc3_ste
         return rc; }
     for (uint32_t e = 0; e < N; e++) at[e + 1u] += at[e]; /* at[e]: the first place of expert e; while sorting, its next one */
 #ifdef SC3_SWAP
-    const int sw = sc3_sw_on(&c->sw, index); if (sw && !sc3_sw_begun(&c->sw, index)) sc3_sw_begin(&c->sw, index, at);
+    const int sw = sc3_sw_on(&c->sw, index); if (sw && !sc3_sw_begun(&c->sw, index)) { c->sw.no_spare = c->steps_half >> 28 & 1u; sc3_sw_begin(&c->sw, index, at); }
+    const uint32_t own_slots = sw ? c->sw.h->layer[index].slots : N;
 #define SC3_EXPS_FILE sw
 #define SC3_EXP_LEAVE(rc) do { if (sw) sc3_sw_end(&c->sw, index); return rc; } while (0)
 #else
@@ -264,7 +266,11 @@ static int sc3_steps_exp(struct sc3_ctx *c, uint32_t index, const struct sc3_ste
         if (sw && (rc = sc3_sw_next(&c->sw, index, e, &lies)) != 0) SC3_EXP_LEAVE(rc);
         SC3_EXP_T(47);
 #endif
-        const __fp16 *in = M == 1u ? b->x : x; struct sc3_desc dg = D[SC3_STEPS_FIRST(g)], du = D[g->up_desc], dd = D[g->down_desc]; dg.blob_off += lies * g->stride_gate; du.blob_off += lies * g->stride_up; dd.blob_off += lies * g->stride_down;
+        const __fp16 *in = M == 1u ? b->x : x; struct sc3_desc dg = D[SC3_STEPS_FIRST(g)], du = D[g->up_desc], dd = D[g->down_desc];
+#ifdef SC3_SWAP
+        if (lies >= own_slots) { const uint32_t z[3] = { g->stride_gate, g->stride_up, g->stride_down }; struct sc3_desc *const u[3] = { &dg, &du, &dd }; const int gate = g->gate_desc != SC3_STEP_NO_NORM; sc3_exp_spare(c, lies - own_slots, z, gate, u); if (!gate) dg = du; } else
+#endif
+        { dg.blob_off += lies * g->stride_gate; du.blob_off += lies * g->stride_up; dd.blob_off += lies * g->stride_down; }
         if (M > 1u && (rc = sc3_steps_rows(c, SC3_PPC_TAKE, W, n, b->x, x, list + p, NULL, NULL)) != 0) SC3_EXP_LEAVE(rc);
         SC3_EXP_T(42); if ((rc = sc3_steps_gated(c, b, &dg, &du, in, ga, up, n, g->act, g->own)) != 0) SC3_EXP_LEAVE(rc);
         SC3_EXP_T(43); if ((rc = sc3_steps_mat_at(c, b, &dd, up, dn, n, 0)) != 0) SC3_EXP_LEAVE(rc);

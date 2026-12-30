@@ -69,6 +69,7 @@ struct sc3_moea {
     uint32_t bare;      /* 1: no gates, only up and down; act 3 (SC3_ACT_RELU2) of up x by itself. gate and mode[SC3_MOEA_GATE] are those of up. Only with sc3_moea_all */
 #endif
     atomic_int err; atomic_uint met[5]; uint64_t t[6]; /* the first error; threads that arrived at each meeting; when the last thread was through STAGE, GU, SWIGLU, DOWN, and the router's matrix and the choice, in ticks */
+    uint32_t single;    /* 1, for tests: strips that end inside a vector one a transfer, as before */
     uint32_t own;       /* rows of gate and up that are not padding, a multiple of 32; 0: all. The others are zeros, which nobody loads */
     const __fp16 *xh;   /* NULL, or x in halves: the threads widen it to x */
     struct sc3_moea_choice ch;

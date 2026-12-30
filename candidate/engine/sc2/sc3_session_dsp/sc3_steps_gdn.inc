@@ -9,6 +9,9 @@ static int sc3_steps_gdn_share(struct sc3_ctx *c, uint32_t kind, dma_ring *r, ui
     int rc;
 #ifdef SC3_STEPS_MULTI
     if (kind == 61u && c->dp) { while ((rc = sc3_ppdp_poll(&c->ppdp, tid)) == 1) { SC3_YIELD(); } return rc < 0 ? rc : 0; }
+#ifdef SC3_PP_SMALL
+    if (kind == 62u && c->dp) { while ((rc = sc3_dpb_poll(&c->dpb, r, tid)) == 1) { SC3_YIELD(); } return rc < 0 ? rc : 0; }
+#endif
 #endif
     if (kind == 61u) { while ((rc = sc3_ppd_poll(&c->ppd, tid)) == 1) { SC3_YIELD(); } return rc < 0 ? rc : 0; }
     struct sc3_ppg *o = &c->ppl.u.st; const int hmx = tid == SC3_PPG_HVX; int z = 0;
@@ -26,8 +29,8 @@ __attribute__((used)) static const char sc3_steps_mark[] = SC3_STEPS_MARK;
 /* DeltaProduct, several updates of the state a token (struct sc3_gdnx_more, sc3_pp_gdp.h): the same steps. Work area for cap tokens: q, k and v as they come [H (128 + 192 r)], the gate [H 64], beta and alpha,
  * then the rows by updates [r][H 320], the state step's result [H 64] and what the output matrix reads [H 64], all in halves; beta and decay in floats, and the threads' near memory */
 _Static_assert(SC3_STEPS_GDP_COEF(33) == SC3_PPD_COEF_B(33) && SC3_PPG_NEAR_B == 12288u && SC3_PPDP_C(24, 3) == 24u * (128u + 3u * 192u) && SC3_PPDP_ROW(24) == 24u * 320u, "the loader's sum is the step's");
-#define SC3_STEPS_GDP_WAS(c) ((c)->steps_half >> 17 & 1u) /* that bit, for tests: a token takes the way of batches around its state step */
-static int sc3_steps_gdp_phase(struct sc3_ctx *c, uint32_t what) { struct sc3_ppdp *o = &c->ppdp; int rc; o->what = what; if (sc3_main_hvx_enter(c) != 0) return -38; rc = sc3_ppdp_reset(o); if (!rc && what == SC3_PPDP_FINISH && o->M == 1u && !SC3_STEPS_GDP_WAS(c)) { while (sc3_ppdp_poll(o, 0u) == 1) ; sc3_main_hvx_exit(c); return 0; } /* one token is one unit: no thread needs waking for it */
+#define SC3_STEPS_GDP_WAS(c) ((c)->steps_half >> 17 & 1u) /* that bit, for tests: the state step of a token as before sc3_pp_gdn_rows.h, by the way of a few tokens */
+static int sc3_steps_gdp_phase(struct sc3_ctx *c, uint32_t what) { struct sc3_ppdp *o = &c->ppdp; int rc; o->what = what; if (sc3_main_hvx_enter(c) != 0) return -38; rc = sc3_ppdp_reset(o); if (!rc && what == SC3_PPDP_FINISH && o->M == 1u) { while (sc3_ppdp_poll(o, 0u) == 1) ; sc3_main_hvx_exit(c); return 0; } /* one token is one unit: no thread needs waking for it */
     sc3_main_hvx_exit(c); if (rc) return rc; c->dp = 1u; rc = sc3_tok_phase(c, 61u); c->dp = 0u; return rc; }
 /* not inlined, as sc3_steps_route */ __attribute__((noinline)) static int sc3_steps_gdp(struct sc3_ctx *c, const struct sc3_gdnx_layer *g, const struct sc3_gdnx_more *m, const struct sc3_steps_places *b, uint8_t *work, uint32_t pos, uint32_t M, uint32_t cap) {
     const struct sc3_desc *D = c->hdr->desc; const uint32_t H = g->heads, r = m->updates, C = SC3_PPDP_C(H, r), Z = H * 64u, G = H * 128u, Y = SC3_PPDP_ROW(H), bs = SC3_STEPS_ROW(D[g->ba_desc].R), W = sc3_steps_width(c); const uint8_t *w = c->arena_base[g->w_arena]; uint8_t *st = c->arena_base[g->state_arena]; int rc;
@@ -37,15 +40,15 @@ static int sc3_steps_gdp_phase(struct sc3_ctx *c, uint32_t what) { struct sc3_pp
     /* tokens that may be taken back, or have been: by the short way, as many at a time as one list has room for. In a check every part finds the lists of the parts before it, and the state stays */
     struct sc3_steps_undo *u; uint32_t keep; if ((rc = sc3_steps_kept(c, g->state_arena, g->undo_off, pos, M, &u, &keep)) != 0) return rc;
     const uint32_t per = SC3_STEPS_UNDO_PER(r), nl = SC3_STEPS_UNDO_LISTS(r), side = u && u->n ? u->side ^ 1u : 0u, parts = c->check || keep; __fp16 *const rows = (__fp16 *)(u + 1); struct sc3_gdn_lazy *const lists = (struct sc3_gdn_lazy *)(rows + (3u + SC3_STEPS_CHECK_M) * (size_t)C), *const next = lists + side * nl, *const past = lists + (side ^ 1u) * nl;
-    const int few = parts || (SC3_PPG_SMALL(M * r) && !SC3_STEPS_GDP_WAS(c)); /* only states move by DMA then; the cache, empty when a request begins, never holds one */
+    const int few = parts || SC3_PPG_SMALL(M * r); /* only states move by DMA then; the cache, empty when a request begins, never holds one */
 #elif defined(SC3_PP_SMALL)
-    const int few = SC3_PPG_SMALL(M * r) && !SC3_STEPS_GDP_WAS(c); /* only states move by DMA then; the cache, empty when a request begins, never holds one */
+    const uint32_t parts = 0u; const int few = SC3_PPG_SMALL(M * r); /* only states move by DMA then; the cache, empty when a request begins, never holds one */
 #else
     const int few = 0;
 #endif
     uint64_t t0 = HAP_perf_get_qtimer_count(), t1;
 #define DP_T(k) (t1 = HAP_perf_get_qtimer_count(), c->steps_t[34u + (k)] += M == 1u ? (uint32_t)(t1 - t0) : 0u, t0 = t1)
-    struct sc3_ppdp *o = &c->ppdp; memset(o, 0, sizeof *o); o->vtcm = c->vtcm_base; o->M = M; o->H = H; o->r = r; o->x = x; o->xs = C; o->y = y; o->ys = Y; o->taps = (const float *)(w + g->taps_off); o->ring = (float *)(st + g->ring_off); memcpy(&o->eps, &g->eps_bits, 4);
+    struct sc3_ppdp *o = &c->ppdp; memset(o, 0, sizeof *o); o->vtcm = c->vtcm_base; o->M = M; o->H = H; o->r = r; o->x = x; o->xs = C; o->y = y; o->ys = Y; o->taps = (const float *)(w + g->taps_off); o->ring = (__fp16 *)(st + g->ring_off) /* in halves; the place has room for floats */; memcpy(&o->eps, &g->eps_bits, 4);
 #ifdef SC3_STEPS_UNDOES
     if (u && u->n) o->hist = rows + (size_t)keep * C; if (c->check) o->keep = rows;
 #endif
@@ -55,6 +58,11 @@ static int sc3_steps_gdp_phase(struct sc3_ctx *c, uint32_t what) { struct sc3_pp
     if (few && M * r <= 32u) { if ((rc = sc3_steps_gdp_phase(c, SC3_PPDP_ALONG)) != 0) return rc; }
     else if ((rc = sc3_steps_gdp_phase(c, SC3_PPDP_COEF)) != 0 || (rc = sc3_steps_gdp_phase(c, SC3_PPDP_CONV)) != 0) return rc; /* decay first: what it refuses leaves the history alone */
     DP_T(1); if (!few) sc3_ppl_flush(); /* the state step moves rows and states by DMA */
+#ifdef SC3_PP_SMALL
+    if (few && !parts && M == 1u && r <= SC3_DPB_MOST && !SC3_STEPS_GDP_WAS(c)) { struct sc3_dpb *t = &c->dpb; t->vtcm = c->vtcm_base; t->n = r; t->heads = H; t->vt = 2u; t->state = (float *)(st + g->state_off); t->k = y + G; t->q = y + (size_t)(r - 1u) * Y; t->v = y + 2u * G; t->qs = Y; t->beta = beta; t->d = d; t->out = s;
+      if ((rc = sc3_dpb_reset(t, c->vtcm_size)) != 0) return rc; c->dp = 1u; rc = sc3_tok_phase(c, 62u); c->dp = 0u; if (rc) return rc; }
+    else
+#endif
 #ifdef SC3_STEPS_UNDOES
     if (parts) for (uint32_t i = 0, at = 0; at < M; i++, at += per) { struct sc3_ppg *t = &c->ppl.u.st; const uint32_t n = (M - at < per ? M - at : per) * r; memset(t, 0, sizeof *t);
         float *be = (float *)near, *de = be + 1024; for (uint32_t h = 0; h < H; h++) for (uint32_t k = 0; k < n; k++) { const uint32_t v = at * r + k, e = v / 32u * 1024u + h * 32u + v % 32u; be[h * 32u + k] = beta[e]; de[h * 32u + k] = d[e]; }
