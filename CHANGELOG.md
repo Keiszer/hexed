@@ -4,9 +4,12 @@ Earlier history is not published.
 
 ## Not in a release yet
 
+- Each model has a settings file of its own (`configs/models`), with the options you last gave it; `--config NAME` picks
+  one. A new model starts with hexed's defaults: model settings in `config.json` only count for the model named there.
+  Run on the 8 Elite; this version has not been run on the X2 Elite's NPU.
 - Each engine process gets a processor core of its own, from the next slower kind if the fastest has too few. This
   repairs the loss of about 1 % with drafting on the 8 Elite (in the releases so far, `HEXED_CORES=4-7` avoids it).
-- Models with experts that do not fit in memory can read some from the SSD (`--expert-ram`; X2 Elite, not Quasar), and
+- Models with experts that do not fit in memory can read some from the SSD (`--expert-ram`; not Quasar), and
   `hexed brew MODEL.gguf --repack` writes a copy that reads them faster.
 - The short output layer (`--two-stage`) works with all models whose width fits, not only Quasar, with `top-k` up to
   128, and `hexed brew MODEL.gguf --two-stage` makes its file.

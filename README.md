@@ -65,8 +65,8 @@ enough. The whole way, with every check: **[docs/setup.md](docs/setup.md)**.
 | `hexed grimoire` or `config` | Shows the settings and where each comes from, or creates the config file. |
 
 Where there are two names, both do the same. `~/hexed/hexed-room here ...` first [makes room in memory](docs/setup.md#making-room-at-launch). `hexed help COMMAND` lists the options; most are named
-as in llama.cpp. Every setting can also stand in a config file, and hexed remembers
-what it was last started with: [docs/config.md](docs/config.md).
+as in llama.cpp. Every setting can also stand in a config file, and each model has a settings
+file of its own: [docs/config.md](docs/config.md).
 
 ## Build
 

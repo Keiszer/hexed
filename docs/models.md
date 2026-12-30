@@ -68,7 +68,7 @@ Limits:
   a model whose layers are split over files has only been tested on the processor.
 - Reading prompts in batches needs tensor widths that are multiples of 256; otherwise prompts go one token at a time.
 
-A model with experts that does not fit in memory can read part of them from the SSD (X2 Elite, not Quasar;
+A model with experts that does not fit in memory can read part of them from the SSD (not Quasar;
 [tuning.md](tuning.md#experts-read-from-the-ssd)).
 
 ## The attention cache

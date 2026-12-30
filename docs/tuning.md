@@ -84,11 +84,14 @@ Not measured on the 8 Elite.
 ## Experts read from the SSD
 
 A model with experts that does not fit in memory can keep part of them on the SSD (`expert-ram`, [config.md](config.md);
-X2 Elite, not for Quasar). `auto`, the default, keeps all in memory if it can, after asking other programs for idle
+not for Quasar). `auto`, the default, keeps all in memory if it can, after asking other programs for idle
 memory for at most 20 seconds. It is much slower: LFM2.5-24B with 5.85 of 12.07 GB of experts in memory wrote 13 to 16
 tokens a second on short questions and about 9 after a prompt of 8,800 tokens, against 54.7 and 44.6 with all of them in
 memory. `hexed brew MODEL.gguf --repack` writes a copy of the model that reads experts faster; the speeds here are with
 such a copy.
+
+Those figures are from the X2 Elite. On the 8 Elite (AYN Odin 3, single runs), LFM2.5-24B IQ3_M with 7.9 of 12.1 GB of
+experts in memory read 7,819 tokens at 557 tokens a second and wrote 9 to 11. `--repack` has not been checked there.
 
 ## Heat and battery
 

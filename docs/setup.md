@@ -184,9 +184,10 @@ hexed everywhere -m MODEL.gguf --port 9000
 
 `hexed status` shows what is running, `hexed stop` ends it.
 
-**Settings.** hexed remembers what `here` and `everywhere` were last started with, so the next time `hexed here` is enough; `--fresh`
-leaves that out. Keys and everything that loosens the protection are never remembered. `hexed config init -m MODEL.gguf` writes model
-and table into the config file; `hexed config` shows what is in force and where it comes from. All settings: [config.md](config.md).
+**Settings.** Each model has a settings file of its own in `configs/models`, made when it has first been loaded. Options you give at a
+start are saved there, and the model loaded last is loaded again, so the next time `hexed here` is enough; `--fresh` leaves the file
+out. Keys and everything that loosens the protection are never saved. A new model starts with hexed's defaults, not with model settings
+from `config.json`. `hexed config init -m MODEL.gguf` writes model and table into the config file; `hexed config` shows what is in force and where it comes from. All settings: [config.md](config.md).
 For longer conversations set `"ctx-size"` there, 131072 for example; Pi takes it over by itself. Settings for long contexts and speed: [tuning.md](tuning.md).
 The API key lies in `~/.config/hexed/api-key`.
 
