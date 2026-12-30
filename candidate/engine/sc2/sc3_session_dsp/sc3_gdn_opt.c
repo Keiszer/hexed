@@ -360,14 +360,20 @@ __attribute__((noinline)) void sc3_gdn_lazy_fold(HVX_Vector *M, struct sc3_gdn_l
 }
 __attribute__((noinline)) void sc3_gdn_lazy_step(const HVX_Vector *M, struct sc3_gdn_lazy *z, const float *qh, const float *kh, const float *vh, float g, float beta, float *oh, uint32_t h) {
     const uint32_t n = z->n; const float dec = elem_exp2_f32(g * 1.4426950408889634f), D = FMUL(z->d[h], dec); const struct vec4 k = vec4_of(kh), q = vec4_of(qh);
-    HVX_Vector A[4], B[4], s[16], t[16]; float w[32] __attribute__((aligned(128)));
+    HVX_Vector A[4], B[4], s[16]; float w[32] __attribute__((aligned(128)));
     z->d[h] = D; for (uint32_t j = 0; j < n; j++) z->c[h][j] = FMUL(z->c[h][j], dec);
     const HVX_Vector *m = M; const HVX_Vector dv = splat_sf(D), bv = splat_sf(beta);
     for (uint32_t j = 0; j < 4u; j++) { /* the stored state times k and q, 32 rows at a time */
         HVX_Vector x[2], y[2];
-        for (uint32_t e = 0; e < 2u; e++, m += 64) {
-            for (uint32_t i = 0; i < 16u; i++) { s[i] = SF(dot4(m + 4u * i, &k)); t[i] = SF(dot4(m + 4u * i, &q)); }
-            x[e] = tree16(s); y[e] = tree16(t); }
+        for (uint32_t e = 0; e < 2u; e++) {
+            HVX_Vector f[4], p[4];
+            for (uint32_t i = 0; i < 4u; i++, m += 16) { /* four rows side by side, the first two steps of tree16 with them: their sums fill the packets of the products */
+                HVX_Vector a[4], b[4];
+                #pragma unroll
+                for (uint32_t u = 0; u < 4u; u++) { const HVX_Vector *w4 = m + 4u * u; a[u] = SF(dot4(w4, &k)); b[u] = SF(dot4(w4, &q)); }
+                f[i] = pair_sum(pair_sum(a[0], a[1]), pair_sum(a[2], a[3])); p[i] = pair_sum(pair_sum(b[0], b[1]), pair_sum(b[2], b[3]));
+            }
+            x[e] = pair_sum(pair_sum(f[0], f[1]), pair_sum(f[2], f[3])); y[e] = pair_sum(pair_sum(p[0], p[1]), pair_sum(p[2], p[3])); }
         A[j] = SF(MUL(pair_sum(x[0], x[1]), dv)); B[j] = SF(MUL(pair_sum(y[0], y[1]), dv)); /* sums over a loop stay in sf: a qf32 zero, as at the start of a text, swallows small numbers */
     }
     /* k_j . k in lanes 0 to 7, k_j . q in 8 to 15, and k . q in lane 15: the list has at most 7 tokens here */
