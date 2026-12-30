@@ -34,8 +34,9 @@ volatile sig_atomic_t stopped = 0;
 void on_stop(int) { stopped = 1; }
 
 struct Matrix { // a tensor of the model, mapped
-    std::string name; ggml_type type = GGML_TYPE_COUNT; int64_t cols = 0, rows = 0; const uint8_t * p = nullptr; size_t row_bytes = 0;
-    void read(int64_t r, float * to) const { const uint8_t * q = p + (size_t) r * row_bytes; if (type == GGML_TYPE_F32) memcpy(to, q, (size_t) cols * 4); else ggml_get_type_traits(type)->to_float(q, to, cols); }
+    std::string name; ggml_type type = GGML_TYPE_COUNT; int64_t cols = 0, rows = 0, wide = 0; // wide: with zeros behind the columns, a multiple of 32
+    const uint8_t * p = nullptr; size_t row_bytes = 0;
+    void read(int64_t r, float * to) const { std::fill(to + cols, to + wide, 0.f); const uint8_t * q = p + (size_t) r * row_bytes; if (type == GGML_TYPE_F32) memcpy(to, q, (size_t) cols * 4); else ggml_get_type_traits(type)->to_float(q, to, cols); }
 };
 struct Model {
     std::vector<std::pair<void *, size_t>> maps; std::map<std::string, Matrix> all;
@@ -46,7 +47,7 @@ struct Model {
             void * at = mmap(nullptr, (size_t) s.st_size, PROT_READ, MAP_PRIVATE, f, 0); close(f); if (at == MAP_FAILED) refuse("cannot map " + printable(path)); maps.push_back({ at, (size_t) s.st_size });
             for (const char * n : { "output.weight", "token_embd.weight", "output_norm.weight", "token_embd_norm.weight", "output_hc_norm.weight" }) {
                 const ggml_tensor * t = ggml_get_tensor(m.get(), n); const int64_t i = gguf_find_tensor(g.get(), n); if (!t || i < 0) continue;
-                Matrix x; x.name = n; x.type = t->type; x.cols = t->ne[0]; x.rows = t->ne[1] * t->ne[2] * t->ne[3]; x.row_bytes = ggml_row_size(t->type, t->ne[0]); const size_t off = gguf_get_data_offset(g.get()) + gguf_get_tensor_offset(g.get(), i);
+                Matrix x; x.name = n; x.type = t->type; x.cols = t->ne[0]; x.rows = t->ne[1] * t->ne[2] * t->ne[3]; x.row_bytes = ggml_row_size(t->type, t->ne[0]); x.wide = (x.cols + 31) / 32 * 32; const size_t off = gguf_get_data_offset(g.get()) + gguf_get_tensor_offset(g.get(), i);
                 if (off > (size_t) s.st_size || (size_t) x.rows * x.row_bytes > (size_t) s.st_size - off) refuse(printable(path) + " ends before its " + n); if (x.type != GGML_TYPE_F32 && !ggml_get_type_traits(x.type)->to_float) refuse(std::string("cannot read ") + n + " in the format " + ggml_type_name(x.type), UNSUPPORTED);
                 x.p = (const uint8_t *) at + off; all.emplace(n, x); } }
     }
@@ -72,8 +73,9 @@ void orthonormal(Floats & x, int64_t m, int64_t n) { // rows of n; twice, for th
 }
 // the directions, a row each, orthonormal: first the strongest of (W g)' (W g), then all others, mixed evenly
 Floats directions(const Matrix & w, const Floats & g) {
-    const int64_t K = w.cols, every = std::max<int64_t>(1, w.rows / 32768), rows = w.rows / every; Floats G((size_t) (K * K), 0.f);
-    #pragma omp parallel
+    const int64_t K = w.wide, every = std::max<int64_t>(1, w.rows / 32768), rows = w.rows / every; Floats G((size_t) (K * K), 0.f);
+    const int most = (int) std::max<int64_t>(1, std::min<int64_t>(omp_get_max_threads(), 2000000000 / (K * K * 4))); // each has a sum of its own, 268 MB at 8,192
+    #pragma omp parallel num_threads(most)
     { constexpr int64_t B = 256; Floats a((size_t) (B * K)), t((size_t) (K * B)), own((size_t) (K * K), 0.f), y((size_t) (64 * K));
       #pragma omp for schedule(dynamic, 1)
       for (int64_t b = 0; b < rows / B; b++) { if (stopped) continue; for (int64_t i = 0; i < B; i++) { w.read((b * B + i) * every, &a[(size_t) (i * K)]); for (int64_t k = 0; k < K; k++) t[(size_t) (k * B + i)] = a[(size_t) (i * K + k)] * g[(size_t) k]; }
@@ -136,21 +138,25 @@ struct Unfinished { std::string path; ~Unfinished() { if (!path.empty()) unlink(
 
 int brew_head(const HeadJob & job) {
     const Model m(job.parts); const Matrix * w = m.find({ "output.weight", "token_embd.weight" }), * norm = m.find({ "output_norm.weight", "token_embd_norm.weight", "output_hc_norm.weight" });
-    if (!w) refuse("this model has no output matrix that hexed knows", UNSUPPORTED); if (!norm || norm->cols * norm->rows % w->cols) refuse("this model has no last norm that hexed knows", UNSUPPORTED);
-    const int64_t K = w->cols, N = w->rows;
-    if (K % 256 || K < 512 || K > (int64_t) SC3_TS_WIDE || N % STRIP || N / STRIP > 65535 || (uint64_t) N * 2 < sizeof(sc3_ts_out)) refuse("the short output layer needs a width that is a multiple of 256, up to " + num(SC3_TS_WIDE) + ", and between 33,376 and 2,097,120 tokens in steps of 32; this model has " + num(K) + " and " + num(N), UNSUPPORTED);
-    const uint32_t n8 = (uint32_t) STRONG, n2 = (uint32_t) (K - STRONG), ps = SC3_TS_P_STRIP((uint32_t) K), as = SC3_TS_A_STRIP(n8, 0u, n2); const auto page = [](uint64_t n) { return (n + 4095) / 4096 * 4096; };
+    if (!w) refuse("this model has no output matrix that hexed knows", UNSUPPORTED); if (norm && norm->cols * norm->rows % w->cols) norm = nullptr;
+    // The engine fills a width up to a multiple of 256 with zeros, so P takes as many inputs. Directions: only as many as the model has, in steps of 32
+    const int64_t K = w->wide, N = w->rows, own = w->cols; const uint32_t inputs = (uint32_t) ((own + 255) / 256 * 256);
+    if (N % STRIP || N / STRIP > 65535 || own > (int64_t) SC3_TS_WIDE) refuse("hexed runs models of up to " + num(SC3_TS_WIDE) + " numbers a token and 2,097,120 tokens in steps of 32; this model has " + num(own) + " and " + num(N), UNSUPPORTED);
+    if ((uint64_t) N * 4 < sizeof(sc3_ts_out) || K < STRONG + STRIP) refuse("the output layer of this model is so small that a short one would save nothing: this model has " + num(own) + " and " + num(N) + " tokens", UNSUPPORTED);
+    const uint32_t n8 = (uint32_t) STRONG, n2 = (uint32_t) (K - STRONG), ps = SC3_TS_P_STRIP(inputs), as = SC3_TS_A_STRIP(n8, 0u, n2); const auto page = [](uint64_t n) { return (n + 4095) / 4096 * 4096; };
     const uint64_t po = 4096, ao = page(po + (uint64_t) (K / STRIP) * ps), bytes = page(ao + (uint64_t) (N / STRIP) * as);
-    printf("output layer: %lld tokens x %lld, %s (%s)\n  %s: %s, read for every token instead of the whole matrix, and up to 512 of its %lld strips\n", (long long) N, (long long) K, gigabytes((uint64_t) N * w->row_bytes).c_str(), ggml_type_name(w->type), printable(job.out).c_str(), gigabytes(bytes).c_str(), (long long) (N / STRIP)); fflush(stdout); if (job.dry) return OK;
+    printf("output layer: %lld tokens x %lld, %s (%s)\n  %s: %s, read for every token instead of the whole matrix, and up to 512 of its %lld strips\n", (long long) N, (long long) own, gigabytes((uint64_t) N * w->row_bytes).c_str(), ggml_type_name(w->type), printable(job.out).c_str(), gigabytes(bytes).c_str(), (long long) (N / STRIP)); fflush(stdout); if (job.dry) return OK;
     struct stat st; if (lstat(job.out.c_str(), &st) == 0) refuse(printable(job.out) + " is there already; it was not changed. Name another with --out");
     const std::string dir = job.out.find('/') == std::string::npos ? "." : job.out.substr(0, job.out.rfind('/') + 1); struct statvfs vf; if (statvfs(dir.c_str(), &vf)) refuse("cannot use the folder " + printable(dir) + ": " + strerror(errno)); const uint64_t room = (uint64_t) vf.f_bavail * vf.f_frsize, need = bytes + 5000000000ull; if (room < need) refuse("not enough room: " + gigabytes(need) + " needed, 5 GB of it to stay free; " + gigabytes(room) + " are free");
     struct sigaction sa = {}; sa.sa_handler = on_stop; sigaction(SIGINT, &sa, nullptr); sigaction(SIGTERM, &sa, nullptr); omp_set_num_threads(job.threads); const auto t0 = std::chrono::steady_clock::now(); const auto check = [] { if (stopped) refuse("stopped; nothing was kept", INTERRUPTED); };
 
     // no input so small that dividing by it blows up what is rounded
     Floats g((size_t) K, 0.f); { std::string why; cpu_set_t may, fast; const bool known = !sched_getaffinity(0, sizeof may, &may); const int n = fast_cores(&fast); if (known && n > 1) sched_setaffinity(0, sizeof fast, &fast);
-        std::vector<double> q = measured(job.parts, K, n > 1 ? std::min(n, job.threads) : job.threads, why); if (known) sched_setaffinity(0, sizeof may, &may); check();
+        std::vector<double> q = measured(job.parts, own, n > 1 ? std::min(n, job.threads) : job.threads, why); if (known) sched_setaffinity(0, sizeof may, &may); check();
         if (q.empty()) { fprintf(stderr, "hexed: this model cannot be run for a moment to see how large its last values are (%s). The strengths of its last norm are used instead: every answer stays right, but the short output layer may help less\n", why.c_str());
-            Floats r((size_t) norm->cols); q.assign((size_t) K, 0.); int64_t at = 0; for (int64_t i = 0; i < norm->rows; i++) { norm->read(i, r.data()); for (float v : r) q[(size_t) (at++ % K)] += (double) v * v; } for (double & v : q) v /= (double) (at / K); }
+            q.assign((size_t) own, norm ? 0. : 1.);
+            if (norm) { Floats r((size_t) norm->wide); int64_t at = 0; for (int64_t i = 0; i < norm->rows; i++) { norm->read(i, r.data()); for (int64_t k = 0; k < norm->cols; k++) q[(size_t) (at++ % own)] += (double) r[(size_t) k] * r[(size_t) k]; } for (double & v : q) v /= (double) (at / own); } }
+        q.resize((size_t) K, 0.);
         double all = 0; for (double v : q) all += v; if (!(all > 0) || !std::isfinite(all)) refuse("the model's last values are empty or damaged"); const double least = .05 * std::sqrt(all / (double) K); for (int64_t k = 0; k < K; k++) g[(size_t) k] = (float) std::max(std::sqrt(q[(size_t) k]), least); }
     const Floats u = directions(*w, g); check();
     Floats in(u.size()), of(u.size()); for (int64_t j = 0; j < K; j++) for (int64_t k = 0; k < K; k++) { in[(size_t) (j * K + k)] = u[(size_t) (j * K + k)] / g[(size_t) k]; of[(size_t) (j * K + k)] = u[(size_t) (j * K + k)] * g[(size_t) k]; }
@@ -163,7 +169,7 @@ int brew_head(const HeadJob & job) {
     #pragma omp parallel
     { Floats a((size_t) (STRIP * K)), y((size_t) (STRIP * K)); std::vector<uint8_t> q((size_t) (STRIP * K));
       #pragma omp for schedule(static)
-      for (int64_t s = 0; s < K / STRIP; s++) { uint8_t * to = o + po + (uint64_t) s * ps; for (int64_t i = 0; i < STRIP; i++) { const float v = rounded(&in[(size_t) ((s * STRIP + i) * K)], K, 8, &q[(size_t) (i * K)]); memcpy(to + 4 * i, &v, 4); for (int64_t k = 0; k < K; k++) to[128 + k / 4 * 128 + i * 4 + k % 4] = q[(size_t) (i * K + k)]; } }
+      for (int64_t s = 0; s < K / STRIP; s++) { uint8_t * to = o + po + (uint64_t) s * ps; for (int64_t i = 0; i < STRIP; i++) { const float v = rounded(&in[(size_t) ((s * STRIP + i) * K)], K, 8, &q[(size_t) (i * K)]); memcpy(to + 4 * i, &v, 4); for (int64_t k = 0; k < (int64_t) inputs; k++) to[128 + k / 4 * 128 + i * 4 + k % 4] = k < K ? q[(size_t) (i * K + k)] : 128; } }
       #pragma omp for schedule(dynamic, 8)
       for (int64_t s = 0; s < N / STRIP; s++) { if (stopped) continue; try { uint8_t * to = o + ao + (uint64_t) s * as; memset(to, 0, as);
           for (int64_t i = 0; i < STRIP; i++) w->read(s * STRIP + i, &a[(size_t) (i * K)]); products(a.data(), STRIP, of.data(), K, K, y.data());
@@ -172,7 +178,7 @@ int brew_head(const HeadJob & job) {
       } catch (const std::exception & x) {
           #pragma omp critical
           wrong = x.what(); } } }
-    sc3_ts_file h = {}; h.magic = SC3_TS_MAGIC; h.version = 1; h.vocab = (uint32_t) N; h.K = (uint32_t) K; h.cols = (uint32_t) K; h.n8 = n8; h.n2 = n2; h.bytes = bytes; h.p_off = po; h.a_off = ao; h.p_strip = ps; h.a_strip = as; const uint64_t tag = ts_model_tag(job.model.c_str()); static_assert(sizeof h <= TS_TAG_AT, "the fingerprint lies behind the header"); memcpy(o, &h, sizeof h); memcpy(o + TS_TAG_AT, &tag, 8);
+    sc3_ts_file h = {}; h.magic = SC3_TS_MAGIC; h.version = 1; h.vocab = (uint32_t) N; h.K = inputs; h.cols = (uint32_t) K; h.n8 = n8; h.n2 = n2; h.bytes = bytes; h.p_off = po; h.a_off = ao; h.p_strip = ps; h.a_strip = as; const uint64_t tag = ts_model_tag(job.model.c_str()); static_assert(sizeof h <= TS_TAG_AT, "the fingerprint lies behind the header"); memcpy(o, &h, sizeof h); memcpy(o + TS_TAG_AT, &tag, 8);
     const bool bad = msync(o, bytes, MS_SYNC) != 0; munmap(o, bytes); const bool bad2 = fsync(f) != 0; close(f); check(); if (!wrong.empty()) refuse(wrong); if (bad || bad2) refuse("cannot write the result to the disk"); if (!tag) refuse("cannot read " + printable(job.model) + " for its fingerprint");
     if (syscall(SYS_renameat2, AT_FDCWD, part.path.c_str(), AT_FDCWD, job.out.c_str(), RENAME_NOREPLACE)) refuse("cannot finish " + printable(job.out) + ": " + strerror(errno)); part.path.clear();
     const auto folder = [](const std::string & p) { char b[PATH_MAX]; const size_t e = p.rfind('/'); const std::string f = e == std::string::npos ? "." : p.substr(0, e + 1); return std::string(realpath(f.c_str(), b) ? b : f.c_str()); }; const bool beside = folder(job.out) == folder(job.model);

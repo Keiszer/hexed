@@ -12,7 +12,8 @@ struct sc3_ts_file { uint32_t magic, version, vocab, K, cols, n8, n4, n2; uint64
 #define SC3_TS_ROWS 8u
 #define SC3_TS_K    512u  /* candidates at most */
 #define SC3_TS_TOP  256u  /* the guard's place at most: so many of the best have to be certain */
-#define SC3_TS_WIDE 4096u /* the widest model, and the most directions */
+#define SC3_TS_WIDE 8192u /* the widest model, and the most directions */
+#define SC3_TS_EIGHT 4096u /* directions with 8 bits at most */
 /* what the caller gets, for every row: the strips with exact scores and the scores, falling into the order in which they were asked for */
 struct sc3_ts_out { uint32_t n, certain; float th, left, err, best; uint32_t top /* the first token of the best score */, us[6] /* ticks by phase, in row 0 */, pad[19]; uint16_t strip[SC3_TS_K]; float v[SC3_TS_K][32]; };
 #endif

@@ -34,10 +34,11 @@ static int sc3_steps_parts(struct sc3_ctx *c, const struct sc3_exp_layer *g, con
 #define SC3_EXP_INDEX
 #define SC3_EXP_LAYER_IS(i)
 #endif
-struct sc3_steps_choice { struct sc3_ctx *c; const struct sc3_exp_layer *g; SC3_EXP_LAYER const float *bias, *times; float *s; uint32_t *ids; float *wg; };
+struct sc3_steps_choice { struct sc3_ctx *c; const struct sc3_exp_layer *g; SC3_EXP_LAYER const float *bias, *times; float *s; uint32_t *ids; float *wg; uint32_t every; };
+#define SC3_EXP_EVERY_OF(c, M) ((c)->steps_half >> ((M) == 1u ? 16u : 14u) & 1u ? SC3_EXP_EVERY : 0u) /* these bits, for tests: the probability of every expert */
 #define SC3_EXP_T(k) do { const uint64_t t1_ = HAP_perf_get_qtimer_count(); if (M > 1u) c->steps_t[k] += (uint32_t)(t1_ - tb); tb = t1_; } while (0) /* the parts of a batch */
 static int sc3_steps_choose(const struct sc3_steps_choice *u) {
-    const struct sc3_exp_layer *g = u->g; const int rc = sc3_exp_route(u->s, u->bias, g->n, g->used, g->gating, u->ids, u->wg); if (rc) return rc == -45 ? -55 : rc;
+    const struct sc3_exp_layer *g = u->g; const int rc = sc3_exp_route(u->s, u->bias, g->n, g->used, g->gating | u->every, u->ids, u->wg); if (rc) return rc == -45 ? -55 : rc;
     if (u->times) for (uint32_t j = 0; j < g->used; j++) u->wg[j] *= u->times[u->ids[j]];
     return 0;
 }
@@ -46,8 +47,8 @@ static int sc3_steps_picks_share(struct sc3_ctx *c, uint32_t tid) {
     struct sc3_steps_picks *j = &c->picks; const uint32_t k = j->g->used; int rc; if (tid >= j->places) return 0;
     float *s = j->room + (size_t)tid * j->wide;
     for (uint32_t t; (t = atomic_fetch_add_explicit(&j->next, j->step, memory_order_relaxed)) < j->M; )
-        for (const uint32_t end = j->M - t < j->step ? j->M : t + j->step; t < end; t++) { const __fp16 *z = j->sc + (size_t)t * j->ys; for (uint32_t i = 0; i < j->g->n; i++) s[i] = z[i];
-            const struct sc3_steps_choice u = { c, j->g, SC3_EXP_LAYER_IS(j->index) j->bias, j->times, s, j->ids + (size_t)t * k, j->wg + (size_t)t * k }; if ((rc = sc3_steps_choose(&u)) != 0) return rc; }
+        for (const uint32_t end = j->M - t < j->step ? j->M : t + j->step; t < end; t++) { const __fp16 *z = j->sc + (size_t)t * j->ys; sc3_exp_wide(s, z, j->g->n);
+            const struct sc3_steps_choice u = { c, j->g, SC3_EXP_LAYER_IS(j->index) j->bias, j->times, s, j->ids + (size_t)t * k, j->wg + (size_t)t * k, SC3_EXP_EVERY_OF(c, j->M) }; if ((rc = sc3_steps_choose(&u)) != 0) return rc; }
     return 0;
 }
 /* ids and weights [M][k] from M rows of ys scores. The scores of a row a thread go between lo and hi, which nobody else uses meanwhile; with less room fewer threads take part. Not inlined: its stack would add to that of the matrices, or of every other step */
@@ -218,7 +219,7 @@ static int sc3_steps_exp(struct sc3_ctx *c, uint32_t index, const struct sc3_ste
 #endif
     const uint32_t d3[3] = { SC3_STEPS_FIRST(g), g->up_desc, g->down_desc };
     if (!SC3_EXP_M && M == 1u && !(c->steps_half >> 20 & 1u) && (size_t)(cap - 1u) * W >= SC3_MOEA_SCORES(N)) { /* floats where a batch has its sums: the router's own input, then the scores */
-        struct sc3_steps_choice u = { c, g, SC3_EXP_INDEX bias, times, sum + W, ids, wg }; struct sc3_moea_choice h = { .pick = sc3_steps_pick, .u = &u, .mode = D[g->router_desc].mode, .n = N, .xh = g->router_norm ? x : NULL, .x = sum, .scores = u.s };
+        struct sc3_steps_choice u = { c, g, SC3_EXP_INDEX bias, times, sum + W, ids, wg, SC3_EXP_EVERY_OF(c, 1u) }; struct sc3_moea_choice h = { .pick = sc3_steps_pick, .u = &u, .mode = D[g->router_desc].mode, .n = N, .xh = g->router_norm ? x : NULL, .x = sum, .scores = u.s };
         if ((rc = sc3_moe_slice_va(c, &D[g->router_desc], 0, &h.w)) != 0 || (rc = sc3_steps_stream(c, b, d3, &g->stride_gate, NULL, NULL, k, g->act, g->own, &h)) != 1) return rc; }
     const uint64_t t0 = HAP_perf_get_qtimer_count(); uint64_t tb = t0;
     if (!SC3_EXP_M) { const uint32_t ys = SC3_STEPS_ROW(N); if ((rc = sc3_steps_mats(c, b, &g->router_desc, &sc, &ys, 1u, g->router_norm ? x : b->x, M, work + SC3_EXP_WORK(cap, W, F, N, k))) != 0) return rc; } /* a token: the shorter way for small matrices */

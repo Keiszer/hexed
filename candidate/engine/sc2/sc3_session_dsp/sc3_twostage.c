@@ -29,7 +29,7 @@ static int landed(dma_ring *r) {
 #define FLT(v) Q6_Vsf_equals_Vw(v)
 int sc3_ts_file_ok(const struct sc3_ts_file *f, uint64_t bytes) {
     if (f->magic != SC3_TS_MAGIC || f->version != 1u || f->bytes != bytes || !f->K || f->K % 256u || f->K > SC3_TS_WIDE || !f->vocab || f->vocab % 32u || f->vocab / 32u > 65535u) return 0;
-    if (!f->n8 || f->n8 % 32u || f->n4 % 32u || f->n2 % 32u || (uint64_t)f->n8 + f->n4 + f->n2 != f->cols || f->cols > SC3_TS_COLS) return 0;
+    if (!f->n8 || f->n8 % 32u || f->n4 % 32u || f->n2 % 32u || (uint64_t)f->n8 + f->n4 + f->n2 != f->cols || f->cols > SC3_TS_COLS || f->n8 > SC3_TS_EIGHT) return 0;
     if (f->p_strip != SC3_TS_P_STRIP(f->K) || f->a_strip != SC3_TS_A_STRIP(f->n8, f->n4, f->n2)) return 0;
     return f->p_off == 4096u && f->a_off % 128u == 0u && f->a_off >= f->p_off + (uint64_t)(f->cols / 32u) * f->p_strip && f->a_off <= bytes && bytes - f->a_off >= (uint64_t)(f->vocab / 32u) * f->a_strip;
 }
@@ -38,10 +38,10 @@ int sc3_ts_reset(struct sc3_ts *o) {
     const struct sc3_ts_file *f = o->f; o->bytes = f->K / 32u * sc3_qk_tile_bytes(o->head_mode);
     if (!o->M || o->M > SC3_TS_ROWS || !o->nt || o->nt > SC3_TS_NT || o->K < 32u || o->K > SC3_TS_K || o->K % 32u || o->K > f->vocab || o->top >= o->K || o->top > SC3_TS_TOP || !o->bytes || !o->at) return -77;
     /* places in VTCM: for a model as wide as QUASAR those of the constants; wider ones have larger buffers, and fewer of them if need be */
-    o->act = steps_of(sc3_qk_act_bytes(o->head_mode, f->K), SC3_TS_ACT); o->step = steps_of(o->bytes > f->p_strip ? o->bytes : f->p_strip, SC3_TS_STEP);
+    o->act = steps_of(sc3_qk_act_bytes(o->head_mode, f->K), SC3_TS_ACT); o->step = steps_of(o->bytes > f->p_strip ? o->bytes : f->p_strip, SC3_TS_STEP); if (o->step < f->a_strip) o->step = steps_of(f->a_strip, SC3_TS_STEP);
     if (o->vtcm_size <= SC3_TS_ROWS * o->act) return -77;
     o->nbuf = (o->vtcm_size - SC3_TS_ROWS * o->act) / (SC3_TS_NT * o->step); if (o->nbuf > SC3_TS_NBUF) o->nbuf = SC3_TS_NBUF; if (o->nbuf < 2u) return -77;
-    o->per = SC3_TS_BUF / f->a_strip; if (!o->per || o->bytes % 64u) return -77;
+    o->per = SC3_TS_BUF / f->a_strip; if (!o->per) o->per = 1u; /* 8,192 wide */ if (o->bytes % 64u) return -77;
     o->np = f->cols / 32u; o->na = (f->vocab / 32u + o->per - 1u) / o->per; o->nitem = 0u;
     atomic_store(&o->next, 0u); atomic_store(&o->met, 0u); atomic_store(&o->turn, 0u); atomic_store(&o->err, 0);
     for (uint32_t t = 0; t < o->nt; t++) for (uint32_t m = 0; m < o->M; m++) { struct sc3_ts_list *l = &o->list[t][m]; l->n = 0u; l->thr = l->out = -INFINITY; }
@@ -86,7 +86,7 @@ INL void strip_r(const uint8_t *restrict p, const struct sc3_ts_row *const *r, c
 #define PUT(m, i, v, x) a[(m) + R * ((i) % S)] = UB(a[(m) + R * ((i) % S)], v, x)
 #define FOUR() EACH(m, R) { const uint64_t c = z[m][0], d = z[m][1]; PUT(m, 0u, q0, LO(c)); PUT(m, 1u, q1, HI(c)); PUT(m, 2u, q2, LO(d)); PUT(m, 3u, q3, HI(d)); z[m] += 2; }
     EACH(m, 6u) a[m] = b[m] = Q6_V_vzero(); EACH(m, R) z[m] = (const uint64_t *)r[m]->h8; /* the low bytes lie behind the high ones */
-    for (uint32_t g = 0; g < g8; g++) { const HVX_Vector v = w[2u * g], x = w[2u * g + 1u]; EACH(m, R) { const uint64_t c = z[m][0], d = z[m][SC3_TS_COLS / 8u]; a[m] = UB(a[m], v, LO(c)); b[m] = UU(b[m], v, LO(d)); a[m] = UB(a[m], x, HI(c)); b[m] = UU(b[m], x, HI(d)); z[m]++; } }
+    for (uint32_t g = 0; g < g8; g++) { const HVX_Vector v = w[2u * g], x = w[2u * g + 1u]; EACH(m, R) { const uint64_t c = z[m][0], d = z[m][SC3_TS_EIGHT / 8u]; a[m] = UB(a[m], v, LO(c)); b[m] = UU(b[m], v, LO(d)); a[m] = UB(a[m], x, HI(c)); b[m] = UU(b[m], x, HI(d)); z[m]++; } }
     EACH(m, R) s[m] = MUL(MUL(ADD(ADD(MUL(FLT(a[m]), fl(256.f)), FLT(b[m])), fl(-r[m]->o8)), k8), fl(r[m]->u8));
     w += 2u * g8; EACH(m, 6u) a[m] = Q6_V_vzero(); EACH(m, R) z[m] = (const uint64_t *)r[m]->w4;
     for (uint32_t g = 0; g < g4; g++) { const HVX_Vector v = w[2u * g], x = w[2u * g + 1u], q0 = Q6_V_vand_VV(v, m4), q1 = Q6_Vub_vlsr_VubR(v, 4), q2 = Q6_V_vand_VV(x, m4), q3 = Q6_Vub_vlsr_VubR(x, 4); FOUR() }
@@ -136,7 +136,7 @@ static void work(struct sc3_ts *o, uint32_t tid, uint32_t kind, uint32_t i, cons
 }
 static int pieces(struct sc3_ts *o, dma_ring *r, uint32_t tid, uint32_t kind) {
     const uint32_t n = kind == 0u ? o->np : kind == 1u ? o->na : o->nitem; const uint32_t nb = o->nbuf, step = o->step; uint8_t *buf = o->vtcm + SC3_TS_ROWS * o->act + tid * nb * step; uint32_t got[SC3_TS_NBUF], in = 0, out = 0; int more = 1;
-    const uint32_t row = kind == 0u ? row_of(o->f->p_strip) : kind == 1u ? o->f->a_strip : row_of(o->bytes);
+    const uint32_t row = kind == 0u ? row_of(o->f->p_strip) : kind == 1u && o->f->a_strip < 65536u /* a transfer's rows are shorter */ ? o->f->a_strip : row_of(kind == 1u ? o->f->a_strip : o->bytes);
     for (;;) {
         while (more && in - out < nb) { const uint32_t i = atomic_fetch_add_explicit(&o->next, 1u, memory_order_relaxed), b = in % nb; if (i >= n) { more = 0; break; }
             const uint32_t len = kind == 0u ? o->f->p_strip : kind == 1u ? le(o->per, o->f->vocab / 32u - i * o->per) * o->f->a_strip : o->bytes; const uint64_t from = kind == 0u ? o->w + o->f->p_off + (uint64_t)i * len : kind == 1u ? o->w + o->f->a_off + (uint64_t)i * o->per * o->f->a_strip : o->head + (uint64_t)o->item[i].strip * len;

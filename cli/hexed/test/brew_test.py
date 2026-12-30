@@ -77,8 +77,12 @@ O = two(S+'/Two.gguf', True); size = np.where(np.arange(512) < 3, 30, 1); xs = r
 r = brew(S+'/Two.gguf', '--two-stage', '--dry-run'); check('two stages: the plan', r[0] == 0 and '33408 tokens x 512' in r[1] and not os.path.exists(S+'/Two.ts'), r)
 r = brew(S+'/Two.gguf', '--two-stage', '--threads', '2'); good = fit(S+'/Two.ts') if r[0] == 0 else 0; check('two stages: scores close to the model\'s', good > .97 and 'norm' not in r[2] and 'finds it there by itself' in r[1] and '--two-stage' not in r[1], good, r)
 r = brew(S+'/Two.gguf', '--two-stage'); check('two stages: never over a file', r[0] == 2 and 'there already' in r[2], r)
+for V_, E_ in ((17408, 320), (32000, 576), (20480, 5120)): # any width, filled up to a multiple of 256 as the engine does it, and the vocabulary of Llama 2
+    name = f'{S}/Two{E_}'; o = two(name+'.gguf', True, V_, E_); r = brew(name+'.gguf', '--two-stage', '--threads', '4'); z = rng.standard_normal((4, E_))*np.where(np.arange(E_) < 3, 30, 1); full = -(-E_//256)*256; off = [float(np.var(rough(name+'.ts', np.pad(x, (0, full-E_)))-o@x)/(.05**2*np.sum(x[3:]**2))) for x in z] if r[0] == 0 else [9]
+    check(f'two stages: {V_} tokens x {E_}', max(off) < .135 and 'norm' not in r[2], off, r); print(E_, ['%.4f' % v for v in off]) # two bits for even random numbers: 0.119 of what they carry is lost, wherever the large inputs lie
+    os.remove(name+'.gguf')
 two(D+'/Mute.gguf', False); r = brew(D+'/Mute.gguf', '--two-stage', '--out', D+'/mute.ts'); poor = fit(D+'/mute.ts') if r[0] == 0 else 0; check('two stages: a model whose texts say nothing', r[0] == 0 and 'last norm' in r[2] and .5 < poor < good, poor, good, r)
-r = brew(M, '--two-stage'); check('two stages: too few tokens', r[0] == 3 and 'this model has 256 and 320' in r[2], r); r = brew(D+'/none.gguf', '--two-stage'); check('two stages: no file', r[0] == 2, r)
+r = brew(M, '--two-stage'); check('two stages: too few tokens', r[0] == 3 and 'would save nothing' in r[2] and 'this model has 256 and 320' in r[2], r); r = brew(D+'/none.gguf', '--two-stage'); check('two stages: no file', r[0] == 2, r)
 for x in (['--quant', 'Q4_0'], ['--size', '1G'], ['--repack'], ['--allow-requantize'], ['--rank', '512']): r = brew(M, '--two-stage', *x); check(f'two stages with {x[0]}', r[0] == 2 and 'beside the model' in r[2], r)
 with open(D+'/run/hexed-brew.lock', 'w') as l: fcntl.flock(l, fcntl.LOCK_EX); r = brew(S+'/Two.gguf', '--two-stage', '--out', D+'/k.ts'); check('two stages: one at a time', r[0] == 5 and not os.path.exists(D+'/k.ts'), r)
 if REAL:

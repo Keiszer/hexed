@@ -42,9 +42,9 @@ static int ts_set(uint32_t place) { /* ts_need */
     const int st = packet(SC3_OP_QWEN4_TWO_STAGE, place ? (K > (place & TS_SPAN ? 20u : place) ? K : ts_cands(place)) | keep | (place > 20u ? place << 16 : 0u) : 0u, bits, (uint32_t)ts_ar, &r); if (st) { printf("two stages refused: status %d; the whole output matrix is used\n", st); ts_ar = -1; ts_on = 0; return st; }
     ts_on = place; return 0;
 }
-/* tests, QUASAR_TWO_STAGE_TURNS=1: every second answer with the whole output matrix, the first one, too */
+/* tests, QUASAR_TWO_STAGE_TURNS=N: N answers with the whole output matrix, the first ones, too, then N in two stages, and so on */
 static uint32_t ts_turn(uint32_t place) {
-    static int turns = -1; static uint32_t turn; if (turns < 0) turns = getenv("QUASAR_TWO_STAGE_TURNS") != NULL; if (!turns) return place; if (turn++ % 2u == 0u) place = 0u;
+    static int turns = -1; static uint32_t turn; if (turns < 0) turns = getenv("QUASAR_TWO_STAGE_TURNS") ? atoi(getenv("QUASAR_TWO_STAGE_TURNS")) : 0; if (turns < 1) return place; if (turn++ / (uint32_t)turns % 2u == 0u) place = 0u;
     const char *f = getenv("QUASAR_TWO_STAGE_LOG"); FILE *o = f ? fopen(f, "a") : NULL; if (o) { fprintf(o, "answer %u: %s\n", turn, place ? "two stages" : "whole matrix"); fclose(o); } return place; }
 static void ts_note(const struct sc3_ts_out *o, uint32_t rows) { ts_n += rows; for (int i = 0; i < 6; i++) ts_us[i] += o->us[i] / 19.2; }
 static void ts_report(void) { /* QUASAR_TWO_STAGE_LOG=F: into that file as well */

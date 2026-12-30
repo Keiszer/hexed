@@ -16,7 +16,7 @@ __attribute__((noinline)) static int sc3_pp_head_run(struct sc3_ctx *c, const fl
     if ((rc = sc3_moe_slice_va(c, d, 0, &w)) != 0) return rc;
     float *one = (float *)SC3_S_PTR(c, h->raw_act_f32_off);
 #ifdef SC3_TWO_STAGE
-    const float *in[SC3_TS_ROWS]; const int ts = c->ts && c->ts_k && M <= SC3_TS_ROWS;
+    const float *in[SC3_TS_ROWS]; const int ts = c->ts && c->ts_k && M <= SC3_TS_ROWS && (M < 2u || (uint64_t)h->vocab * 2u >= sizeof(struct sc3_ts_out)); /* the replies lie one behind the other */
 #endif
     for (uint32_t t = 0; t < M; t++) { /* this mix has 8 groups, which the batch step does not know: token by token, as sc3_head_run */
         if ((rc = sc3_hc_mix(c, (const struct sc3_hc_site *)(c->w_base + h->hc_tab_off) + h->head_site, res + (size_t)t * 8192u, one)) != 0) return rc;

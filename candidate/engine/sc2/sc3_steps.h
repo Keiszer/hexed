@@ -423,8 +423,8 @@ struct sc3_steps_picks { const struct sc3_exp_layer *g; const float *bias, *time
 #define SC3_STEPS_HEAD_T0    const uint64_t head_t0 = HAP_perf_get_qtimer_count();
 #define SC3_STEPS_HEAD_T1    if (j->top) c->head_t[tid] = (uint32_t)(HAP_perf_get_qtimer_count() - head_t0);
 #define SC3_STEPS_ON(h)      ((h)->ma_flags & SC3_MA_FLAG_STEPS)
-#ifdef SC3_PP_FIVE /* before v81: the threads' shares of the batch steps (sc3_pp_vec.h), in these too */
-#define SC3_STEPS_FIVE       if (kind == 58u || kind == 59u || kind == 62u || kind == 64u) { tid = sc3_pp_tid(tid); if (tid == SC3_PP_NONE) return 0; }
+#ifdef SC3_PP_FIVE /* before v81: the threads' shares of the batch steps (sc3_pp_vec.h), in every job that counts them by SC3_PP_VEC; 65 does not */
+#define SC3_STEPS_FIVE       if (kind == 58u || kind == 59u || kind == 62u || kind == 64u || kind == 66u) { tid = sc3_pp_tid(tid); if (tid == SC3_PP_NONE) return 0; }
 #else
 #define SC3_STEPS_FIVE
 #endif

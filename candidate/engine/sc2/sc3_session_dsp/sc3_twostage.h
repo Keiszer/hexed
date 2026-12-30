@@ -24,8 +24,8 @@
 #define SC3_TS_NBUF 8u
 #define SC3_TS_ACT  131072u /* a row's input for the big matrix; larger for wide models (act) */
 #define SC3_TS_VTCM (SC3_TS_ROWS * SC3_TS_ACT + SC3_TS_NT * SC3_TS_NBUF * SC3_TS_STEP)
-struct sc3_ts_row { int32_t p_hi[SC3_TS_WIDE / 4u], p_lo[SC3_TS_WIDE / 4u], h8[SC3_TS_COLS / 4u], l8[SC3_TS_COLS / 4u], w4[SC3_TS_COLS / 4u], w2[SC3_TS_COLS / 4u]; float pu, u8, u4, u2, po, o8, o4, o2; float y[SC3_TS_COLS] __attribute__((aligned(128))); }; /* l8 right behind h8: strip_r reads both by one pointer */
-_Static_assert(__builtin_offsetof(struct sc3_ts_row, l8) - __builtin_offsetof(struct sc3_ts_row, h8) == SC3_TS_COLS, "");
+struct sc3_ts_row { int32_t p_hi[SC3_TS_WIDE / 4u], p_lo[SC3_TS_WIDE / 4u], h8[SC3_TS_EIGHT / 4u], l8[SC3_TS_EIGHT / 4u], w4[SC3_TS_COLS / 4u], w2[SC3_TS_COLS / 4u]; float pu, u8, u4, u2, po, o8, o4, o2; float y[SC3_TS_COLS] __attribute__((aligned(128))); }; /* l8 right behind h8: strip_r reads both by one pointer */
+_Static_assert(__builtin_offsetof(struct sc3_ts_row, l8) - __builtin_offsetof(struct sc3_ts_row, h8) == SC3_TS_EIGHT, "");
 struct sc3_ts_list { float v[SC3_TS_CAP]; uint32_t id[SC3_TS_CAP], n; float thr, out; }; /* out: the best that was thrown away */
 struct sc3_ts {
     /* set by the caller */
